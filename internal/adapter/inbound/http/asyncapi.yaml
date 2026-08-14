@@ -1,0 +1,175 @@
+asyncapi: 3.0.0
+info:
+  title: Group Mapping & JIT Config Service — Events
+  version: 1.0.0
+  description: |
+    Event contract for the Group Mapping & JIT Config Service.
+
+    This service is **receive-only** on the event bus: it consumes exactly
+    one event type, `TenantOffboarded`, and publishes **zero** events.
+    There is no outbox table and no SNS/EventBridge producer in this
+    service — its entire event-driven footprint is the single consumer
+    operation defined below.
+
+    ## Consumer behavior
+
+    On receipt of a `TenantOffboarded` event, the service:
+
+      1. Deletes all rows scoped to the event's `tenant_id` from
+         `group_dept_role_mappings`, `group_tenant_role_mappings`, and
+         `group_dept_mappings`.
+      2. Records the event's `event_id` in a `processed_events` table
+         (8-day retention) to guarantee idempotent, dedup-safe processing
+         if the same event is redelivered.
+
+    This consumption is the **only** event-driven behavior in the
+    service — no other inbound event types are handled, and no outbound
+    events are ever published.
+  x-consumer-behavior:
+    TenantOffboarded:
+      on_receipt:
+        - "Delete all rows scoped to tenant_id from group_dept_role_mappings"
+        - "Delete all rows scoped to tenant_id from group_tenant_role_mappings"
+        - "Delete all rows scoped to tenant_id from group_dept_mappings"
+        - "Record event_id in processed_events (8-day retention) for idempotency/dedup"
+      publishes_events: false
+      note: >-
+        This is the ONLY event-driven behavior in the service. The service
+        never publishes any event, under any circumstance (no outbox, no
+        SNS/EventBridge producer).
+
+defaultContentType: application/json
+
+servers:
+  tenantLifecycleQueue:
+    host: sqs.amazonaws.com
+    protocol: sqs
+    description: >-
+      AWS SQS queue `tenant-lifecycle-groupmap-q`, consumed by this
+      service. A companion dead-letter queue,
+      `tenant-lifecycle-groupmap-q-dlq`, receives messages after
+      `maxReceiveCount=5` failed processing attempts and retains them for
+      8 days. Both queues are reachable only internally (VPC endpoint /
+      mesh-restricted; no public internet access).
+    bindings:
+      sqs:
+        queueUrl: "https://sqs.us-east-1.amazonaws.com/000000000000/tenant-lifecycle-groupmap-q"
+
+channels:
+  tenant-lifecycle-groupmap-q:
+    address: tenant-lifecycle-groupmap-q
+    title: Tenant lifecycle events (group-mapping consumer)
+    description: >-
+      Inbound-only channel over which this service receives tenant
+      lifecycle events. Currently carries exactly one message type,
+      `TenantOffboarded`.
+    servers:
+      - $ref: "#/servers/tenantLifecycleQueue"
+    messages:
+      TenantOffboarded:
+        $ref: "#/components/messages/TenantOffboarded"
+    bindings:
+      sqs:
+        queue:
+          name: tenant-lifecycle-groupmap-q
+          fifoQueue: false
+        deadLetterQueue:
+          name: tenant-lifecycle-groupmap-q-dlq
+          maxReceiveCount: 5
+          retentionPeriodSeconds: 691200
+
+operations:
+  receiveTenantOffboarded:
+    action: receive
+    channel:
+      $ref: "#/channels/tenant-lifecycle-groupmap-q"
+    title: Receive TenantOffboarded
+    summary: Consume a TenantOffboarded event and purge the tenant's group mappings.
+    description: >-
+      Receives a `TenantOffboarded` event from
+      `tenant-lifecycle-groupmap-q` and, if `event_id` has not already
+      been recorded in `processed_events`, deletes every row scoped to the
+      event's `tenant_id` from `group_dept_role_mappings`,
+      `group_tenant_role_mappings`, and `group_dept_mappings`, then
+      records the `event_id` in `processed_events` for idempotency.
+    messages:
+      - $ref: "#/channels/tenant-lifecycle-groupmap-q/messages/TenantOffboarded"
+
+components:
+  messages:
+    TenantOffboarded:
+      name: TenantOffboarded
+      title: Tenant Offboarded
+      summary: A tenant has been offboarded and all of its data must be purged.
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/TenantOffboardedPayload"
+      examples:
+        - name: TenantOffboardedExample
+          summary: A typical TenantOffboarded event payload.
+          payload:
+            event_id: "d290f1ee-6c54-4b01-90e6-d701748f0851"
+            event_type: "TenantOffboarded"
+            tenant_id: "a0f2a3c4-1111-4a2b-9c3d-000000000000"
+            occurred_at: "2026-08-14T03:15:00Z"
+      x-consumer-schema-dependency:
+        # This service is a pure CONSUMER of TenantOffboarded — it does not
+        # own, version, or register this schema. There is no Glue Schema
+        # Registry integration here (no platform-schemagov, no GlueCodec):
+        # SQS delivers plain JSON and offboarding_consumer.go decodes it
+        # directly. This block exists only to make our dependency on the
+        # PRODUCER's schema shape explicit, since we have no tooling that
+        # would otherwise catch a breaking upstream change.
+        depends-on-shape:
+          event_id: uuid
+          event_type: "TenantOffboarded (const)"
+          tenant_id: uuid
+          occurred_at: date-time
+        producer-lifecycle-status: unknown
+        # We don't control the producer's x-lifecycle state and have no
+        # automated visibility into it. If the producer ever deprecates
+        # TenantOffboarded in favor of a replacement event (e.g.
+        # TenantOffboarded.v2), this service needs a NEW consumer for that
+        # event type before the producer's retire-after deadline — see
+        # ARCHITECTURE.md § Event consumer flow. Track any such notice as
+        # a project memory / ticket the moment the producer team announces
+        # it; there is no CI check that will surface it automatically.
+
+  schemas:
+    TenantOffboardedPayload:
+      type: object
+      description: Payload of the TenantOffboarded event.
+      required:
+        - event_id
+        - event_type
+        - tenant_id
+        - occurred_at
+      properties:
+        event_id:
+          type: string
+          format: uuid
+          description: >-
+            Unique identifier of this event occurrence. Used as the
+            idempotency/dedup key against the `processed_events` table
+            (8-day retention); redelivery of an event with an already-seen
+            `event_id` is a no-op.
+          examples: ["d290f1ee-6c54-4b01-90e6-d701748f0851"]
+        event_type:
+          type: string
+          const: TenantOffboarded
+          description: Discriminator identifying this event type.
+        tenant_id:
+          type: string
+          format: uuid
+          description: >-
+            Identifier of the tenant being offboarded. All rows scoped to
+            this tenant id in group_dept_role_mappings,
+            group_tenant_role_mappings, and group_dept_mappings are
+            deleted on receipt of this event.
+          examples: ["a0f2a3c4-1111-4a2b-9c3d-000000000000"]
+        occurred_at:
+          type: string
+          format: date-time
+          description: Timestamp at which the offboarding occurred, as recorded by the publishing service.
+          examples: ["2026-08-14T03:15:00Z"]
+      additionalProperties: false

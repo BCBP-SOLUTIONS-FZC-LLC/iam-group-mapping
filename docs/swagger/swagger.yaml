@@ -1,0 +1,538 @@
+basePath: /
+definitions:
+  gincommon.ErrorResponse:
+    properties:
+      error:
+        type: string
+      request_id:
+        type: string
+      status:
+        type: integer
+      trace_id:
+        type: string
+    type: object
+  http.DeptMappingDTO:
+    properties:
+      created_at:
+        type: string
+      department:
+        type: string
+      group_name:
+        type: string
+      id:
+        type: string
+      record_version:
+        type: integer
+      tenant_id:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  http.DeptMappingInput:
+    properties:
+      department:
+        type: string
+      group_name:
+        type: string
+    required:
+    - department
+    - group_name
+    type: object
+  http.DeptMappingListRequest:
+    properties:
+      dept_mappings:
+        items:
+          $ref: '#/definitions/http.DeptMappingInput'
+        type: array
+    type: object
+  http.DeptMappingListResponse:
+    properties:
+      dept_mappings:
+        items:
+          $ref: '#/definitions/http.DeptMappingDTO'
+        type: array
+    type: object
+  http.DeptRoleMappingDTO:
+    properties:
+      created_at:
+        type: string
+      department:
+        type: string
+      dept_role:
+        type: string
+      group_name:
+        type: string
+      id:
+        type: string
+      record_version:
+        type: integer
+      tenant_id:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  http.DeptRoleMappingInput:
+    properties:
+      department:
+        type: string
+      dept_role:
+        type: string
+      group_name:
+        type: string
+    required:
+    - department
+    - dept_role
+    - group_name
+    type: object
+  http.DeptRoleMappingListRequest:
+    properties:
+      dept_role_mappings:
+        items:
+          $ref: '#/definitions/http.DeptRoleMappingInput'
+        type: array
+    type: object
+  http.DeptRoleMappingListResponse:
+    properties:
+      dept_role_mappings:
+        items:
+          $ref: '#/definitions/http.DeptRoleMappingDTO'
+        type: array
+    type: object
+  http.GroupResolutionRequest:
+    properties:
+      groups:
+        items:
+          type: string
+        type: array
+    type: object
+  http.GroupResolutionResponse:
+    properties:
+      dept_mappings:
+        items:
+          $ref: '#/definitions/http.DeptMappingDTO'
+        type: array
+      dept_role_mappings:
+        items:
+          $ref: '#/definitions/http.DeptRoleMappingDTO'
+        type: array
+      tenant_role_mappings:
+        items:
+          $ref: '#/definitions/http.TenantRoleMappingDTO'
+        type: array
+    type: object
+  http.TenantRoleMappingDTO:
+    properties:
+      created_at:
+        type: string
+      group_name:
+        type: string
+      id:
+        type: string
+      record_version:
+        type: integer
+      role_code:
+        type: string
+      tenant_id:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  http.TenantRoleMappingInput:
+    properties:
+      group_name:
+        type: string
+      role_code:
+        type: string
+    required:
+    - group_name
+    - role_code
+    type: object
+  http.TenantRoleMappingListRequest:
+    properties:
+      tenant_role_mappings:
+        items:
+          $ref: '#/definitions/http.TenantRoleMappingInput'
+        type: array
+    type: object
+  http.TenantRoleMappingListResponse:
+    properties:
+      tenant_role_mappings:
+        items:
+          $ref: '#/definitions/http.TenantRoleMappingDTO'
+        type: array
+    type: object
+host: localhost:8080
+info:
+  contact:
+    email: vijay@bcbpsolutions.com
+    name: BCBP Solutions IAM Team
+  description: |-
+    System of record for group_dept_role_mappings, group_tenant_role_mappings, and group_dept_mappings. Exposes tenant-admin configuration APIs (GM-1..GM-6) and an internal JIT group-resolution API (GM-I1). This service stores no memberships, makes no authorization decisions, and publishes zero events — it only consumes TenantOffboarded.
+
+    **Tenant isolation.** Every resource is scoped by the `:id` path parameter (tenant ID); cross-tenant access is blocked by PostgreSQL Row-Level Security, fail-closed on a missing tenant GUC.
+
+    **Route prefixes.** `/api/v1/*` — tenant-admin users (JWT validated upstream by the gateway; roles forwarded via header). `/internal/*` — mTLS-only, in-mesh callers; no JWT validation is performed by this service for that route.
+
+    Every mapping response includes `record_version`, bumped by the `touch_row()` trigger on any real change.
+  license:
+    name: Proprietary
+  title: Group Mapping & JIT Config Service
+  version: 1.0.0
+paths:
+  /api/v1/tenants/{id}/group-mappings/department-roles:
+    get:
+      description: Returns every group→(department,dept_role) mapping configured for
+        the tenant. Never returns null — an empty tenant gets an empty array.
+      parameters:
+      - description: Tenant ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.DeptRoleMappingListResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: List department-role mappings
+      tags:
+      - department-roles
+    put:
+      consumes:
+      - application/json
+      description: 'Full-replacement reconcile: the request body is the complete desired
+        state for this tenant. Retains unchanged rows, inserts new ones, deletes removed
+        ones — atomically, transactionally, and idempotently.'
+      parameters:
+      - description: Tenant ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Complete desired set of department-role mappings
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.DeptRoleMappingListRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.DeptRoleMappingListResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Replace department-role mappings
+      tags:
+      - department-roles
+  /api/v1/tenants/{id}/group-mappings/departments:
+    get:
+      description: Returns every group→department mapping configured for the tenant.
+        Never returns null.
+      parameters:
+      - description: Tenant ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.DeptMappingListResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: List department mappings
+      tags:
+      - departments
+    put:
+      consumes:
+      - application/json
+      description: Full-replacement reconcile, atomic and idempotent. Every referenced
+        department is validated against the Catalog Service (cache-aside, 600s TTL)
+        before any write — see the 422/503 responses.
+      parameters:
+      - description: Tenant ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Complete desired set of department mappings
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.DeptMappingListRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.DeptMappingListResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "422":
+          description: department_not_in_catalog — the department does not exist or
+            is inactive
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "503":
+          description: catalog_service_unavailable — Catalog Service unreachable and
+            the local cache is cold
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Replace department mappings
+      tags:
+      - departments
+  /api/v1/tenants/{id}/group-mappings/tenant-roles:
+    get:
+      description: Returns every group→tenant_role mapping configured for the tenant.
+        Never returns null.
+      parameters:
+      - description: Tenant ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.TenantRoleMappingListResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: List tenant-role mappings
+      tags:
+      - tenant-roles
+    put:
+      consumes:
+      - application/json
+      description: Full-replacement reconcile, atomic and idempotent. role_code must
+        not be "member" — every tenant member already holds it implicitly, so assigning
+        it via a group mapping is rejected with invalid_role.
+      parameters:
+      - description: Tenant ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Complete desired set of tenant-role mappings
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.TenantRoleMappingListRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.TenantRoleMappingListResponse'
+        "400":
+          description: invalid_role (role_code=member) or invalid_request
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Replace tenant-role mappings
+      tags:
+      - tenant-roles
+  /healthz:
+    get:
+      description: Always returns ok if the process can answer HTTP at all. Never
+        inspects dependencies — see /readyz for that.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Liveness probe
+      tags:
+      - infra
+  /internal/tenants/{id}/group-resolution:
+    post:
+      consumes:
+      - application/json
+      description: mTLS-only, no JWT validation. Given a set of IdP group names, returns
+        every configured mapping across all three tables whose group_name matches
+        one of them (case-insensitively). Pure read with no side effects on the mapping
+        tables; only ever populates the read-through cache. All three response arrays
+        are always present, never null.
+      parameters:
+      - description: Tenant ID (UUID)
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: IdP group names from the caller's token/claims
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/http.GroupResolutionRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/http.GroupResolutionResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+      summary: Resolve IdP groups to configured mappings (internal)
+      tags:
+      - resolution
+  /readyz:
+    get:
+      description: Checks Postgres, Valkey, and the Catalog Service. Returns 503 if
+        any dependency is unreachable.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "503":
+          description: Service Unavailable
+          schema:
+            additionalProperties: true
+            type: object
+      summary: Readiness probe
+      tags:
+      - infra
+tags:
+- description: GM-1/GM-2 — group→(department,dept_role) mappings
+  name: department-roles
+- description: GM-3/GM-4 — group→department mappings, catalog-validated
+  name: departments
+- description: GM-5/GM-6 — group→tenant_role mappings
+  name: tenant-roles
+- description: GM-I1 — internal, mTLS-only JIT group resolution
+  name: resolution
+- description: "Health & metrics (unauthenticated)"
+  name: infra
+securityDefinitions:
+  BearerAuth:
+    description: JWT bearer token, already validated by the upstream API gateway.
+      The gateway forwards the caller's tenant ID, user ID, and roles via X-Tenant-Id/X-User-Id/X-User-Roles;
+      RequireRoles enforces tenant_admin or owner on every GM-1..GM-6 route.
+    in: header
+    name: Authorization
+    type: apiKey
+swagger: "2.0"

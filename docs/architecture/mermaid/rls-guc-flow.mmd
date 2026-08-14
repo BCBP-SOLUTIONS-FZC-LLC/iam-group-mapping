@@ -1,0 +1,28 @@
+sequenceDiagram
+    participant Caller as Service method
+    participant TX as pgcommon.WithTenantTx
+    participant Pool as pgx Pool (platform-pgcommon)
+    participant DB as PostgreSQL (RLS)
+
+    Note over Caller,TX: Every tenant-scoped repository call goes through WithTenantTx —<br/>there is no code path that hands out a bare connection/tx.
+
+    Caller ->>+ TX: WithTenantTx(ctx, pool, tenantID, fn)
+    TX ->>+ Pool: Begin(ctx)
+    Pool ->>+ DB: BEGIN
+    DB -->>- Pool: tx started
+
+    TX ->>+ DB: SELECT set_config('app.tenant_id', $1, true)
+    Note over DB: third argument true = "is_local" — the GUC is bound for the<br/>lifetime of THIS transaction only. It is unset automatically at<br/>COMMIT/ROLLBACK, so a pooled connection (PgBouncer transaction<br/>mode) can never leak one tenant's GUC into the next tenant's<br/>transaction on the same physical connection.
+    DB -->>- TX: ok
+
+    TX ->>+ DB: fn(ctx, tx) — the actual SELECT/INSERT/UPDATE/DELETE
+    Note over DB: RLS POLICY USING/WITH CHECK<br/>(tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)<br/>enforces tenant isolation at the DB layer — no cross-tenant<br/>leakage is possible even if application code omits a<br/>WHERE tenant_id = ? clause.
+
+    Note over DB: Fail-closed on a missing/never-bound GUC:<br/>current_setting(..., true) returns NULL the first time a session<br/>references app.tenant_id, but once ANY transaction on that<br/>connection has set it, Postgres registers a session-level<br/>placeholder that reverts to '' (empty string, not NULL) after<br/>COMMIT — the exact pattern PgBouncer's connection reuse produces.<br/>NULLIF(...,'') normalizes both cases to NULL before the ::uuid<br/>cast, so "tenant_id = NULL" is never true — every row excluded on<br/>read, every write rejected — instead of an "invalid input syntax<br/>for type uuid" error on the bare '' value.
+
+    DB -->>- TX: rows / rows affected
+    TX ->>+ DB: COMMIT (or ROLLBACK if fn returned an error)
+    DB -->>- TX: done
+    TX -->>- Caller: result, error
+
+    Note over Caller,DB: This exact bug — the '' vs NULL revert — was caught by<br/>TestRLS_NoGUCLeakageAcrossPooledConnection actually running<br/>two transactions back-to-back on one pooled connection, the<br/>second with no GUC bound at all.

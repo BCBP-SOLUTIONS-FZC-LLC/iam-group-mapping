@@ -1,0 +1,776 @@
+package http_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/google/uuid"
+	noopmetric "go.opentelemetry.io/otel/metric/noop"
+	nooptrace "go.opentelemetry.io/otel/trace/noop"
+
+	httpadapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/http"
+	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+	"github.com/bcbp/group-mapping-jit-config/internal/observability"
+)
+
+// fakeService is an in-memory port.GroupMappingService stand-in used only
+// by these handler-level tests.
+type fakeService struct {
+	deptRoleMappings   []domain.GroupDeptRoleMapping
+	deptMappings       []domain.GroupDeptMapping
+	tenantRoleMappings []domain.GroupTenantRoleMapping
+	resolution         domain.GroupResolution
+	err                error
+}
+
+func (f *fakeService) GetDeptRoleMappings(context.Context, uuid.UUID) ([]domain.GroupDeptRoleMapping, error) {
+	return f.deptRoleMappings, f.err
+}
+func (f *fakeService) ReplaceDeptRoleMappings(_ context.Context, _ uuid.UUID, desired []domain.GroupDeptRoleMapping) ([]domain.GroupDeptRoleMapping, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return desired, nil
+}
+func (f *fakeService) GetDeptMappings(context.Context, uuid.UUID) ([]domain.GroupDeptMapping, error) {
+	return f.deptMappings, f.err
+}
+func (f *fakeService) ReplaceDeptMappings(_ context.Context, _ uuid.UUID, desired []domain.GroupDeptMapping) ([]domain.GroupDeptMapping, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return desired, nil
+}
+func (f *fakeService) GetTenantRoleMappings(context.Context, uuid.UUID) ([]domain.GroupTenantRoleMapping, error) {
+	return f.tenantRoleMappings, f.err
+}
+func (f *fakeService) ReplaceTenantRoleMappings(_ context.Context, _ uuid.UUID, desired []domain.GroupTenantRoleMapping) ([]domain.GroupTenantRoleMapping, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return desired, nil
+}
+func (f *fakeService) ResolveGroups(context.Context, uuid.UUID, []string) (domain.GroupResolution, error) {
+	return f.resolution, f.err
+}
+
+type fakePinger struct{ err error }
+
+func (p fakePinger) Ping(context.Context) error { return p.err }
+
+func newTestRouter(t *testing.T, svc *fakeService) http.Handler {
+	metrics, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("test"))
+	if err != nil {
+		t.Fatalf("failed to build metrics: %v", err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	tracer := nooptrace.NewTracerProvider().Tracer("test")
+	router := httpadapter.NewRouter(svc, fakePinger{}, fakePinger{}, fakePinger{}, metrics, logger, tracer, httpadapter.DocsConfig{Environment: "test"})
+	return router.Handler()
+}
+
+// doRequest issues a request as an already-authenticated caller (the
+// gateway has set X-Tenant-Id) with the given comma-separated roles. Pass
+// roles == "" to simulate an authenticated caller with no roles at all
+// (used to assert 403, as opposed to no X-Tenant-Id at all, which asserts
+// 401).
+func doRequest(t *testing.T, handler http.Handler, method, path string, body any, tenantID uuid.UUID, roles string) *httptest.ResponseRecorder {
+	var reader io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal body: %v", err)
+		}
+		reader = bytes.NewReader(b)
+	}
+	req := httptest.NewRequest(method, path, reader)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Tenant-Id", tenantID.String())
+	if roles != "" {
+		req.Header.Set("X-User-Roles", roles)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+// doUnauthenticatedRequest issues a request with no gateway-set identity
+// headers at all, to assert 401 behavior.
+func doUnauthenticatedRequest(handler http.Handler, method, path string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, http.NoBody)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+// doUnauthenticatedRequestWithBody is doUnauthenticatedRequest for routes
+// that expect a JSON body, such as the internal, mTLS-only GM-I1 endpoint.
+func doUnauthenticatedRequestWithBody(t *testing.T, handler http.Handler, method, path string, body any) *httptest.ResponseRecorder {
+	b, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("marshal body: %v", err)
+	}
+	req := httptest.NewRequest(method, path, bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestGetDeptRoleMappings_RequiresRole(t *testing.T) {
+	handler := newTestRouter(t, &fakeService{})
+	tenantID := uuid.New()
+
+	rec := doRequest(t, handler, http.MethodGet, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", nil, tenantID, "")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without a role header, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGetDeptRoleMappings_RequiresTenantIdentity(t *testing.T) {
+	handler := newTestRouter(t, &fakeService{})
+	tenantID := uuid.New()
+
+	rec := doUnauthenticatedRequest(handler, http.MethodGet, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 with no gateway identity headers at all, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGetDeptRoleMappings_Success(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{
+		deptRoleMappings: []domain.GroupDeptRoleMapping{
+			{Base: domain.Base{ID: uuid.New(), TenantID: tenantID}, GroupName: "reviewers", Department: "finance", DeptRole: domain.Reviewer},
+		},
+	})
+
+	rec := doRequest(t, handler, http.MethodGet, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", nil, tenantID, "tenant_admin")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp httpadapter.DeptRoleMappingListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if len(resp.DeptRoleMappings) != 1 || resp.DeptRoleMappings[0].GroupName != "reviewers" {
+		t.Fatalf("unexpected response body: %+v", resp)
+	}
+}
+
+func TestGetDeptRoleMappings_EmptyReturnsEmptyArrayNotNull(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{deptRoleMappings: []domain.GroupDeptRoleMapping{}})
+
+	rec := doRequest(t, handler, http.MethodGet, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", nil, tenantID, "owner")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if bytes.Contains(rec.Body.Bytes(), []byte("null")) {
+		t.Fatalf("expected empty array, got null in response: %s", rec.Body.String())
+	}
+}
+
+func TestPutTenantRoleMappings_RejectsMemberRole(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{})
+
+	body := httpadapter.TenantRoleMappingListRequest{
+		TenantRoleMappings: []httpadapter.TenantRoleMappingInput{{GroupName: "everyone", RoleCode: "member"}},
+	}
+	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/tenant-roles", body, tenantID, "tenant_admin")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var errResp gincommonErrorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+		t.Fatalf("unmarshal error response: %v", err)
+	}
+	if errResp.Error != "invalid_role" {
+		t.Fatalf("expected invalid_role, got %q", errResp.Error)
+	}
+}
+
+func TestPutDeptRoleMappings_InvalidDeptRole(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{})
+
+	body := httpadapter.DeptRoleMappingListRequest{
+		DeptRoleMappings: []httpadapter.DeptRoleMappingInput{{GroupName: "x", Department: "finance", DeptRole: "ceo"}},
+	}
+	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", body, tenantID, "owner")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPutDeptMappings_DepartmentNotInCatalog(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{err: domain.ErrDepartmentNotInCatalog})
+
+	body := httpadapter.DeptMappingListRequest{
+		DeptMappings: []httpadapter.DeptMappingInput{{GroupName: "eng", Department: "unknown-dept"}},
+	}
+	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/departments", body, tenantID, "tenant_admin")
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPutDeptMappings_CatalogUnavailable(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{err: domain.ErrCatalogUnavailable})
+
+	body := httpadapter.DeptMappingListRequest{
+		DeptMappings: []httpadapter.DeptMappingInput{{GroupName: "eng", Department: "finance"}},
+	}
+	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/departments", body, tenantID, "tenant_admin")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestResolveGroups_NoRoleRequired(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{resolution: domain.NewGroupResolution()})
+
+	body := httpadapter.GroupResolutionRequest{Groups: []string{"senior-engineers", "Tender-Admins"}}
+	rec := doUnauthenticatedRequestWithBody(t, handler, http.MethodPost, "/internal/tenants/"+tenantID.String()+"/group-resolution", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 without any identity headers at all (internal, mTLS-only endpoint), got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp httpadapter.GroupResolutionResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if resp.DeptMappings == nil || resp.DeptRoleMappings == nil || resp.TenantRoleMappings == nil {
+		t.Fatalf("expected all three arrays to be non-nil, got %+v", resp)
+	}
+}
+
+func newRouterWithPingers(t *testing.T, postgres, cache, catalog Pinger) http.Handler {
+	metrics, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("test"))
+	if err != nil {
+		t.Fatalf("failed to build metrics: %v", err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	tracer := nooptrace.NewTracerProvider().Tracer("test")
+	router := httpadapter.NewRouter(&fakeService{}, postgres, cache, catalog, metrics, logger, tracer, httpadapter.DocsConfig{Environment: "test"})
+	return router.Handler()
+}
+
+type Pinger = httpadapter.Pinger
+
+func TestReadyz_ReportsFailureWhenDependencyDown(t *testing.T) {
+	metrics, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("test"))
+	if err != nil {
+		t.Fatalf("failed to build metrics: %v", err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	tracer := nooptrace.NewTracerProvider().Tracer("test")
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{err: context.DeadlineExceeded}, fakePinger{}, metrics, logger, tracer, httpadapter.DocsConfig{Environment: "test"})
+
+	rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, "/readyz")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when a dependency is down, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestReadyz_AllDependenciesHealthy(t *testing.T) {
+	handler := newRouterWithPingers(t, fakePinger{}, fakePinger{}, fakePinger{})
+	rec := doUnauthenticatedRequest(handler, http.MethodGet, "/readyz")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 when every dependency is healthy, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestReadyz_PostgresDown(t *testing.T) {
+	handler := newRouterWithPingers(t, fakePinger{err: context.DeadlineExceeded}, fakePinger{}, fakePinger{})
+	rec := doUnauthenticatedRequest(handler, http.MethodGet, "/readyz")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when postgres is down, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestReadyz_CatalogDown(t *testing.T) {
+	handler := newRouterWithPingers(t, fakePinger{}, fakePinger{}, fakePinger{err: context.DeadlineExceeded})
+	rec := doUnauthenticatedRequest(handler, http.MethodGet, "/readyz")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when the catalog service is down, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestHealthz_AlwaysOk(t *testing.T) {
+	handler := newTestRouter(t, &fakeService{})
+	rec := doUnauthenticatedRequest(handler, http.MethodGet, "/healthz")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+}
+
+func TestGetDeptMappings_Success(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{
+		deptMappings: []domain.GroupDeptMapping{
+			{Base: domain.Base{ID: uuid.New(), TenantID: tenantID}, GroupName: "finance-team", Department: "finance"},
+		},
+	})
+
+	rec := doRequest(t, handler, http.MethodGet, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/departments", nil, tenantID, "tenant_admin")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp httpadapter.DeptMappingListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if len(resp.DeptMappings) != 1 || resp.DeptMappings[0].GroupName != "finance-team" {
+		t.Fatalf("unexpected response body: %+v", resp)
+	}
+}
+
+func TestPutDeptMappings_Success(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{})
+
+	body := httpadapter.DeptMappingListRequest{
+		DeptMappings: []httpadapter.DeptMappingInput{{GroupName: "eng", Department: "engineering"}},
+	}
+	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/departments", body, tenantID, "tenant_admin")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp httpadapter.DeptMappingListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if len(resp.DeptMappings) != 1 || resp.DeptMappings[0].GroupName != "eng" {
+		t.Fatalf("unexpected response body: %+v", resp)
+	}
+}
+
+func TestPutDeptRoleMappings_Success(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{})
+
+	body := httpadapter.DeptRoleMappingListRequest{
+		DeptRoleMappings: []httpadapter.DeptRoleMappingInput{{GroupName: "reviewers", Department: "finance", DeptRole: "reviewer"}},
+	}
+	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", body, tenantID, "owner")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp httpadapter.DeptRoleMappingListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if len(resp.DeptRoleMappings) != 1 || resp.DeptRoleMappings[0].GroupName != "reviewers" {
+		t.Fatalf("unexpected response body: %+v", resp)
+	}
+}
+
+func TestGetTenantRoleMappings_Success(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{
+		tenantRoleMappings: []domain.GroupTenantRoleMapping{
+			{Base: domain.Base{ID: uuid.New(), TenantID: tenantID}, GroupName: "owners", TenantRole: domain.TenantOwner},
+		},
+	})
+
+	rec := doRequest(t, handler, http.MethodGet, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/tenant-roles", nil, tenantID, "tenant_admin")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp httpadapter.TenantRoleMappingListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if len(resp.TenantRoleMappings) != 1 || resp.TenantRoleMappings[0].GroupName != "owners" {
+		t.Fatalf("unexpected response body: %+v", resp)
+	}
+}
+
+func TestPutTenantRoleMappings_Success(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{})
+
+	body := httpadapter.TenantRoleMappingListRequest{
+		TenantRoleMappings: []httpadapter.TenantRoleMappingInput{{GroupName: "owners", RoleCode: "tenant_owner"}},
+	}
+	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/tenant-roles", body, tenantID, "owner")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp httpadapter.TenantRoleMappingListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if len(resp.TenantRoleMappings) != 1 || resp.TenantRoleMappings[0].GroupName != "owners" {
+		t.Fatalf("unexpected response body: %+v", resp)
+	}
+}
+
+func TestPutTenantRoleMappings_InvalidRoleCode(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{})
+
+	body := httpadapter.TenantRoleMappingListRequest{
+		TenantRoleMappings: []httpadapter.TenantRoleMappingInput{{GroupName: "everyone", RoleCode: "ceo"}},
+	}
+	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/tenant-roles", body, tenantID, "tenant_admin")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestParseTenantID_InvalidUUID(t *testing.T) {
+	handler := newTestRouter(t, &fakeService{})
+	tenantID := uuid.New()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/not-a-uuid/group-mappings/department-roles", http.NoBody)
+	req.Header.Set("X-Tenant-Id", tenantID.String())
+	req.Header.Set("X-User-Roles", "tenant_admin")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for an invalid tenant id path param, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var errResp gincommonErrorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+		t.Fatalf("unmarshal error response: %v", err)
+	}
+	if errResp.Error != domain.ErrCodeInvalidRequest {
+		t.Fatalf("expected invalid_request, got %q", errResp.Error)
+	}
+}
+
+func TestPutDeptRoleMappings_MalformedJSONBody(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{})
+
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", bytes.NewReader([]byte("{not valid json")))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Tenant-Id", tenantID.String())
+	req.Header.Set("X-User-Roles", "tenant_admin")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for a malformed JSON body, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestUnmatchedRoute_Returns404(t *testing.T) {
+	handler := newTestRouter(t, &fakeService{})
+	rec := doUnauthenticatedRequest(handler, http.MethodGet, "/this/route/does/not/exist")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404, got %d", rec.Code)
+	}
+}
+
+func TestDocsSurface_DisabledInProductionByDefault(t *testing.T) {
+	metrics, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("test"))
+	if err != nil {
+		t.Fatalf("failed to build metrics: %v", err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	tracer := nooptrace.NewTracerProvider().Tracer("test")
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, metrics, logger, tracer, httpadapter.DocsConfig{Environment: "production"})
+
+	for _, path := range []string{"/", "/docs", "/openapi.yaml", "/asyncapi", "/asyncapi.yaml", "/swagger/index.html"} {
+		rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, path)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("expected %s to be unregistered (404) when docs are disabled in production, got %d", path, rec.Code)
+		}
+	}
+}
+
+func TestDocsSurface_EnabledInProductionViaFlag(t *testing.T) {
+	metrics, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("test"))
+	if err != nil {
+		t.Fatalf("failed to build metrics: %v", err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	tracer := nooptrace.NewTracerProvider().Tracer("test")
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, metrics, logger, tracer, httpadapter.DocsConfig{Environment: "production", Enabled: true})
+
+	rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, "/")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 with DocsConfig.Enabled=true even in production, got %d", rec.Code)
+	}
+}
+
+func TestDocsSurface_AuthTokenRequiredInProduction(t *testing.T) {
+	metrics, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("test"))
+	if err != nil {
+		t.Fatalf("failed to build metrics: %v", err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	tracer := nooptrace.NewTracerProvider().Tracer("test")
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, metrics, logger, tracer, httpadapter.DocsConfig{
+		Environment: "production", Enabled: true, AuthToken: "s3cr3t",
+	})
+
+	rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, "/")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without the bearer token, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+	req.Header.Set("Authorization", "Bearer s3cr3t")
+	rec2 := httptest.NewRecorder()
+	router.Handler().ServeHTTP(rec2, req)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 with the correct bearer token, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+}
+
+func TestDocsLandingPage(t *testing.T) {
+	handler := newTestRouter(t, &fakeService{})
+	for _, path := range []string{"/", "/docs"} {
+		rec := doUnauthenticatedRequest(handler, http.MethodGet, path)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: expected 200, got %d", path, rec.Code)
+		}
+		if !bytes.Contains(rec.Body.Bytes(), []byte("group-mapping-jit-config")) {
+			t.Fatalf("%s: expected the landing page body, got %s", path, rec.Body.String())
+		}
+	}
+}
+
+func TestRawSpecs_ServedVerbatim(t *testing.T) {
+	handler := newTestRouter(t, &fakeService{})
+
+	rec := doUnauthenticatedRequest(handler, http.MethodGet, "/openapi.yaml")
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("openapi:")) {
+		t.Fatalf("expected the raw OpenAPI spec, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doUnauthenticatedRequest(handler, http.MethodGet, "/asyncapi.yaml")
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("asyncapi:")) {
+		t.Fatalf("expected the raw AsyncAPI spec, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAsyncAPICatalog_Renders(t *testing.T) {
+	handler := newTestRouter(t, &fakeService{})
+	rec := doUnauthenticatedRequest(handler, http.MethodGet, "/asyncapi")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !bytes.Contains(rec.Body.Bytes(), []byte("TenantOffboarded")) {
+		t.Fatalf("expected the catalog page to mention TenantOffboarded, got %s", rec.Body.String())
+	}
+}
+
+func TestGetDeptRoleMappings_ServiceError(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{err: errors.New("db exploded")})
+	rec := doRequest(t, handler, http.MethodGet, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", nil, tenantID, "tenant_admin")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 for a non-domain service error, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var errResp gincommonErrorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+		t.Fatalf("unmarshal error response: %v", err)
+	}
+	if errResp.Error != domain.ErrCodeInternal {
+		t.Fatalf("expected internal_server_error, got %q", errResp.Error)
+	}
+}
+
+func TestGetDeptMappings_ServiceError(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{err: errors.New("db exploded")})
+	rec := doRequest(t, handler, http.MethodGet, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/departments", nil, tenantID, "tenant_admin")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestGetTenantRoleMappings_ServiceError(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{err: errors.New("db exploded")})
+	rec := doRequest(t, handler, http.MethodGet, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/tenant-roles", nil, tenantID, "tenant_admin")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestResolveGroups_MalformedJSONBody(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{})
+	req := httptest.NewRequest(http.MethodPost, "/internal/tenants/"+tenantID.String()+"/group-resolution", bytes.NewReader([]byte("{not valid")))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestResolveGroups_ServiceError(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{err: errors.New("db exploded")})
+	body := httpadapter.GroupResolutionRequest{Groups: []string{"anyone"}}
+	rec := doUnauthenticatedRequestWithBody(t, handler, http.MethodPost, "/internal/tenants/"+tenantID.String()+"/group-resolution", body)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPutDeptMappings_BlankGroupNameRejectedBeforeServiceCall(t *testing.T) {
+	tenantID := uuid.New()
+	// If the domain-level Validate() error weren't checked before calling
+	// the service, this fakeService (err: nil) would happily "succeed" —
+	// asserting 400 here proves fromDeptMappingInput's own validation ran.
+	handler := newTestRouter(t, &fakeService{})
+	body := httpadapter.DeptMappingListRequest{
+		DeptMappings: []httpadapter.DeptMappingInput{{GroupName: "  ", Department: "finance"}},
+	}
+	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/departments", body, tenantID, "tenant_admin")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for a blank group_name, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPutTenantRoleMappings_BlankGroupNameRejectedBeforeServiceCall(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{})
+	body := httpadapter.TenantRoleMappingListRequest{
+		TenantRoleMappings: []httpadapter.TenantRoleMappingInput{{GroupName: "  ", RoleCode: "tenant_admin"}},
+	}
+	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/tenant-roles", body, tenantID, "tenant_admin")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for a blank group_name, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPutDeptRoleMappings_ServiceError(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{err: errors.New("db exploded")})
+	body := httpadapter.DeptRoleMappingListRequest{
+		DeptRoleMappings: []httpadapter.DeptRoleMappingInput{{GroupName: "x", Department: "finance", DeptRole: "reviewer"}},
+	}
+	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", body, tenantID, "tenant_admin")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestInvalidTenantID_AcrossEveryRoute(t *testing.T) {
+	handler := newTestRouter(t, &fakeService{})
+	tenantID := uuid.New() // used only for the X-Tenant-Id auth header; the path param is deliberately bogus
+
+	cases := []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodPut, "/api/v1/tenants/not-a-uuid/group-mappings/department-roles", httpadapter.DeptRoleMappingListRequest{}},
+		{http.MethodGet, "/api/v1/tenants/not-a-uuid/group-mappings/departments", nil},
+		{http.MethodPut, "/api/v1/tenants/not-a-uuid/group-mappings/departments", httpadapter.DeptMappingListRequest{}},
+		{http.MethodPut, "/api/v1/tenants/not-a-uuid/group-mappings/tenant-roles", httpadapter.TenantRoleMappingListRequest{}},
+		{http.MethodGet, "/api/v1/tenants/not-a-uuid/group-mappings/tenant-roles", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			rec := doRequest(t, handler, tc.method, tc.path, tc.body, tenantID, "tenant_admin")
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// GM-I1 has no RBAC, so exercise it unauthenticated.
+	rec := doUnauthenticatedRequestWithBody(t, handler, http.MethodPost, "/internal/tenants/not-a-uuid/group-resolution", httpadapter.GroupResolutionRequest{})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPutDeptMappings_MalformedJSONBody(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{})
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/departments", bytes.NewReader([]byte("{not valid")))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Tenant-Id", tenantID.String())
+	req.Header.Set("X-User-Roles", "tenant_admin")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPutTenantRoleMappings_MalformedJSONBody(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{})
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/tenant-roles", bytes.NewReader([]byte("{not valid")))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Tenant-Id", tenantID.String())
+	req.Header.Set("X-User-Roles", "tenant_admin")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPutTenantRoleMappings_ServiceError(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{err: errors.New("db exploded")})
+	body := httpadapter.TenantRoleMappingListRequest{
+		TenantRoleMappings: []httpadapter.TenantRoleMappingInput{{GroupName: "owners", RoleCode: "tenant_owner"}},
+	}
+	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/tenant-roles", body, tenantID, "tenant_admin")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPutDeptRoleMappings_BlankGroupNameRejectedBeforeServiceCall(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{})
+	body := httpadapter.DeptRoleMappingListRequest{
+		DeptRoleMappings: []httpadapter.DeptRoleMappingInput{{GroupName: "  ", Department: "finance", DeptRole: "reviewer"}},
+	}
+	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", body, tenantID, "tenant_admin")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for a blank group_name, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSwaggerUI_ThemeAndInitializerAndFallthrough(t *testing.T) {
+	handler := newTestRouter(t, &fakeService{})
+
+	rec := doUnauthenticatedRequest(handler, http.MethodGet, "/swagger/index.css")
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("swagger-ui")) {
+		t.Fatalf("expected the BCBP theme CSS, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doUnauthenticatedRequest(handler, http.MethodGet, "/swagger/swagger-initializer.js")
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("SwaggerUIBundle")) {
+		t.Fatalf("expected the initializer JS, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doUnauthenticatedRequest(handler, http.MethodGet, "/swagger/index.html")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected the stock gin-swagger index page to fall through, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+type gincommonErrorResponse struct {
+	Error     string `json:"error"`
+	Status    int    `json:"status"`
+	TraceID   string `json:"trace_id"`
+	RequestID string `json:"request_id"`
+}

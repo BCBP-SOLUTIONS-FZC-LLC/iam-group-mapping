@@ -1,0 +1,38 @@
+# Default: every file requires review from the IAM team.
+* @bcbp/iam-team
+
+# Workflow and release automation changes require explicit sign-off.
+.github/workflows/ @bcbp/iam-team
+.github/dependabot.yml @bcbp/iam-team
+
+# Event contract — TenantOffboarded is consumed by this service and nothing
+# else here changes it, but the contract itself is owned jointly since a
+# change to the payload shape affects the producer too.
+api/asyncapi.yaml @bcbp/iam-team @bcbp/platform-team
+
+# Public HTTP API contract.
+api/openapi.yaml @bcbp/iam-team
+
+# Generated Swagger docs — output of `make swag` (swaggo/swag), driven by
+# the `// @…` annotations on handlers and this file's general API info
+# block. Reviewers should check `make swag-check` passed rather than
+# hand-verifying JSON/YAML diffs.
+docs/swagger/ @bcbp/iam-team
+cmd/group-mapping/swagger_info.go @bcbp/iam-team
+
+# Domain model — entities, enums, domain errors, and the full-replacement
+# reconcile algorithm. Structural changes here ripple through every layer.
+internal/core/domain/ @bcbp/iam-team
+
+# Database migrations — RLS policies, the touch_row() trigger, and the
+# app-role grants are irreversible in production once applied.
+migrations/ @bcbp/iam-team @bcbp/platform-team
+
+# Vendored platform-* stand-ins — mirror the org's real private modules
+# (platform-gincommon, platform-pgcommon, platform-events). Changes here
+# should be reviewed as if they were changes to a shared library.
+third_party/ @bcbp/iam-team @bcbp/platform-team
+
+# Helm chart, IAM policy, and monitoring rules — deployment configuration
+# changes require infra awareness.
+deploy/ @bcbp/iam-team @bcbp/platform-team

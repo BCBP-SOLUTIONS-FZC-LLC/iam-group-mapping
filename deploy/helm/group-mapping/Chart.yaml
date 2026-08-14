@@ -1,0 +1,15 @@
+apiVersion: v2
+name: group-mapping
+description: Keycloak-group to department/tenant role JIT provisioning service for the IAM stack
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+keywords:
+  - iam
+  - group-mapping
+  - jit-provisioning
+home: https://github.com/bcbp/group-mapping-jit-config
+sources:
+  - https://github.com/bcbp/group-mapping-jit-config
+maintainers:
+  - name: BCBP Solutions IAM Team

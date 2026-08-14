@@ -1,0 +1,922 @@
+openapi: 3.1.0
+info:
+  title: Group Mapping & JIT Config Service
+  version: 1.0.0
+  description: |
+    The Group Mapping & JIT Config Service is the system of record for three
+    mapping tables that connect Identity Provider (IdP) groups — e.g. groups
+    synced from Okta, Azure AD, or any SAML/OIDC provider — to internal
+    role and department constructs, scoped per tenant:
+
+      1. **group_dept_role_mappings** — maps an IdP group name to a
+         `(department, dept_role)` pair within a tenant.
+      2. **group_tenant_role_mappings** — maps an IdP group name to a
+         `tenant_role` within a tenant.
+      3. **group_dept_mappings** — maps an IdP group name to a department
+         within a tenant.
+
+    These mappings are consumed by other services at "just-in-time" (JIT)
+    provisioning/login time to resolve which departments and roles a user
+    should receive based on the IdP groups presented in their assertion or
+    token, via the internal group-resolution endpoint exposed by this
+    service.
+
+    ## Non-goals
+
+    This service explicitly does **not**:
+
+      - Store group **memberships** (i.e. which users belong to which IdP
+        group). It only stores the group-to-role/department mapping
+        configuration itself.
+      - Make **authorization decisions**. It resolves configured mappings;
+        it does not evaluate policy or grant access.
+      - **Emit any events.** This service is receive-only on the event bus:
+        it consumes exactly one event type (`TenantOffboarded`) and
+        publishes zero events. See the companion AsyncAPI document
+        (`asyncapi.yaml`) for details.
+
+    ## Authentication
+
+    Public `/api/v1/...` endpoints require a JWT bearer token and are
+    restricted to callers holding the `tenant_admin` or `owner` role for
+    the tenant identified in the path.
+
+    Internal `/internal/...` endpoints are reachable only over the
+    service mesh via mTLS and are not protected by JWT validation at this
+    service; tenant isolation for internal calls is enforced via
+    PostgreSQL Row-Level Security (RLS) keyed on the tenant id supplied in
+    the path.
+servers:
+  - url: https://api.iam.example.com
+    description: Production
+  - url: https://api.staging.iam.example.com
+    description: Staging
+  - url: http://localhost:8080
+    description: Local development
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: group-mappings
+    description: Public tenant-scoped group-to-role/department mapping CRUD.
+  - name: group-resolution
+    description: Internal JIT group resolution used by other services.
+  - name: health
+    description: Liveness and readiness probes.
+
+paths:
+  /api/v1/tenants/{id}/group-mappings/department-roles:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+    get:
+      operationId: listDeptRoleMappings
+      tags: [group-mappings]
+      summary: List department-role mappings for a tenant
+      description: >-
+        Returns all group→(department, dept_role) mappings currently
+        configured for the tenant. The `dept_role_mappings` array is never
+        null; it defaults to an empty array when no mappings exist.
+      x-required-roles: [tenant_admin, owner]
+      responses:
+        "200":
+          description: Current set of department-role mappings for the tenant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeptRoleMappingListResponse"
+              example:
+                dept_role_mappings:
+                  - id: "b1f2a3c4-1111-4a2b-9c3d-000000000001"
+                    tenant_id: "a0f2a3c4-1111-4a2b-9c3d-000000000000"
+                    group_name: "senior-engineers"
+                    department: "Engineering"
+                    dept_role: "approver"
+                    record_version: 3
+                    created_at: "2026-01-10T09:00:00Z"
+                    updated_at: "2026-03-02T14:22:31Z"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+    put:
+      operationId: replaceDeptRoleMappings
+      tags: [group-mappings]
+      summary: Replace all department-role mappings for a tenant (full reconcile)
+      description: >-
+        Performs a full replacement (reconcile) of every department-role
+        mapping for the tenant. The request body represents the complete
+        desired state: the server diffs it against the current state,
+        retains rows that are unchanged, inserts new rows, and deletes rows
+        that are no longer present — all within a single atomic
+        transaction. This is not a partial/patch update; any mapping
+        omitted from the request is deleted.
+
+
+        Only the `dept_role` enum value is validated by this endpoint.
+        `department` is treated as a free-form string reference used for
+        role scoping and is **not** validated against the department
+        catalog at this layer — department existence/activity validation
+        is owned by the
+        `PUT /api/v1/tenants/{id}/group-mappings/departments` endpoint.
+      x-required-roles: [tenant_admin, owner]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeptRoleMappingListRequest"
+            example:
+              dept_role_mappings:
+                - group_name: "senior-engineers"
+                  department: "Engineering"
+                  dept_role: "approver"
+                - group_name: "engineering-reviewers"
+                  department: "Engineering"
+                  dept_role: "reviewer"
+      responses:
+        "200":
+          description: The new, full desired state after reconciliation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeptRoleMappingListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          description: >-
+            Included for consistency with the shared error model. For this
+            endpoint, `department` is not catalog-validated (see
+            description above), so `department_not_in_catalog` is not
+            triggered here in practice; it is triggered by
+            `PUT /api/v1/tenants/{id}/group-mappings/departments` (GM-4).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: department_not_in_catalog
+                status: 422
+                trace_id: "4bf92f3577b34da6a3ce929d0e0e4736"
+                request_id: "c3b1f2a3-2222-4a2b-9c3d-000000000099"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/tenants/{id}/group-mappings/departments:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+    get:
+      operationId: listDeptMappings
+      tags: [group-mappings]
+      summary: List department mappings for a tenant
+      description: >-
+        Returns all group→department mappings currently configured for the
+        tenant. The `dept_mappings` array is never null; it defaults to an
+        empty array when no mappings exist.
+      x-required-roles: [tenant_admin, owner]
+      responses:
+        "200":
+          description: Current set of department mappings for the tenant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeptMappingListResponse"
+              example:
+                dept_mappings:
+                  - id: "b1f2a3c4-1111-4a2b-9c3d-000000000010"
+                    tenant_id: "a0f2a3c4-1111-4a2b-9c3d-000000000000"
+                    group_name: "all-engineering"
+                    department: "Engineering"
+                    record_version: 1
+                    created_at: "2026-01-10T09:00:00Z"
+                    updated_at: "2026-01-10T09:00:00Z"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+    put:
+      operationId: replaceDeptMappings
+      tags: [group-mappings]
+      summary: Replace all department mappings for a tenant (full reconcile)
+      description: >-
+        Performs a full replacement (reconcile) of every group→department
+        mapping for the tenant, with the same full-state-replacement
+        semantics as
+        `PUT /api/v1/tenants/{id}/group-mappings/department-roles`: the
+        request body is the complete desired state, diffed atomically
+        against current state (retain/insert/delete). Unlike the
+        department-role endpoint, each `department` value in the request
+        **is** validated against the Catalog Service and must exist and be
+        active; if the Catalog Service is unreachable and the local cache
+        is cold, the request fails with `503 catalog_service_unavailable`.
+      x-required-roles: [tenant_admin, owner]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeptMappingListRequest"
+            example:
+              dept_mappings:
+                - group_name: "all-engineering"
+                  department: "Engineering"
+                - group_name: "all-finance"
+                  department: "Finance"
+      responses:
+        "200":
+          description: The new, full desired state after reconciliation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeptMappingListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          description: A referenced department does not exist or is not active in the catalog.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: department_not_in_catalog
+                status: 422
+                trace_id: "4bf92f3577b34da6a3ce929d0e0e4736"
+                request_id: "c3b1f2a3-2222-4a2b-9c3d-000000000100"
+        "503":
+          $ref: "#/components/responses/CatalogServiceUnavailable"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /api/v1/tenants/{id}/group-mappings/tenant-roles:
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+    get:
+      operationId: listTenantRoleMappings
+      tags: [group-mappings]
+      summary: List tenant-role mappings for a tenant
+      description: >-
+        Returns all group→tenant_role mappings currently configured for
+        the tenant. The `tenant_role_mappings` array is never null; it
+        defaults to an empty array when no mappings exist.
+      x-required-roles: [tenant_admin, owner]
+      responses:
+        "200":
+          description: Current set of tenant-role mappings for the tenant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TenantRoleMappingListResponse"
+              example:
+                tenant_role_mappings:
+                  - id: "b1f2a3c4-1111-4a2b-9c3d-000000000020"
+                    tenant_id: "a0f2a3c4-1111-4a2b-9c3d-000000000000"
+                    group_name: "tender-admins"
+                    role_code: "tender_admin"
+                    record_version: 2
+                    created_at: "2026-01-11T09:00:00Z"
+                    updated_at: "2026-02-01T11:03:00Z"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+    put:
+      operationId: replaceTenantRoleMappings
+      tags: [group-mappings]
+      summary: Replace all tenant-role mappings for a tenant (full reconcile)
+      description: >-
+        Performs a full replacement (reconcile) of every group→tenant_role
+        mapping for the tenant, with the same full-state-replacement
+        semantics as the other mapping endpoints: the request body is the
+        complete desired state, diffed atomically against current state
+        (retain/insert/delete).
+
+
+        `role_code` must not be `member`: `member` is an implicit, default
+        role granted to every tenant user and is never assignable via
+        group mapping. A request containing any mapping with
+        `role_code == "member"` fails the entire operation with
+        `400 invalid_role`.
+      x-required-roles: [tenant_admin, owner]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TenantRoleMappingListRequest"
+            example:
+              tenant_role_mappings:
+                - group_name: "tender-admins"
+                  role_code: "tender_admin"
+                - group_name: "org-owners"
+                  role_code: "tenant_owner"
+      responses:
+        "200":
+          description: The new, full desired state after reconciliation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TenantRoleMappingListResponse"
+        "400":
+          description: >-
+            Either `invalid_role` (a mapping specifies `role_code ==
+            "member"`) or `invalid_request` (other validation failures,
+            e.g. missing fields or an unrecognized `role_code` value).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                invalid_role:
+                  summary: role_code is the implicit "member" role
+                  value:
+                    error: invalid_role
+                    status: 400
+                    trace_id: "4bf92f3577b34da6a3ce929d0e0e4736"
+                    request_id: "c3b1f2a3-2222-4a2b-9c3d-000000000101"
+                invalid_request:
+                  summary: Missing or malformed field
+                  value:
+                    error: invalid_request
+                    status: 400
+                    trace_id: "6af92f3577b34da6a3ce929d0e0e9911"
+                    request_id: "c3b1f2a3-2222-4a2b-9c3d-000000000102"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /internal/tenants/{id}/group-resolution:
+    x-internal: true
+    parameters:
+      - $ref: "#/components/parameters/TenantId"
+    post:
+      operationId: resolveGroups
+      tags: [group-resolution]
+      summary: Resolve IdP groups to department/role mappings (JIT read-only)
+      description: >-
+        mTLS only. No JWT validation is performed by this service; access
+        is restricted at the mesh/network layer. Tenant isolation is still
+        enforced via PostgreSQL Row-Level Security using the tenant id in
+        the path.
+
+
+        Given a set of IdP group names (as presented in an assertion or
+        token at login/provisioning time), returns every configured
+        department mapping, department-role mapping, and tenant-role
+        mapping that applies to those groups for the tenant. This is a
+        pure just-in-time (JIT) read-resolution operation: it performs no
+        writes, has no side effects, and emits no events.
+      x-internal: true
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GroupResolutionRequest"
+            example:
+              groups:
+                - "senior-engineers"
+                - "Tender-Admins"
+      responses:
+        "200":
+          description: >-
+            Resolved mappings for the supplied groups. All three arrays
+            are always present and default to empty arrays; they are
+            never null, even when none of the supplied groups match any
+            configured mapping.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GroupResolutionResponse"
+              example:
+                dept_mappings:
+                  - id: "b1f2a3c4-1111-4a2b-9c3d-000000000010"
+                    tenant_id: "a0f2a3c4-1111-4a2b-9c3d-000000000000"
+                    group_name: "senior-engineers"
+                    department: "Engineering"
+                    record_version: 1
+                    created_at: "2026-01-10T09:00:00Z"
+                    updated_at: "2026-01-10T09:00:00Z"
+                dept_role_mappings:
+                  - id: "b1f2a3c4-1111-4a2b-9c3d-000000000001"
+                    tenant_id: "a0f2a3c4-1111-4a2b-9c3d-000000000000"
+                    group_name: "senior-engineers"
+                    department: "Engineering"
+                    dept_role: "approver"
+                    record_version: 3
+                    created_at: "2026-01-10T09:00:00Z"
+                    updated_at: "2026-03-02T14:22:31Z"
+                tenant_role_mappings:
+                  - id: "b1f2a3c4-1111-4a2b-9c3d-000000000020"
+                    tenant_id: "a0f2a3c4-1111-4a2b-9c3d-000000000000"
+                    group_name: "Tender-Admins"
+                    role_code: "tender_admin"
+                    record_version: 2
+                    created_at: "2026-01-11T09:00:00Z"
+                    updated_at: "2026-02-01T11:03:00Z"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
+  /healthz:
+    get:
+      operationId: getLiveness
+      tags: [health]
+      summary: Liveness probe
+      description: >-
+        Reports whether the process is alive and able to serve requests.
+        Performs no dependency checks (no database, cache, or downstream
+        service calls).
+      security: []
+      responses:
+        "200":
+          description: The service process is alive.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LivenessResponse"
+              example:
+                status: ok
+
+  /readyz:
+    get:
+      operationId: getReadiness
+      tags: [health]
+      summary: Readiness probe
+      description: >-
+        Reports whether the service is ready to serve traffic by checking
+        its direct dependencies: PostgreSQL, Valkey, and the Catalog
+        Service.
+      security: []
+      responses:
+        "200":
+          description: The service is ready; all dependency checks passed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadinessResponse"
+              example:
+                status: ok
+                checks:
+                  postgres: ok
+                  valkey: ok
+                  catalog: ok
+        "503":
+          description: The service is not ready; at least one dependency check failed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadinessResponse"
+              example:
+                status: error
+                checks:
+                  postgres: ok
+                  valkey: error
+                  catalog: ok
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        JWT bearer token identifying the caller. Public endpoints require
+        the caller to hold the `tenant_admin` or `owner` role for the
+        tenant identified by the `id` path parameter.
+
+  parameters:
+    TenantId:
+      name: id
+      in: path
+      required: true
+      description: The tenant id that scopes this request.
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    BadRequest:
+      description: The request failed validation.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error: invalid_request
+            status: 400
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736"
+            request_id: "c3b1f2a3-2222-4a2b-9c3d-000000000201"
+    Unauthorized:
+      description: The request is missing a valid bearer token, or the token has expired/is malformed.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error: internal_server_error
+            status: 401
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736"
+            request_id: "c3b1f2a3-2222-4a2b-9c3d-000000000202"
+    Forbidden:
+      description: The authenticated caller does not hold the `tenant_admin` or `owner` role for this tenant.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error: internal_server_error
+            status: 403
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736"
+            request_id: "c3b1f2a3-2222-4a2b-9c3d-000000000203"
+    UnprocessableEntity:
+      description: A referenced department does not exist or is not active in the catalog.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error: department_not_in_catalog
+            status: 422
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736"
+            request_id: "c3b1f2a3-2222-4a2b-9c3d-000000000204"
+    CatalogServiceUnavailable:
+      description: The Catalog Service is unreachable and the local cache is cold, so department validity cannot be determined.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error: catalog_service_unavailable
+            status: 503
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736"
+            request_id: "c3b1f2a3-2222-4a2b-9c3d-000000000205"
+    InternalServerError:
+      description: An unexpected error occurred while processing the request.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error: internal_server_error
+            status: 500
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736"
+            request_id: "c3b1f2a3-2222-4a2b-9c3d-000000000206"
+
+  schemas:
+    ErrorResponse:
+      type: object
+      description: Standard error envelope returned by every non-2xx response.
+      required: [error, status, trace_id, request_id]
+      properties:
+        error:
+          type: string
+          description: Machine-readable error code.
+          enum:
+            - invalid_role
+            - invalid_request
+            - department_not_in_catalog
+            - catalog_service_unavailable
+            - internal_server_error
+        status:
+          type: integer
+          description: HTTP status code, duplicated in the body for convenience.
+          examples: [400]
+        trace_id:
+          type: string
+          description: Distributed trace identifier (UUID or W3C trace-context trace id) for correlating this error across services.
+          examples: ["4bf92f3577b34da6a3ce929d0e0e4736"]
+        request_id:
+          type: string
+          description: Unique identifier for this specific request, useful when reporting issues to support.
+          examples: ["c3b1f2a3-2222-4a2b-9c3d-000000000099"]
+      additionalProperties: false
+
+    DeptRole:
+      type: string
+      description: Department-scoped role assignable via group mapping.
+      enum: [preparator, reviewer, approver]
+
+    TenantRoleCode:
+      type: string
+      description: >-
+        Tenant-scoped role code. `member` is excluded from group-assignable
+        validation (see GM-5); it is listed here because it is a valid
+        value of the underlying role-code domain, even though it cannot be
+        set via this API.
+      enum: [tenant_owner, tenant_admin, tender_admin, member]
+
+    DeptRoleMapping:
+      type: object
+      description: A persisted group→(department, dept_role) mapping.
+      required:
+        - id
+        - tenant_id
+        - group_name
+        - department
+        - dept_role
+        - record_version
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Unique identifier of this mapping row.
+        tenant_id:
+          type: string
+          format: uuid
+          description: Tenant this mapping belongs to.
+        group_name:
+          type: string
+          description: IdP group name (as presented by the identity provider).
+          examples: ["senior-engineers"]
+        department:
+          type: string
+          description: Department this group is mapped to.
+          examples: ["Engineering"]
+        dept_role:
+          $ref: "#/components/schemas/DeptRole"
+        record_version:
+          type: integer
+          description: Optimistic-concurrency version counter, incremented on every update.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      additionalProperties: false
+
+    DeptRoleMappingInput:
+      type: object
+      description: Desired-state input for a single group→(department, dept_role) mapping.
+      required: [group_name, department, dept_role]
+      properties:
+        group_name:
+          type: string
+          examples: ["senior-engineers"]
+        department:
+          type: string
+          examples: ["Engineering"]
+        dept_role:
+          $ref: "#/components/schemas/DeptRole"
+      additionalProperties: false
+
+    DeptRoleMappingListRequest:
+      type: object
+      description: >-
+        The complete desired state of department-role mappings for the
+        tenant. Any existing mapping not represented here will be deleted.
+      required: [dept_role_mappings]
+      properties:
+        dept_role_mappings:
+          type: array
+          items:
+            $ref: "#/components/schemas/DeptRoleMappingInput"
+      additionalProperties: false
+
+    DeptRoleMappingListResponse:
+      type: object
+      required: [dept_role_mappings]
+      properties:
+        dept_role_mappings:
+          type: array
+          description: Never null; defaults to an empty array when no mappings exist.
+          items:
+            $ref: "#/components/schemas/DeptRoleMapping"
+      additionalProperties: false
+
+    DeptMapping:
+      type: object
+      description: A persisted group→department mapping.
+      required:
+        - id
+        - tenant_id
+        - group_name
+        - department
+        - record_version
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        group_name:
+          type: string
+          examples: ["all-engineering"]
+        department:
+          type: string
+          examples: ["Engineering"]
+        record_version:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      additionalProperties: false
+
+    DeptMappingInput:
+      type: object
+      description: Desired-state input for a single group→department mapping.
+      required: [group_name, department]
+      properties:
+        group_name:
+          type: string
+          examples: ["all-engineering"]
+        department:
+          type: string
+          description: Must exist and be active in the Catalog Service.
+          examples: ["Engineering"]
+      additionalProperties: false
+
+    DeptMappingListRequest:
+      type: object
+      description: >-
+        The complete desired state of department mappings for the tenant.
+        Any existing mapping not represented here will be deleted. Each
+        `department` is validated against the Catalog Service.
+      required: [dept_mappings]
+      properties:
+        dept_mappings:
+          type: array
+          items:
+            $ref: "#/components/schemas/DeptMappingInput"
+      additionalProperties: false
+
+    DeptMappingListResponse:
+      type: object
+      required: [dept_mappings]
+      properties:
+        dept_mappings:
+          type: array
+          description: Never null; defaults to an empty array when no mappings exist.
+          items:
+            $ref: "#/components/schemas/DeptMapping"
+      additionalProperties: false
+
+    TenantRoleMapping:
+      type: object
+      description: A persisted group→tenant_role mapping.
+      required:
+        - id
+        - tenant_id
+        - group_name
+        - role_code
+        - record_version
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        group_name:
+          type: string
+          examples: ["tender-admins"]
+        role_code:
+          $ref: "#/components/schemas/TenantRoleCode"
+        record_version:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      additionalProperties: false
+
+    TenantRoleMappingInput:
+      type: object
+      description: >-
+        Desired-state input for a single group→tenant_role mapping.
+        `role_code` must not be `member`.
+      required: [group_name, role_code]
+      properties:
+        group_name:
+          type: string
+          examples: ["tender-admins"]
+        role_code:
+          $ref: "#/components/schemas/TenantRoleCode"
+      additionalProperties: false
+
+    TenantRoleMappingListRequest:
+      type: object
+      description: >-
+        The complete desired state of tenant-role mappings for the tenant.
+        Any existing mapping not represented here will be deleted. No
+        mapping in this list may specify `role_code == "member"`.
+      required: [tenant_role_mappings]
+      properties:
+        tenant_role_mappings:
+          type: array
+          items:
+            $ref: "#/components/schemas/TenantRoleMappingInput"
+      additionalProperties: false
+
+    TenantRoleMappingListResponse:
+      type: object
+      required: [tenant_role_mappings]
+      properties:
+        tenant_role_mappings:
+          type: array
+          description: Never null; defaults to an empty array when no mappings exist.
+          items:
+            $ref: "#/components/schemas/TenantRoleMapping"
+      additionalProperties: false
+
+    GroupResolutionRequest:
+      type: object
+      description: A set of IdP group names to resolve into configured mappings.
+      required: [groups]
+      properties:
+        groups:
+          type: array
+          description: IdP group names as presented in the identity assertion/token.
+          items:
+            type: string
+          examples: [["senior-engineers", "Tender-Admins"]]
+      additionalProperties: false
+
+    GroupResolutionResponse:
+      type: object
+      description: >-
+        Every configured mapping that applies to the requested groups.
+        All three arrays are always present and default to empty arrays;
+        none of them is ever null.
+      required: [dept_mappings, dept_role_mappings, tenant_role_mappings]
+      properties:
+        dept_mappings:
+          type: array
+          items:
+            $ref: "#/components/schemas/DeptMapping"
+        dept_role_mappings:
+          type: array
+          items:
+            $ref: "#/components/schemas/DeptRoleMapping"
+        tenant_role_mappings:
+          type: array
+          items:
+            $ref: "#/components/schemas/TenantRoleMapping"
+      additionalProperties: false
+
+    LivenessResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+      additionalProperties: false
+
+    DependencyStatus:
+      type: string
+      enum: [ok, error]
+
+    ReadinessChecks:
+      type: object
+      required: [postgres, valkey, catalog]
+      properties:
+        postgres:
+          $ref: "#/components/schemas/DependencyStatus"
+        valkey:
+          $ref: "#/components/schemas/DependencyStatus"
+        catalog:
+          $ref: "#/components/schemas/DependencyStatus"
+      additionalProperties: false
+
+    ReadinessResponse:
+      type: object
+      required: [status, checks]
+      properties:
+        status:
+          type: string
+          enum: [ok, error]
+        checks:
+          $ref: "#/components/schemas/ReadinessChecks"
+      additionalProperties: false

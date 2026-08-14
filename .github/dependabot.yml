@@ -1,0 +1,51 @@
+version: 2
+
+# Unlike some sibling IAM services, group-mapping-jit-config has no private
+# GitHub module dependencies: platform-gincommon, platform-pgcommon, and
+# platform-events are vendored locally under third_party/ (each its own
+# go.mod, wired via a `replace` directive) rather than fetched from a
+# private registry. No Dependabot registry credentials are required.
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels: [dependencies, go]
+
+  # The vendored platform-* stand-ins are separate Go modules (their own
+  # go.mod/go.sum) and need their own dependency updates.
+  - package-ecosystem: gomod
+    directory: /third_party/platform-gincommon
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    labels: [dependencies, go, third_party]
+
+  - package-ecosystem: gomod
+    directory: /third_party/platform-pgcommon
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    labels: [dependencies, go, third_party]
+
+  - package-ecosystem: gomod
+    directory: /third_party/platform-events
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    labels: [dependencies, go, third_party]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    labels: [dependencies, docker]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels: [dependencies, github-actions]

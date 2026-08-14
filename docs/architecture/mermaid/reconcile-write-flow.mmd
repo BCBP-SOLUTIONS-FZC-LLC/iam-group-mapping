@@ -1,0 +1,53 @@
+sequenceDiagram
+    participant H as Handler
+    participant SVC as GroupMappingService
+    participant Catalog as CatalogClient
+    participant Cat as Valkey (gm:departments)
+    participant Repo as Repository
+    participant TX as pgcommon.WithTenantTx
+    participant DB as PostgreSQL
+    participant Cache as Valkey (gm:mappings)
+
+    H ->>+ SVC: ReplaceDeptRoleMappings / ReplaceTenantRoleMappings / ReplaceDeptMappings(ctx, tenantID, desired)
+
+    Note over SVC: domain-level Validate() on every desired row first<br/>(e.g. role != "member" -> ErrInvalidRole, 422, no I/O yet)
+
+    opt GM-4 department mappings only
+        SVC ->>+ Catalog: ValidateDepartments(ctx, codes)
+        Catalog ->>+ Cat: GET gm:departments
+        alt cache hit
+            Cat -->> Catalog: department list (600s TTL)
+        else cache miss
+            Catalog ->> Catalog: fetch from Catalog Service over HTTP
+            Catalog ->>+ Cat: SET gm:departments (600s TTL)
+        end
+        Catalog -->>- SVC: invalid codes, or ErrCatalogUnavailable
+        alt any code not active in catalog
+            SVC -->> H: ErrDepartmentNotInCatalog (422)
+        end
+    end
+
+    SVC ->>+ Repo: ReplaceMappings(ctx, tenantID, desired)
+    Repo ->>+ TX: WithTenantTx(ctx, pool, tenantID, fn)
+    TX ->>+ DB: SELECT set_config('app.tenant_id', $1, true)
+    TX ->>+ DB: SELECT ... WHERE tenant_id=$1 FOR UPDATE
+    Note over DB: row-lock the tenant's current mappings for the rest of<br/>this transaction — two concurrent PUTs for the same tenant<br/>serialize instead of racing to compute conflicting diffs
+    DB -->>- TX: current rows
+
+    TX ->> TX: domain.Reconcile[T](current, desired, key)
+    Note over TX: generic set diff keyed by the row's natural key.<br/>toInsert = in desired, not in current (by key)<br/>toDelete = in current, not in desired (by key)<br/>rows present in both are left untouched — no spurious UPDATEs
+
+    TX ->>+ DB: DELETE ... WHERE id = ANY(toDelete ids)
+    TX ->>+ DB: INSERT INTO ... VALUES ... (one per row in toInsert)
+    TX ->>+ DB: SELECT ... WHERE tenant_id=$1 (reselect final state)
+    Note over DB: delete+insert+reselect commit or roll back together.<br/>Re-submitting the same desired set twice is a no-op the second<br/>time (toInsert/toDelete both empty) — PUT is idempotent.
+    DB -->>- TX: final rows
+    TX -->>- Repo: nil
+    Repo -->>- SVC: updated mapping set
+
+    SVC ->>+ Cache: InvalidateMappings(ctx, tenantID)
+    Note over Cache: DEL gm:mappings:{tenant}:local — best-effort,<br/>a failed DEL just means the next GM-I1 call<br/>serves a stale snapshot until the 120s TTL expires
+    Cache -->>- SVC: ok (or logged, non-fatal)
+
+    SVC ->> SVC: metrics.RecordWrite(ctx, mappingType, "success"|"error")
+    SVC -->>- H: updated mapping set

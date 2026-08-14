@@ -1,0 +1,116 @@
+version: 3
+workdir: .
+
+allow:
+  depOnAnyVendor: true
+  # Deep-scan follows method calls through the composition root and flags every
+  # DI wire (e.g. cmd passing an outbound adapter to a service constructor) as
+  # a cross-layer dependency. That's how Clean Architecture is supposed to work
+  # in main.go — keep import-level checks only.
+  deepScan: false
+
+# Tests, dev scripts, deploy manifests, and the vendored platform-* stand-ins
+# are not part of the runtime architecture. third_party holds separate Go
+# modules (their own go.mod) consumed only via "replace" — excluding them
+# keeps the linter focused on this module's own layering.
+exclude:
+  - test
+  - scripts
+  - third_party
+  - deploy
+
+excludeFiles:
+  - '.*_test\.go$'
+
+components:
+  domain:
+    in: internal/core/domain
+
+  port:
+    in: internal/core/port
+
+  service:
+    in: internal/core/service
+
+  # Cross-cutting OpenTelemetry metrics + slog field-name constants. Imported
+  # by both inbound adapters (HTTP request metrics) and the service layer
+  # (write/resolution/cache/offboarding counters).
+  observability:
+    in: internal/observability
+
+  adapters_inbound:
+    in:
+      - internal/adapter/inbound/http
+      - internal/adapter/inbound/consumer
+
+  adapters_outbound:
+    in:
+      - internal/adapter/outbound/postgres
+      - internal/adapter/outbound/valkey
+      - internal/adapter/outbound/catalogclient
+
+  # Generated Swagger docs — output of `make swag` (swaggo/swag). Declared
+  # as a component so arch-lint doesn't fail on the blank import in
+  # internal/adapter/inbound/http/router.go that registers the spec.
+  docs_swagger:
+    in: docs/swagger
+
+  cmd:
+    in:
+      - cmd/group-mapping
+
+deps:
+  # domain: no internal imports at all — pure value types, enums, and the
+  # generic Reconcile algorithm only.
+  domain:
+    anyVendorDeps: true
+
+  # port: only domain (every port method signature is expressed in domain
+  # types).
+  port:
+    mayDependOn:
+      - domain
+
+  # service: domain + port + observability (metrics/log-field constants).
+  service:
+    mayDependOn:
+      - domain
+      - port
+      - observability
+
+  # observability: instrumentation only.
+  observability:
+    anyVendorDeps: true
+
+  # inbound adapters: service (via the port.GroupMappingService /
+  # port.TenantOffboardingService interfaces) + port + domain +
+  # observability + docs_swagger (blank import to register the spec).
+  adapters_inbound:
+    mayDependOn:
+      - service
+      - port
+      - domain
+      - observability
+      - docs_swagger
+
+  # outbound adapters: port (interfaces they implement) + domain (entities
+  # they persist/cache/validate).
+  adapters_outbound:
+    mayDependOn:
+      - port
+      - domain
+
+  # docs_swagger: pure generated assets, no internal deps.
+  docs_swagger:
+    anyVendorDeps: true
+
+  # composition root: wires everything.
+  cmd:
+    mayDependOn:
+      - domain
+      - port
+      - service
+      - observability
+      - adapters_inbound
+      - adapters_outbound
+      - docs_swagger

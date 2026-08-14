@@ -1,0 +1,169 @@
+// Package postgres implements the persistence ports
+// (internal/core/port.Group*Repository, IdempotencyStore) against
+// PostgreSQL via pgx/v5 and platform-pgcommon's tenant-scoped transaction
+// helper. Every statement runs inside a transaction opened by
+// pgcommon.WithTenantTx, which binds app.tenant_id for that transaction
+// only, so Row-Level Security is enforced on every access path with no
+// exceptions.
+package postgres
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
+	pgcommon "github.com/bcbp/platform-pgcommon"
+)
+
+// GroupDeptRoleRepository implements port.GroupDeptRoleRepository against
+// group_dept_role_mappings.
+type GroupDeptRoleRepository struct {
+	pool *pgcommon.Pool
+}
+
+var _ port.GroupDeptRoleRepository = (*GroupDeptRoleRepository)(nil)
+
+// NewGroupDeptRoleRepository builds a GroupDeptRoleRepository.
+func NewGroupDeptRoleRepository(pool *pgcommon.Pool) *GroupDeptRoleRepository {
+	return &GroupDeptRoleRepository{pool: pool}
+}
+
+const selectDeptRoleMappingsSQL = `
+SELECT id, tenant_id, group_name, department, dept_role, record_version, created_at, updated_at
+FROM group_dept_role_mappings`
+
+func scanDeptRoleMapping(rows pgx.Rows) (domain.GroupDeptRoleMapping, error) {
+	var m domain.GroupDeptRoleMapping
+	var deptRole string
+	if err := rows.Scan(&m.ID, &m.TenantID, &m.GroupName, &m.Department, &deptRole, &m.RecordVersion, &m.CreatedAt, &m.UpdatedAt); err != nil {
+		return domain.GroupDeptRoleMapping{}, err
+	}
+	m.DeptRole = domain.DeptRole(deptRole)
+	return m, nil
+}
+
+func collectDeptRoleMappings(rows pgx.Rows) ([]domain.GroupDeptRoleMapping, error) {
+	result := []domain.GroupDeptRoleMapping{}
+	for rows.Next() {
+		m, err := scanDeptRoleMapping(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan group_dept_role_mappings row: %w", err)
+		}
+		result = append(result, m)
+	}
+	return result, rows.Err()
+}
+
+func deptRoleKey(m domain.GroupDeptRoleMapping) string {
+	return strings.ToLower(m.GroupName) + "\x00" + m.Department + "\x00" + string(m.DeptRole)
+}
+
+// GetMappings implements GM-1.
+func (r *GroupDeptRoleRepository) GetMappings(ctx context.Context, tenantID uuid.UUID) ([]domain.GroupDeptRoleMapping, error) {
+	var result []domain.GroupDeptRoleMapping
+	err := pgcommon.WithTenantTx(ctx, r.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, selectDeptRoleMappingsSQL+` WHERE tenant_id = $1 ORDER BY group_name`, tenantID)
+		if err != nil {
+			return fmt.Errorf("query group_dept_role_mappings: %w", err)
+		}
+		defer rows.Close()
+		result, err = collectDeptRoleMappings(rows)
+		return err
+	})
+	return result, err
+}
+
+// ResolveGroups implements the direct, cache-bypassing lookup used for
+// GM-I1 group resolution.
+func (r *GroupDeptRoleRepository) ResolveGroups(ctx context.Context, tenantID uuid.UUID, groupNames []string) ([]domain.GroupDeptRoleMapping, error) {
+	lowered := lowerTrim(groupNames)
+	var result []domain.GroupDeptRoleMapping
+	err := pgcommon.WithTenantTx(ctx, r.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, selectDeptRoleMappingsSQL+`
+			WHERE tenant_id = $1 AND lower(group_name) = ANY($2)
+			ORDER BY group_name`, tenantID, lowered)
+		if err != nil {
+			return fmt.Errorf("query group_dept_role_mappings by group name: %w", err)
+		}
+		defer rows.Close()
+		result, err = collectDeptRoleMappings(rows)
+		return err
+	})
+	return result, err
+}
+
+// ReplaceMappings implements GM-2's full-replacement reconcile, atomically
+// and idempotently, within a single tenant-scoped transaction.
+func (r *GroupDeptRoleRepository) ReplaceMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupDeptRoleMapping) ([]domain.GroupDeptRoleMapping, error) {
+	var result []domain.GroupDeptRoleMapping
+	err := pgcommon.WithTenantTx(ctx, r.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+		lockRows, err := tx.Query(ctx, selectDeptRoleMappingsSQL+` WHERE tenant_id = $1 FOR UPDATE`, tenantID)
+		if err != nil {
+			return fmt.Errorf("lock current group_dept_role_mappings: %w", err)
+		}
+		current, err := collectDeptRoleMappings(lockRows)
+		lockRows.Close()
+		if err != nil {
+			return err
+		}
+
+		toInsert, toDelete := domain.Reconcile(current, desired, deptRoleKey)
+
+		if len(toDelete) > 0 {
+			ids := make([]uuid.UUID, len(toDelete))
+			for i, m := range toDelete {
+				ids[i] = m.ID
+			}
+			if _, execErr := tx.Exec(ctx, `DELETE FROM group_dept_role_mappings WHERE id = ANY($1)`, ids); execErr != nil {
+				return fmt.Errorf("delete stale group_dept_role_mappings: %w", execErr)
+			}
+		}
+
+		for _, m := range toInsert {
+			if _, execErr := tx.Exec(ctx, `
+				INSERT INTO group_dept_role_mappings (tenant_id, group_name, department, dept_role)
+				VALUES ($1, $2, $3, $4::dept_role)`,
+				tenantID, m.GroupName, m.Department, string(m.DeptRole),
+			); execErr != nil {
+				return fmt.Errorf("insert group_dept_role_mapping %q/%q: %w", m.GroupName, m.Department, execErr)
+			}
+		}
+
+		finalRows, err := tx.Query(ctx, selectDeptRoleMappingsSQL+` WHERE tenant_id = $1 ORDER BY group_name`, tenantID)
+		if err != nil {
+			return fmt.Errorf("reselect group_dept_role_mappings: %w", err)
+		}
+		defer finalRows.Close()
+		result, err = collectDeptRoleMappings(finalRows)
+		return err
+	})
+	return result, err
+}
+
+// DeleteTenantMappings implements the tenant offboarding cascade for
+// group_dept_role_mappings.
+func (r *GroupDeptRoleRepository) DeleteTenantMappings(ctx context.Context, tenantID uuid.UUID) (int64, error) {
+	var deleted int64
+	err := pgcommon.WithTenantTx(ctx, r.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM group_dept_role_mappings WHERE tenant_id = $1`, tenantID)
+		if err != nil {
+			return fmt.Errorf("delete group_dept_role_mappings for tenant: %w", err)
+		}
+		deleted = tag.RowsAffected()
+		return nil
+	})
+	return deleted, err
+}
+
+func lowerTrim(values []string) []string {
+	out := make([]string, len(values))
+	for i, v := range values {
+		out[i] = strings.ToLower(strings.TrimSpace(v))
+	}
+	return out
+}

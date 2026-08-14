@@ -1,0 +1,57 @@
+// Package port defines the interfaces (ports, in Ports & Adapters terms)
+// that internal/core/service depends on. Inbound adapters (HTTP, consumer)
+// depend on the service ports defined here; outbound adapters (postgres,
+// valkey, catalogclient) implement the repository/cache/catalog ports.
+package port
+
+import (
+	"context"
+
+	"github.com/google/uuid"
+
+	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+)
+
+// GroupDeptRoleRepository is the persistence port for
+// group_dept_role_mappings.
+type GroupDeptRoleRepository interface {
+	// GetMappings returns every mapping configured for tenantID, ordered by
+	// group_name. Never returns nil on success.
+	GetMappings(ctx context.Context, tenantID uuid.UUID) ([]domain.GroupDeptRoleMapping, error)
+
+	// ReplaceMappings performs a full-replacement reconcile: desired
+	// represents the complete target state for tenantID. Rows matching an
+	// entry in desired by (group_name, department, dept_role) are
+	// retained untouched; rows in desired with no existing match are
+	// inserted; existing rows with no match in desired are deleted. The
+	// operation is atomic and idempotent — calling it twice with the same
+	// desired state produces the same persisted state and no spurious
+	// version bumps on the second call. Returns the new full state.
+	ReplaceMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupDeptRoleMapping) ([]domain.GroupDeptRoleMapping, error)
+
+	// ResolveGroups returns the mappings for tenantID whose group_name
+	// matches one of groupNames (case-insensitive). Used for direct,
+	// cache-bypassing resolution.
+	ResolveGroups(ctx context.Context, tenantID uuid.UUID, groupNames []string) ([]domain.GroupDeptRoleMapping, error)
+
+	// DeleteTenantMappings deletes every row scoped to tenantID and returns
+	// the number of rows deleted. Used by the tenant offboarding cascade.
+	DeleteTenantMappings(ctx context.Context, tenantID uuid.UUID) (int64, error)
+}
+
+// GroupTenantRoleRepository is the persistence port for
+// group_tenant_role_mappings.
+type GroupTenantRoleRepository interface {
+	GetMappings(ctx context.Context, tenantID uuid.UUID) ([]domain.GroupTenantRoleMapping, error)
+	ReplaceMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupTenantRoleMapping) ([]domain.GroupTenantRoleMapping, error)
+	ResolveGroups(ctx context.Context, tenantID uuid.UUID, groupNames []string) ([]domain.GroupTenantRoleMapping, error)
+	DeleteTenantMappings(ctx context.Context, tenantID uuid.UUID) (int64, error)
+}
+
+// GroupDeptRepository is the persistence port for group_dept_mappings.
+type GroupDeptRepository interface {
+	GetMappings(ctx context.Context, tenantID uuid.UUID) ([]domain.GroupDeptMapping, error)
+	ReplaceMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupDeptMapping) ([]domain.GroupDeptMapping, error)
+	ResolveGroups(ctx context.Context, tenantID uuid.UUID, groupNames []string) ([]domain.GroupDeptMapping, error)
+	DeleteTenantMappings(ctx context.Context, tenantID uuid.UUID) (int64, error)
+}

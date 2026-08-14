@@ -1,0 +1,50 @@
+graph LR
+    main(["cmd/group-mapping/main.go"])
+
+    http_h(["adapter/inbound/http"])
+    consumer(["adapter/inbound/consumer"])
+
+    postgres(["adapter/outbound/postgres"])
+    valkey(["adapter/outbound/valkey"])
+    catalogclient(["adapter/outbound/catalogclient"])
+
+    gm_svc(["core/service — GroupMappingService"])
+    off_svc(["core/service — OffboardingService"])
+
+    port(["core/port"])
+    domain(["core/domain"])
+    observability(["internal/observability"])
+
+    main        --> http_h
+    main        --> consumer
+    main        --> postgres
+    main        --> valkey
+    main        --> catalogclient
+    main        --> gm_svc
+    main        --> off_svc
+
+    http_h      --> gm_svc
+    http_h      --> port
+    http_h      --> observability
+
+    consumer    --> off_svc
+    consumer    --> port
+
+    gm_svc      --> port
+    gm_svc      --> domain
+    gm_svc      --> observability
+
+    off_svc     --> port
+    off_svc     --> domain
+    off_svc     --> observability
+
+    postgres    --> port
+    postgres    --> domain
+
+    valkey      --> port
+    valkey      --> domain
+
+    catalogclient --> port
+    catalogclient --> domain
+
+    port        --> domain

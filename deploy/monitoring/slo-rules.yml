@@ -1,0 +1,140 @@
+# SLO recording + burn-rate alerts for group-mapping-jit-config.
+#
+# Three SLOs are declared:
+#
+#  SLO-1  GM-I1 JIT resolution hot-path latency
+#         Target: 99% of POST /internal/tenants/:id/group-resolution
+#         requests complete within 100ms.
+#
+#  SLO-2  Write-path error rate
+#         Target: 99.9% of GM-2/GM-4/GM-5 reconcile writes
+#         (group_mapping_writes_total) succeed (result != "error"),
+#         excluding intentional 4xx validation failures — writes_total is
+#         only incremented after validation passes, so every recorded
+#         "error" here is a genuine repository/database failure.
+#
+#  SLO-3  Tenant offboarding cascade convergence
+#         Target: every TenantOffboarded delivery's cascade succeeds
+#         (result="success"); the idempotent retry design means a
+#         transient failure should self-heal within a few redeliveries,
+#         not accumulate.
+#
+# Recording rules pre-compute the SLI numerator/denominator so alert rules
+# can key off a scalar. Alerts follow the multi-window multi-burn-rate
+# pattern (SRE book Ch. 5): a slow burn signals an ongoing degradation, a
+# fast burn signals an outage worth paging on.
+
+groups:
+  # ── SLI recording ──────────────────────────────────────────────────────
+  - name: group-mapping-jit-config.slo.records
+    interval: 30s
+    rules:
+      # GM-I1 latency histogram → error budget window.
+      - record: group_mapping:gm_i1_latency_sli:ratio_rate_5m
+        expr: |
+          sum(rate(group_mapping_request_duration_seconds_bucket{
+            job="group-mapping",
+            path="/internal/tenants/:id/group-resolution",
+            le="0.100"
+          }[5m]))
+          /
+          clamp_min(sum(rate(group_mapping_request_duration_seconds_count{
+            job="group-mapping",
+            path="/internal/tenants/:id/group-resolution"
+          }[5m])), 0.001)
+
+      - record: group_mapping:gm_i1_latency_sli:ratio_rate_1h
+        expr: |
+          sum(rate(group_mapping_request_duration_seconds_bucket{
+            job="group-mapping",
+            path="/internal/tenants/:id/group-resolution",
+            le="0.100"
+          }[1h]))
+          /
+          clamp_min(sum(rate(group_mapping_request_duration_seconds_count{
+            job="group-mapping",
+            path="/internal/tenants/:id/group-resolution"
+          }[1h])), 0.001)
+
+      # Write-path error rate across GM-2/GM-4/GM-5 (dept_role, dept,
+      # tenant_role reconcile writes).
+      - record: group_mapping:write_error_rate:ratio_rate_5m
+        expr: |
+          sum(rate(group_mapping_writes_total{job="group-mapping", result="error"}[5m]))
+          /
+          clamp_min(sum(rate(group_mapping_writes_total{job="group-mapping"}[5m])), 0.001)
+
+      # Tenant offboarding cascade error rate.
+      - record: group_mapping:offboarding_error_rate:ratio_rate_5m
+        expr: |
+          sum(rate(group_mapping_tenant_offboarding_cascade_total{job="group-mapping", result="error"}[5m]))
+          /
+          clamp_min(sum(rate(group_mapping_tenant_offboarding_cascade_total{job="group-mapping"}[5m])), 0.001)
+
+  # ── SLO burn-rate alerts (multi-window) ─────────────────────────────────
+  - name: group-mapping-jit-config.slo.burn
+    interval: 1m
+    rules:
+      # SLO-1: fast burn on GM-I1 latency (2% of a 1% budget in 1h → page).
+      - alert: GroupMappingSLO1_GMI1LatencyFastBurn
+        expr: |
+          (1 - group_mapping:gm_i1_latency_sli:ratio_rate_5m) > (14.4 * (1 - 0.99))
+          and
+          (1 - group_mapping:gm_i1_latency_sli:ratio_rate_1h) > (14.4 * (1 - 0.99))
+        for: 2m
+        labels:
+          severity: page
+          slo: SLO-1
+          service: group-mapping-jit-config
+        annotations:
+          summary: "SLO-1 fast-burn: GM-I1 latency degraded"
+          description: |
+            POST /internal/tenants/:id/group-resolution is missing the
+            100ms target for {{ $value | humanizePercentage }} of requests
+            over the last 5m + 1h windows. Check
+            group_mapping_cache_hit_ratio and Postgres query planner for
+            the three mapping tables.
+
+      # SLO-1: slow burn (5% of a 1% budget in 24h → ticket).
+      - alert: GroupMappingSLO1_GMI1LatencySlowBurn
+        expr: |
+          (1 - group_mapping:gm_i1_latency_sli:ratio_rate_1h) > (6 * (1 - 0.99))
+        for: 15m
+        labels:
+          severity: ticket
+          slo: SLO-1
+          service: group-mapping-jit-config
+        annotations:
+          summary: "SLO-1 slow-burn: GM-I1 latency below target for 15m+"
+
+      # SLO-2: write-path error spike.
+      - alert: GroupMappingSLO2_WriteErrorRateFastBurn
+        expr: group_mapping:write_error_rate:ratio_rate_5m > (14.4 * 0.001)
+        for: 2m
+        labels:
+          severity: page
+          slo: SLO-2
+          service: group-mapping-jit-config
+        annotations:
+          summary: "SLO-2 fast-burn: write-path error rate above target"
+          description: |
+            {{ $value | humanizePercentage }} of GM-2/GM-4/GM-5 reconcile
+            writes are failing. Likely a Postgres failure — cross-reference
+            /readyz and recent deploys.
+
+      # SLO-3: offboarding cascade errors accumulating.
+      - alert: GroupMappingSLO3_OffboardingErrorRateElevated
+        expr: group_mapping:offboarding_error_rate:ratio_rate_5m > 0
+        for: 20m
+        labels:
+          severity: ticket
+          slo: SLO-3
+          service: group-mapping-jit-config
+        annotations:
+          summary: "SLO-3: tenant offboarding cascade errors not self-healing"
+          description: |
+            group_mapping:offboarding_error_rate:ratio_rate_5m has been
+            non-zero for 20m+. The cascade is idempotent and should
+            converge on redelivery — a sustained non-zero rate means a
+            persistent dependency failure, not transient contention. Check
+            consumer logs and tenant-lifecycle-groupmap-q-dlq depth.

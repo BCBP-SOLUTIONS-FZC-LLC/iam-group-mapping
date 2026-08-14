@@ -1,0 +1,129 @@
+# docker-compose.yml
+#
+# NOTE: This file is for LOCAL DEVELOPMENT ONLY. It is not used in any
+# staging/production deployment path (see deploy/helm/group-mapping for
+# that). Credentials and connection strings below are dev-only defaults
+# and must never be reused outside a developer's machine.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      # Dev-only credentials. Production uses externally managed secrets.
+      POSTGRES_DB: group_mapping
+      POSTGRES_USER: group_mapping
+      POSTGRES_PASSWORD: group_mapping
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U group_mapping -d group_mapping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  valkey:
+    image: valkey/valkey:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  migrate:
+    image: migrate/migrate:v4.17.1
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./migrations:/migrations
+    environment:
+      # Dev-only: same role as the app DB user. In real environments the
+      # migration role is distinct from (and more privileged than) the
+      # runtime app role.
+      DATABASE_MIGRATION_URL: postgres://group_mapping:group_mapping@postgres:5432/group_mapping?sslmode=disable
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - "migrate -path=/migrations -database=$$DATABASE_MIGRATION_URL up"
+
+  localstack:
+    # Community edition — SQS only. Unlike sibling IAM services, this
+    # service publishes zero events (no outbox, no SNS producer), so there
+    # is no SNS topic to provision here, and Glue Schema Registry (Pro-only)
+    # is unused by this service.
+    image: localstack/localstack:4.4.0
+    ports:
+      # Host 4568 → container 4566. 4566/4567 are claimed by sibling
+      # services (iam-user-profile2 / iam-org-membership) so all three can
+      # run side-by-side on the host.
+      - "4568:4566"
+    environment:
+      SERVICES: sqs
+      DEBUG: 0
+      AWS_DEFAULT_REGION: us-east-1
+    volumes:
+      - localstack-data:/var/lib/localstack
+      - ./scripts/init-localstack.sh:/etc/localstack/init/ready.d/init-localstack.sh
+    healthcheck:
+      test: ["CMD", "awslocal", "sqs", "list-queues"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  group-mapping:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "8080:8080"
+      - "9090:9090"
+    environment:
+      HTTP_PORT: "8080"
+      METRICS_PORT: "9090"
+      # The runtime app role, NOT the postgres/group_mapping superuser used
+      # by the migrate service above — group_mapping_app has no BYPASSRLS,
+      # so Row-Level Security is actually enforced even in this dev stack.
+      DATABASE_URL: postgres://group_mapping_app:group_mapping_app_dev_password@postgres:5432/group_mapping?sslmode=disable
+      VALKEY_ADDR: valkey:6379
+      VALKEY_PASSWORD: ""
+      CATALOG_SERVICE_BASE_URL: http://catalog-service:8080
+      # LocalStack — container-internal port is always 4566 regardless of
+      # the host-side mapping above. AWS_ENDPOINT_URL is honored automatically
+      # by aws-sdk-go-v2's default config loader (config package >= v1.32.23);
+      # no code change is needed to redirect SQS calls here instead of real AWS.
+      SQS_QUEUE_URL: http://localstack:4566/000000000000/tenant-lifecycle-groupmap-q
+      SQS_DLQ_URL: http://localstack:4566/000000000000/tenant-lifecycle-groupmap-q-dlq
+      AWS_REGION: us-east-1
+      AWS_ENDPOINT_URL: http://localstack:4566
+      # Dummy static credentials — required so the SDK's credential chain
+      # resolves from these env vars instead of falling through to the
+      # EC2 IMDS provider, which would otherwise retry against
+      # 169.254.169.254 (unreachable outside EC2) and fail with
+      # "no EC2 IMDS role found ... host is down".
+      AWS_ACCESS_KEY_ID: localstack
+      AWS_SECRET_ACCESS_KEY: localstack
+      # otlptracehttp (HTTP, not gRPC) — the collector's default port is
+      # 4318, not the gRPC default of 4317.
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      LOG_LEVEL: debug
+      ENVIRONMENT: development
+    restart: unless-stopped
+
+volumes:
+  postgres-data:
+  localstack-data:

@@ -1,0 +1,84 @@
+package http
+
+import (
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+)
+
+// putTenantRoleMappings implements GM-5: full-replacement reconcile.
+// role_code == "member" is rejected with 400 invalid_role.
+//
+// @Summary      Replace tenant-role mappings
+// @Description  Full-replacement reconcile, atomic and idempotent. role_code must not be "member" — every tenant member already holds it implicitly, so assigning it via a group mapping is rejected with invalid_role.
+// @Tags         tenant-roles
+// @Security     BearerAuth
+// @Accept       json
+// @Produce      json
+// @Param        id    path      string                         true  "Tenant ID (UUID)"
+// @Param        body  body      TenantRoleMappingListRequest  true  "Complete desired set of tenant-role mappings"
+// @Success      200  {object}  TenantRoleMappingListResponse
+// @Failure      400  {object}  gincommon.ErrorResponse  "invalid_role (role_code=member) or invalid_request"
+// @Failure      401  {object}  gincommon.ErrorResponse
+// @Failure      403  {object}  gincommon.ErrorResponse
+// @Failure      500  {object}  gincommon.ErrorResponse
+// @Router       /api/v1/tenants/{id}/group-mappings/tenant-roles [put]
+func (h *handlers) putTenantRoleMappings(c *gin.Context) {
+	tenantID, ok := parseTenantID(c)
+	if !ok {
+		return
+	}
+
+	var req TenantRoleMappingListRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		respondInvalidRequest(c)
+		return
+	}
+
+	desired := make([]domain.GroupTenantRoleMapping, 0, len(req.TenantRoleMappings))
+	for _, in := range req.TenantRoleMappings {
+		m, err := fromTenantRoleMappingInput(in)
+		if err != nil {
+			respondDomainError(c, err)
+			return
+		}
+		desired = append(desired, m)
+	}
+
+	result, err := h.svc.ReplaceTenantRoleMappings(c.Request.Context(), tenantID, desired)
+	if err != nil {
+		respondDomainError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, TenantRoleMappingListResponse{TenantRoleMappings: toTenantRoleMappingDTOs(result)})
+}
+
+// getTenantRoleMappings implements GM-6.
+//
+// @Summary      List tenant-role mappings
+// @Description  Returns every group→tenant_role mapping configured for the tenant. Never returns null.
+// @Tags         tenant-roles
+// @Security     BearerAuth
+// @Produce      json
+// @Param        id  path      string  true  "Tenant ID (UUID)"
+// @Success      200  {object}  TenantRoleMappingListResponse
+// @Failure      400  {object}  gincommon.ErrorResponse
+// @Failure      401  {object}  gincommon.ErrorResponse
+// @Failure      403  {object}  gincommon.ErrorResponse
+// @Failure      500  {object}  gincommon.ErrorResponse
+// @Router       /api/v1/tenants/{id}/group-mappings/tenant-roles [get]
+func (h *handlers) getTenantRoleMappings(c *gin.Context) {
+	tenantID, ok := parseTenantID(c)
+	if !ok {
+		return
+	}
+
+	mappings, err := h.svc.GetTenantRoleMappings(c.Request.Context(), tenantID)
+	if err != nil {
+		respondDomainError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, TenantRoleMappingListResponse{TenantRoleMappings: toTenantRoleMappingDTOs(mappings)})
+}

@@ -1,0 +1,66 @@
+graph TD
+    subgraph cmd["Composition Root  —  cmd/group-mapping/"]
+        main["main.go\nwire pgcommon.Pool + Valkey client + Catalog Service client\nrouter registration · SQS consumer goroutine\nbackground: runProcessedEventsCleanup (hourly)\ngraceful shutdown order: HTTP+metrics servers -> cancel errgroup ctx -> SQS Run returns"]
+        config["config.go\nenv-driven config, fails fast on missing\nDATABASE_URL / CATALOG_SERVICE_BASE_URL / SQS_QUEUE_URL"]
+        swagger_info["swagger_info.go\nSwaggo API metadata annotations"]
+    end
+
+    subgraph adapters_in["Inbound Adapters  —  internal/adapter/inbound/"]
+        http_h["http/\nhandler_dept_roles · handler_dept_mappings\nhandler_tenant_roles · handler_resolution · handler_health\nrouter.go — RBAC, RLS-friendly context, docs surface\nswagger_theme.go · swagger_initializer.go · asyncapi_catalog.go\n(BCBP-themed Swagger UI + AsyncAPI event catalog)"]
+        consumer["consumer/\nOffboardingConsumer (events.Handler)\ncheck-then-mark idempotency via processed_events"]
+    end
+
+    subgraph adapters_out["Outbound Adapters  —  internal/adapter/outbound/"]
+        postgres["postgres/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · ProcessedEventsRepository\nall tenant-scoped repos go through pgcommon.WithTenantTx"]
+        valkey["valkey/\nCache (go-redis/v9)\ngm:departments (600s) · gm:mappings:{tenant}:local (120s)"]
+        catalogclient["catalogclient/\nClient — Catalog Service HTTP integration\nCache-Aside department validation (GM-4)"]
+    end
+
+    subgraph docs_swagger["Generated Docs  —  docs/swagger/"]
+        swaggerdocs["swagger.json / swagger.yaml / docs.go\noutput of `make swag` from handler annotations"]
+    end
+
+    subgraph core["Core  —  internal/core/"]
+        service["service/\nGroupMappingService — GM-1..GM-6, GM-I1\nOffboardingService — cascade delete on TenantOffboarded"]
+        port["port/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · Cache · CatalogClient\nIdempotencyStore · TenantOffboardingService"]
+        domain["domain/\nGroupDeptRoleMapping · GroupTenantRoleMapping\nGroupDeptMapping · GroupResolution · DepartmentValidity\nDeptRole / TenantRole enums · DomainError\nReconcile[T any](current, desired, key) — generic diff algorithm"]
+    end
+
+    subgraph observability_grp["Cross-cutting  —  internal/observability/"]
+        observability["observability/\nMetrics — group_mapping_* OTel instruments\nslog field-name constants (trace_id, request_id, tenant_id, user_id)"]
+    end
+
+    subgraph tests["Tests  —  test/"]
+        unit["unit tests beside production code\n(internal/core/domain, internal/core/service, adapters)"]
+        rls["rls/\nRLS policy enforcement (testcontainers)"]
+        integration["integration/\ncross-layer tests (testcontainers)"]
+        e2e["e2e/\nfull HTTP-stack request flows (testcontainers)"]
+    end
+
+    main        --> http_h
+    main        --> consumer
+    main        --> postgres
+    main        --> valkey
+    main        --> catalogclient
+    main        --> config
+    http_h      --> service
+    http_h      --> port
+    http_h      --> observability
+    http_h      --> swaggerdocs
+    consumer    --> service
+    consumer    --> port
+    service     --> port
+    service     --> domain
+    service     --> observability
+    postgres    --> port
+    postgres    --> domain
+    valkey      --> port
+    valkey      --> domain
+    catalogclient --> port
+    catalogclient --> domain
+    port        --> domain
+    unit        -.->|"imports"| service
+    unit        -.->|"imports"| domain
+    rls         -.->|"imports"| postgres
+    integration -.->|"imports"| http_h
+    e2e         -.->|"imports"| http_h

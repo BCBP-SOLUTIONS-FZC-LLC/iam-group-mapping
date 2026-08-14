@@ -1,0 +1,242 @@
+# Prometheus alerting rules for the group-mapping-jit-config application.
+#
+# All group_mapping_* metrics are registered in internal/observability
+# and served on the dedicated :9090/metrics port (separate from the API
+# port), so scraping never touches the API surface. See
+# internal/adapter/inbound/http/router.go's metricsMiddleware for the
+# request-path instrumentation, and internal/core/service for the
+# write/resolution/cache/offboarding counters.
+#
+# Deploy via PrometheusRule CRD (kube-prometheus-stack) or include in a
+# Prometheus --rule-files directory. The Helm chart renders an equivalent
+# PrometheusRule at deploy/helm/group-mapping/templates/prometheusrule.yaml
+# — this file is the source-of-truth "flat" version used by non-kube-
+# prometheus setups.
+#
+# Labels on HTTP metrics:
+#   method — HTTP method
+#   path   — matched route template (e.g. /api/v1/tenants/:id/group-mappings/departments)
+#   status — HTTP status code
+#
+# Every alert carries:
+#   severity: page | ticket | warning | critical | info — routes to
+#             PagerDuty (page/critical) or Jira (ticket/warning/info)
+#   runbook:  path fragment in the ops runbook repo (where present)
+
+groups:
+  # ── Availability ────────────────────────────────────────────────────────
+  - name: group_mapping_availability
+    rules:
+
+      - alert: GroupMappingDown
+        expr: |
+          absent(up{job="group-mapping"} == 1)
+        for: 2m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: group-mapping-jit-config has no healthy instances
+          description: >-
+            No group-mapping pods have been scraped as healthy for 2 minutes.
+            Check pod readiness: kubectl get pods -l app.kubernetes.io/name=group-mapping
+          runbook: "group-mapping-jit-config/service-down"
+
+      - alert: GroupMappingReplicasMissing
+        expr: |
+          sum(up{job="group-mapping"}) < 2
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: group-mapping running below minimum replica count
+          description: >-
+            Fewer than 2 replicas are healthy. HPA minReplicas is 2; a
+            further disruption will block node drains.
+            Current healthy count: {{ $value }}.
+
+  # ── HTTP error rate ──────────────────────────────────────────────────────
+  - name: group_mapping_errors
+    rules:
+
+      - alert: GroupMappingHighErrorRate
+        expr: |
+          sum(rate(group_mapping_requests_total{job="group-mapping", status=~"5.."}[5m]))
+            /
+          sum(rate(group_mapping_requests_total{job="group-mapping"}[5m]))
+          > 0.05
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: group-mapping 5xx error rate above 5%
+          description: >-
+            {{ $value | humanizePercentage }} of requests are returning 5xx errors
+            over the last 5 minutes. Investigate recent deployments, dependency
+            health (Postgres, Valkey, Catalog Service), and application logs.
+
+      - alert: GroupMappingCriticalErrorRate
+        expr: |
+          sum(rate(group_mapping_requests_total{job="group-mapping", status=~"5.."}[5m]))
+            /
+          sum(rate(group_mapping_requests_total{job="group-mapping"}[5m]))
+          > 0.20
+        for: 2m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: group-mapping 5xx error rate above 20%
+          description: >-
+            {{ $value | humanizePercentage }} of requests are returning 5xx errors.
+            This exceeds the critical threshold. Escalate immediately — the
+            service is severely degraded.
+
+      - alert: GroupMappingCatalogServiceUnavailable
+        # domain.ErrCatalogUnavailable (GM-4) surfaces as HTTP 503 on the
+        # department-mapping PUT route.
+        expr: |
+          sum(rate(group_mapping_requests_total{job="group-mapping", status="503"}[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: group-mapping is returning 503 catalog_service_unavailable
+          description: >-
+            GM-4 department-mapping writes are failing because the Catalog
+            Service is unreachable and the local gm:departments cache is
+            cold. Check Catalog Service health and network connectivity.
+          runbook: "group-mapping-jit-config/catalog-unavailable"
+
+  # ── HTTP latency ─────────────────────────────────────────────────────────
+  - name: group_mapping_latency
+    rules:
+
+      # GM-I1 is the JIT resolution hot path, hit on every group-claim
+      # lookup; keep it fast even on a cache miss.
+      - alert: GroupMappingResolutionHotPathLatency
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (
+              rate(group_mapping_request_duration_seconds_bucket{
+                job="group-mapping",
+                path="/internal/tenants/:id/group-resolution"
+              }[5m])
+            )
+          ) > 0.100
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: GM-I1 group-resolution p95 above 100ms
+          description: >-
+            POST /internal/tenants/:id/group-resolution p95 is
+            {{ $value | humanizeDuration }}, exceeding the 100ms target.
+            Check group_mapping_cache_hit_ratio and Postgres query latency
+            across the three mapping tables.
+          runbook: "group-mapping-jit-config/gm-i1-latency"
+
+      - alert: GroupMappingHighLatency
+        expr: |
+          histogram_quantile(0.99,
+            sum by (le) (
+              rate(group_mapping_request_duration_seconds_bucket{job="group-mapping"}[5m])
+            )
+          ) > 2.0
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: group-mapping p99 latency above 2s
+          description: >-
+            The p99 request duration is {{ $value | humanizeDuration }}, exceeding
+            the 2s threshold. Check Postgres slow queries and Valkey/Catalog
+            Service response times.
+
+      - alert: GroupMappingCriticalLatency
+        expr: |
+          histogram_quantile(0.99,
+            sum by (le) (
+              rate(group_mapping_request_duration_seconds_bucket{job="group-mapping"}[5m])
+            )
+          ) > 10.0
+        for: 5m
+        labels:
+          severity: critical
+          team: platform
+        annotations:
+          summary: group-mapping p99 latency above 10s
+          description: >-
+            The p99 request duration is {{ $value | humanizeDuration }}. Requests
+            are likely timing out for a significant fraction of callers.
+            Immediate investigation required.
+
+  # ── Mappings cache health ────────────────────────────────────────────────
+  - name: group_mapping_cache
+    rules:
+
+      - alert: GroupMappingCacheHitRatioLow
+        # gm:mappings:{tenant}:local has a 120s TTL, so some churn is
+        # expected; a sustained drop usually means Valkey is unreachable
+        # (every call falls through to cache miss) or write traffic is
+        # invalidating faster than resolution calls can re-warm it.
+        expr: group_mapping_cache_hit_ratio{job="group-mapping"} < 0.3
+        for: 30m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: group-mapping mappings cache hit ratio below 30%
+          description: >-
+            group_mapping_cache_hit_ratio has been {{ $value | humanizePercentage }}
+            for 30 minutes. Check Valkey connectivity (readyz) and whether
+            GM-2/GM-4/GM-5 writes are unusually frequent for the affected tenants.
+          runbook: "group-mapping-jit-config/cache-hit-ratio-low"
+
+  # ── Tenant offboarding cascade (consumer) ────────────────────────────────
+  - name: group_mapping_offboarding
+    interval: 30s
+    rules:
+
+      - alert: GroupMappingOffboardingCascadeFailing
+        # The offboarding cascade is idempotent and safe to retry (see
+        # OffboardingService), so a rising error rate means a persistent
+        # dependency failure, not transient contention.
+        expr: increase(group_mapping_tenant_offboarding_cascade_total{job="group-mapping", result="error"}[30m]) > 0
+        for: 5m
+        labels:
+          severity: page
+          service: group-mapping-jit-config
+        annotations:
+          summary: "group-mapping tenant offboarding cascade is failing"
+          description: |
+            One or more TenantOffboarded deliveries failed to complete the
+            cascade delete. Since the idempotency record is only written
+            after success, the message stays on tenant-lifecycle-groupmap-q
+            for redelivery — check consumer logs for the underlying Postgres
+            error, and watch for messages approaching maxReceiveCount=5
+            (which routes to tenant-lifecycle-groupmap-q-dlq).
+          runbook: "group-mapping-jit-config/offboarding-cascade-failing"
+
+      - alert: GroupMappingOffboardingDLQGrowing
+        # Requires the sqs_exporter (or CloudWatch exporter) series
+        # aws_sqs_approximate_number_of_messages_visible; not emitted by
+        # this application itself.
+        expr: aws_sqs_approximate_number_of_messages_visible{queue_name="tenant-lifecycle-groupmap-q-dlq"} > 0
+        for: 5m
+        labels:
+          severity: ticket
+          service: group-mapping-jit-config
+        annotations:
+          summary: "tenant-lifecycle-groupmap-q-dlq has messages"
+          description: |
+            {{ $value }} message(s) on the dead-letter queue. Each one is a
+            TenantOffboarded delivery that failed 5 consecutive processing
+            attempts. Inspect the DLQ payloads and, once the underlying
+            issue is fixed, redrive them back to tenant-lifecycle-groupmap-q.
+          runbook: "group-mapping-jit-config/offboarding-dlq-growing"

@@ -1,0 +1,127 @@
+# Reusable workflow — quality gate.
+# fmt · tidy · vet · lint (golangci-lint via go tool) · vuln-check ·
+# Dockerfile checks. Called by ci.yml and release.yml. Must pass before
+# push/release; does NOT gate coverage, trivy, or smoke (those only need
+# validate-test.yml).
+name: Validate / Quality
+
+"on":
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Git ref to check out (leave empty to use the caller ref)'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+jobs:
+  quality:
+    name: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.0
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+          token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v6.5.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            go.mod
+            third_party/platform-gincommon/go.sum
+            third_party/platform-pgcommon/go.sum
+            third_party/platform-events/go.sum
+
+      # No private-registry credentials needed: platform-gincommon,
+      # platform-pgcommon, and platform-events are vendored locally under
+      # third_party/ (each its own go.mod, wired via a `replace` directive
+      # in the root go.mod), not fetched from a private module registry.
+      - name: Download modules
+        run: go mod download
+
+      - name: Verify modules
+        run: go mod verify
+
+      # Workflow files must use literal operators, not HTML entity encodings.
+      - name: Reject HTML-escaped operators in workflow files
+        run: |
+          if grep -REn '&(gt|lt|amp)' .github/workflows/ .github/scripts/; then
+            echo "::error::Workflow or script files contain HTML entities. Use literal operators instead."
+            exit 1
+          fi
+
+      # RLS-6 style CI gate: reject any non-LOCAL/non-transaction-scoped
+      # write to app.tenant_id in Go/SQL source. The only legitimate way to
+      # bind the GUC is via pgcommon.WithTenantTx, which issues
+      # "SELECT set_config('app.tenant_id', $1, true)" — transaction-local
+      # (is_local=true) — inside a transaction. A session-scoped SET would
+      # persist across pooled backends and leak across tenants under
+      # PgBouncer-style connection reuse — exactly the breach
+      # test/rls/TestRLS_NoGUCLeakageAcrossPooledConnection guards against.
+      - name: Reject non-transaction-local SET app.tenant_id
+        run: |
+          hits=$(grep -REn '\bSET[[:space:]]+("?app\.tenant_id"?)[[:space:]]*=' \
+                   --include='*.go' --include='*.sql' \
+                   cmd/ internal/ migrations/ | grep -v 'SET LOCAL' | grep -v 'set_config' || true)
+          if [ -n "$hits" ]; then
+            echo "::error::Non-transaction-local SET app.tenant_id detected. Use pgcommon.WithTenantTx, which emits SELECT set_config('app.tenant_id', \$1, true) inside a transaction."
+            echo "$hits"
+            exit 1
+          fi
+          echo "Tenant GUC binding check passed."
+
+      - name: Format check
+        run: |
+          unformatted=$(gofmt -l cmd/ internal/ test/ third_party/)
+          if [ -n "${unformatted}" ]; then
+            echo "${unformatted}" | while IFS= read -r f; do
+              echo "::error file=${f},title=Format check::Not formatted — run 'make fmt'"
+            done
+            exit 1
+          fi
+
+      - name: Tidy check
+        run: |
+          make tidy
+          if ! git diff --exit-code go.mod go.sum; then
+            echo "::error file=go.mod,title=Module drift::go.mod or go.sum is stale — run 'go mod tidy' and commit the result."
+            exit 1
+          fi
+
+      - name: Vet
+        run: make vet
+
+      - name: Lint
+        run: make lint
+
+      - name: Vulnerability check
+        run: |
+          if ! make vuln-check; then
+            echo "::error file=go.mod,title=Vulnerability found::govulncheck detected vulnerabilities — run 'make vuln-check' locally to view details."
+            exit 1
+          fi
+
+      # Enforce digest-pinned FROM lines in the Dockerfile. Floating tags
+      # (e.g. golang:1.26.6-bookworm without @sha256:...) can be silently
+      # overwritten by upstream maintainers, breaking supply-chain
+      # guarantees. Run `make pin-base-images` (requires docker) to update
+      # the pinned digests.
+      - name: Dockerfile base image digest check
+        run: |
+          if grep -E '^FROM [^ @]+:[^ @]+( AS .+)?$' Dockerfile; then
+            echo "::error file=Dockerfile,title=Unpinned base image::Dockerfile FROM lines must use digest-pinned references (e.g. golang:1.26.6-bookworm@sha256:...). Run 'make pin-base-images' to update."
+            exit 1
+          fi
+          echo "Dockerfile base images are digest-pinned."

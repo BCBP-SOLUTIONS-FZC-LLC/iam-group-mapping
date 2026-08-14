@@ -1,0 +1,40 @@
+sequenceDiagram
+    participant Client
+    participant GW as API Gateway
+    participant MW as gincommon middlewares
+    participant RBAC as RequireRoles
+    participant H as Gin Handler
+    participant SVC as core/service
+    participant DB as PostgreSQL (RLS)
+
+    Client ->>+ GW: HTTP request (JWT already validated upstream)
+    GW ->>+ MW: inject X-Tenant-Id / X-User-Id / X-Roles headers
+    Note over MW: otelgin.Middleware — OTel span<br/>RequestContextMiddleware — parse headers into RequestContext<br/>Recovery — panic -> 500 JSON, never crashes the process<br/>Logger — structured request log<br/>metricsMiddleware — group_mapping_requests_total / _duration_seconds
+
+    alt tenant-admin config endpoint (GM-1..GM-6)
+        MW ->>+ RBAC: c.Next()
+        Note over RBAC: 403 unless caller has tenant_admin or owner role
+        RBAC ->>+ H: c.Next()
+    else internal JIT resolution (GM-I1)
+        MW ->>+ H: c.Next()
+        Note over H: no RBAC — mTLS-only network path,<br/>tenant isolation still enforced by RLS alone
+    end
+
+    Note over H: path param :id parsed as tenant UUID (uuid.Parse)<br/>request body bound + domain-level Validate() called
+
+    alt validation fails
+        H -->> Client: 400/422 {code, message}
+    else validation passes
+        H ->>+ SVC: GetDeptRoleMappings / ReplaceDeptMappings / ResolveGroups / ...
+        SVC ->>+ DB: pgcommon.WithTenantTx(ctx, pool, tenantID, fn)
+        Note over DB: SELECT set_config('app.tenant_id', $1, true) binds the GUC<br/>for this transaction only, then the query runs.<br/>RLS enforces isolation even if application code forgot a WHERE clause.
+        DB -->>- SVC: rows (tenant-scoped) or DomainError
+        SVC -->>- H: result or error
+    end
+
+    H -->>- MW: response (200/201/4xx/5xx)
+    MW -->>- GW: return
+    Note over MW: group_mapping_requests_total / _duration_seconds recorded<br/>OTel span ended · structured log line written
+    GW -->>- Client: HTTP response
+
+    Note over Client,DB: GET endpoints read straight through to Postgres — no cache.<br/>PUT endpoints follow the reconcile write flow (see reconcile-write-flow.mmd).<br/>GM-I1 resolution is cache-aside (see cache-strategy.mmd).

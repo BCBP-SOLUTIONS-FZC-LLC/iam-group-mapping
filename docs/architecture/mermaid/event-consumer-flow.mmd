@@ -1,0 +1,47 @@
+sequenceDiagram
+    participant SQS as tenant-lifecycle-groupmap-q
+    participant C as OffboardingConsumer
+    participant Idem as processed_events
+    participant SVC as OffboardingService
+    participant Repo as Dept/TenantRole/Dept Repos
+    participant DB as PostgreSQL
+    participant Cache as Valkey (gm:mappings)
+    participant DLQ as tenant-lifecycle-groupmap-q-dlq
+
+    Note over SQS,DLQ: This service is receive-only on the event bus.<br/>It consumes exactly one event type and publishes zero — no outbox, no SNS producer.
+
+    SQS ->>+ C: TenantOffboarded{event_id, tenant_id, occurred_at}
+    C ->> C: json.Unmarshal + validate event_type/event_id/tenant_id present
+
+    C ->>+ Idem: IsProcessed(ctx, event_id)
+    Idem -->>- C: true | false
+
+    alt already processed (duplicate redelivery)
+        C -->> SQS: nil (ack — message deleted, no cascade re-run)
+    else not yet processed
+        C ->>+ SVC: HandleTenantOffboarded(ctx, tenant_id)
+        SVC ->>+ Repo: DeleteTenantMappings(ctx, tenant_id)  — dept_role
+        Repo ->>+ DB: WithTenantTx: DELETE WHERE tenant_id=$1
+        DB -->>- Repo: rows deleted
+        Repo -->>- SVC: count
+        SVC ->>+ Repo: DeleteTenantMappings(ctx, tenant_id)  — tenant_role
+        Repo -->>- SVC: count
+        SVC ->>+ Repo: DeleteTenantMappings(ctx, tenant_id)  — dept
+        Repo -->>- SVC: count
+        Note over SVC,Repo: three independent statements, not one transaction —<br/>each DELETE is itself idempotent (deleting rows that no<br/>longer exist is a no-op), so a partial failure is safe to<br/>retry in full on redelivery.
+        SVC ->>+ Cache: InvalidateMappings(ctx, tenant_id)
+        Cache -->>- SVC: ok (best-effort)
+        SVC ->> SVC: metrics.RecordOffboardingCascade(ctx, "success"|"error")
+        SVC -->>- C: nil | error
+
+        alt cascade succeeded
+            C ->>+ Idem: MarkProcessed(ctx, event_id, "TenantOffboarded", 8d retention)
+            Note over Idem: ON CONFLICT DO NOTHING — safe if a concurrent<br/>redelivery already recorded the same event_id
+            Idem -->>- C: ok
+            C -->> SQS: nil (ack — message deleted)
+        else cascade failed
+            C -->> SQS: error (message stays on queue for redelivery)
+            Note over SQS,DLQ: after maxReceiveCount=5 failed attempts,<br/>SQS moves the message to the DLQ (8-day retention)
+        end
+    end
+    deactivate C

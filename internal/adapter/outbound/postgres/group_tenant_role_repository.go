@@ -1,0 +1,156 @@
+package postgres
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
+	pgcommon "github.com/bcbp/platform-pgcommon"
+)
+
+// GroupTenantRoleRepository implements port.GroupTenantRoleRepository
+// against group_tenant_role_mappings.
+type GroupTenantRoleRepository struct {
+	pool *pgcommon.Pool
+}
+
+var _ port.GroupTenantRoleRepository = (*GroupTenantRoleRepository)(nil)
+
+// NewGroupTenantRoleRepository builds a GroupTenantRoleRepository.
+func NewGroupTenantRoleRepository(pool *pgcommon.Pool) *GroupTenantRoleRepository {
+	return &GroupTenantRoleRepository{pool: pool}
+}
+
+const selectTenantRoleMappingsSQL = `
+SELECT id, tenant_id, group_name, tenant_role, record_version, created_at, updated_at
+FROM group_tenant_role_mappings`
+
+func scanTenantRoleMapping(rows pgx.Rows) (domain.GroupTenantRoleMapping, error) {
+	var m domain.GroupTenantRoleMapping
+	var tenantRole string
+	if err := rows.Scan(&m.ID, &m.TenantID, &m.GroupName, &tenantRole, &m.RecordVersion, &m.CreatedAt, &m.UpdatedAt); err != nil {
+		return domain.GroupTenantRoleMapping{}, err
+	}
+	m.TenantRole = domain.TenantRole(tenantRole)
+	return m, nil
+}
+
+func collectTenantRoleMappings(rows pgx.Rows) ([]domain.GroupTenantRoleMapping, error) {
+	result := []domain.GroupTenantRoleMapping{}
+	for rows.Next() {
+		m, err := scanTenantRoleMapping(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan group_tenant_role_mappings row: %w", err)
+		}
+		result = append(result, m)
+	}
+	return result, rows.Err()
+}
+
+func tenantRoleKey(m domain.GroupTenantRoleMapping) string {
+	return strings.ToLower(m.GroupName) + "\x00" + string(m.TenantRole)
+}
+
+// GetMappings implements GM-6.
+func (r *GroupTenantRoleRepository) GetMappings(ctx context.Context, tenantID uuid.UUID) ([]domain.GroupTenantRoleMapping, error) {
+	var result []domain.GroupTenantRoleMapping
+	err := pgcommon.WithTenantTx(ctx, r.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, selectTenantRoleMappingsSQL+` WHERE tenant_id = $1 ORDER BY group_name`, tenantID)
+		if err != nil {
+			return fmt.Errorf("query group_tenant_role_mappings: %w", err)
+		}
+		defer rows.Close()
+		result, err = collectTenantRoleMappings(rows)
+		return err
+	})
+	return result, err
+}
+
+// ResolveGroups implements the direct, cache-bypassing lookup used for
+// GM-I1 group resolution.
+func (r *GroupTenantRoleRepository) ResolveGroups(ctx context.Context, tenantID uuid.UUID, groupNames []string) ([]domain.GroupTenantRoleMapping, error) {
+	lowered := lowerTrim(groupNames)
+	var result []domain.GroupTenantRoleMapping
+	err := pgcommon.WithTenantTx(ctx, r.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, selectTenantRoleMappingsSQL+`
+			WHERE tenant_id = $1 AND lower(group_name) = ANY($2)
+			ORDER BY group_name`, tenantID, lowered)
+		if err != nil {
+			return fmt.Errorf("query group_tenant_role_mappings by group name: %w", err)
+		}
+		defer rows.Close()
+		result, err = collectTenantRoleMappings(rows)
+		return err
+	})
+	return result, err
+}
+
+// ReplaceMappings implements GM-5's full-replacement reconcile, atomically
+// and idempotently, within a single tenant-scoped transaction. Rejection
+// of role_code == "member" is enforced by the service layer before this
+// method is ever called.
+func (r *GroupTenantRoleRepository) ReplaceMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupTenantRoleMapping) ([]domain.GroupTenantRoleMapping, error) {
+	var result []domain.GroupTenantRoleMapping
+	err := pgcommon.WithTenantTx(ctx, r.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+		lockRows, err := tx.Query(ctx, selectTenantRoleMappingsSQL+` WHERE tenant_id = $1 FOR UPDATE`, tenantID)
+		if err != nil {
+			return fmt.Errorf("lock current group_tenant_role_mappings: %w", err)
+		}
+		current, err := collectTenantRoleMappings(lockRows)
+		lockRows.Close()
+		if err != nil {
+			return err
+		}
+
+		toInsert, toDelete := domain.Reconcile(current, desired, tenantRoleKey)
+
+		if len(toDelete) > 0 {
+			ids := make([]uuid.UUID, len(toDelete))
+			for i, m := range toDelete {
+				ids[i] = m.ID
+			}
+			if _, execErr := tx.Exec(ctx, `DELETE FROM group_tenant_role_mappings WHERE id = ANY($1)`, ids); execErr != nil {
+				return fmt.Errorf("delete stale group_tenant_role_mappings: %w", execErr)
+			}
+		}
+
+		for _, m := range toInsert {
+			if _, execErr := tx.Exec(ctx, `
+				INSERT INTO group_tenant_role_mappings (tenant_id, group_name, tenant_role)
+				VALUES ($1, $2, $3::tenant_role)`,
+				tenantID, m.GroupName, string(m.TenantRole),
+			); execErr != nil {
+				return fmt.Errorf("insert group_tenant_role_mapping %q: %w", m.GroupName, execErr)
+			}
+		}
+
+		finalRows, err := tx.Query(ctx, selectTenantRoleMappingsSQL+` WHERE tenant_id = $1 ORDER BY group_name`, tenantID)
+		if err != nil {
+			return fmt.Errorf("reselect group_tenant_role_mappings: %w", err)
+		}
+		defer finalRows.Close()
+		result, err = collectTenantRoleMappings(finalRows)
+		return err
+	})
+	return result, err
+}
+
+// DeleteTenantMappings implements the tenant offboarding cascade for
+// group_tenant_role_mappings.
+func (r *GroupTenantRoleRepository) DeleteTenantMappings(ctx context.Context, tenantID uuid.UUID) (int64, error) {
+	var deleted int64
+	err := pgcommon.WithTenantTx(ctx, r.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM group_tenant_role_mappings WHERE tenant_id = $1`, tenantID)
+		if err != nil {
+			return fmt.Errorf("delete group_tenant_role_mappings for tenant: %w", err)
+		}
+		deleted = tag.RowsAffected()
+		return nil
+	})
+	return deleted, err
+}
