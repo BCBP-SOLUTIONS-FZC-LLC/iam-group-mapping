@@ -39,7 +39,7 @@
 // @description                JWT bearer token, already validated by the upstream API gateway. The gateway forwards the caller's tenant ID, user ID, and roles via X-Tenant-Id/X-User-Id/X-User-Roles; RequireRoles enforces tenant_admin or owner on every GM-1..GM-6 route.
 //
 // @tag.name         department-roles
-// @tag.description  GM-1/GM-2 — group→(department,dept_role) mappings
+// @tag.description  GM-1/GM-2 — group→role_code mappings (department-scoped roles)
 //
 // @tag.name         departments
 // @tag.description  GM-3/GM-4 — group→department mappings, catalog-validated

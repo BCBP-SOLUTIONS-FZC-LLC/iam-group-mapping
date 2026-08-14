@@ -50,7 +50,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Returns every group→(department,dept_role) mapping configured for the tenant. Never returns null — an empty tenant gets an empty array.",
+                "description": "Returns every group→role_code mapping configured for the tenant. Never returns null — an empty tenant gets an empty array.",
                 "produces": [
                     "application/json"
                 ],
@@ -458,7 +458,7 @@ const docTemplate = `{
         },
         "/internal/tenants/{id}/group-resolution": {
             "post": {
-                "description": "mTLS-only, no JWT validation. Given a set of IdP group names, returns every configured mapping across all three tables whose group_name matches one of them (case-insensitively). Pure read with no side effects on the mapping tables; only ever populates the read-through cache. All three response arrays are always present, never null.",
+                "description": "mTLS-only, no JWT validation. Given a set of IdP group names, returns every configured mapping across all three tables whose keycloak_group_name matches one of them (case-insensitively). Pure read with no side effects; unlike the tenant-admin read endpoints, this never reads from or populates gm:mappings:{tenant}:local — every call is a live read. All three response arrays are always present, never null.",
                 "consumes": [
                     "application/json"
                 ],
@@ -562,13 +562,13 @@ const docTemplate = `{
                 "created_at": {
                     "type": "string"
                 },
-                "department": {
-                    "type": "string"
-                },
-                "group_name": {
+                "department_id": {
                     "type": "string"
                 },
                 "id": {
+                    "type": "string"
+                },
+                "keycloak_group_name": {
                     "type": "string"
                 },
                 "record_version": {
@@ -585,14 +585,14 @@ const docTemplate = `{
         "http.DeptMappingInput": {
             "type": "object",
             "required": [
-                "department",
-                "group_name"
+                "department_id",
+                "keycloak_group_name"
             ],
             "properties": {
-                "department": {
+                "department_id": {
                     "type": "string"
                 },
-                "group_name": {
+                "keycloak_group_name": {
                     "type": "string"
                 }
             }
@@ -600,7 +600,7 @@ const docTemplate = `{
         "http.DeptMappingListRequest": {
             "type": "object",
             "properties": {
-                "dept_mappings": {
+                "mappings": {
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/http.DeptMappingInput"
@@ -611,7 +611,7 @@ const docTemplate = `{
         "http.DeptMappingListResponse": {
             "type": "object",
             "properties": {
-                "dept_mappings": {
+                "mappings": {
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/http.DeptMappingDTO"
@@ -625,20 +625,17 @@ const docTemplate = `{
                 "created_at": {
                     "type": "string"
                 },
-                "department": {
-                    "type": "string"
-                },
-                "dept_role": {
-                    "type": "string"
-                },
-                "group_name": {
-                    "type": "string"
-                },
                 "id": {
+                    "type": "string"
+                },
+                "keycloak_group_name": {
                     "type": "string"
                 },
                 "record_version": {
                     "type": "integer"
+                },
+                "role_code": {
+                    "type": "string"
                 },
                 "tenant_id": {
                     "type": "string"
@@ -651,18 +648,14 @@ const docTemplate = `{
         "http.DeptRoleMappingInput": {
             "type": "object",
             "required": [
-                "department",
-                "dept_role",
-                "group_name"
+                "keycloak_group_name",
+                "role_code"
             ],
             "properties": {
-                "department": {
+                "keycloak_group_name": {
                     "type": "string"
                 },
-                "dept_role": {
-                    "type": "string"
-                },
-                "group_name": {
+                "role_code": {
                     "type": "string"
                 }
             }
@@ -670,7 +663,7 @@ const docTemplate = `{
         "http.DeptRoleMappingListRequest": {
             "type": "object",
             "properties": {
-                "dept_role_mappings": {
+                "mappings": {
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/http.DeptRoleMappingInput"
@@ -681,7 +674,7 @@ const docTemplate = `{
         "http.DeptRoleMappingListResponse": {
             "type": "object",
             "properties": {
-                "dept_role_mappings": {
+                "mappings": {
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/http.DeptRoleMappingDTO"
@@ -729,10 +722,10 @@ const docTemplate = `{
                 "created_at": {
                     "type": "string"
                 },
-                "group_name": {
+                "id": {
                     "type": "string"
                 },
-                "id": {
+                "keycloak_group_name": {
                     "type": "string"
                 },
                 "record_version": {
@@ -752,11 +745,11 @@ const docTemplate = `{
         "http.TenantRoleMappingInput": {
             "type": "object",
             "required": [
-                "group_name",
+                "keycloak_group_name",
                 "role_code"
             ],
             "properties": {
-                "group_name": {
+                "keycloak_group_name": {
                     "type": "string"
                 },
                 "role_code": {
@@ -767,7 +760,7 @@ const docTemplate = `{
         "http.TenantRoleMappingListRequest": {
             "type": "object",
             "properties": {
-                "tenant_role_mappings": {
+                "mappings": {
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/http.TenantRoleMappingInput"
@@ -778,7 +771,7 @@ const docTemplate = `{
         "http.TenantRoleMappingListResponse": {
             "type": "object",
             "properties": {
-                "tenant_role_mappings": {
+                "mappings": {
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/http.TenantRoleMappingDTO"

@@ -37,8 +37,8 @@ func (h *handlers) putTenantRoleMappings(c *gin.Context) {
 		return
 	}
 
-	desired := make([]domain.GroupTenantRoleMapping, 0, len(req.TenantRoleMappings))
-	for _, in := range req.TenantRoleMappings {
+	desired := make([]domain.GroupTenantRoleMapping, 0, len(req.Mappings))
+	for _, in := range req.Mappings {
 		m, err := fromTenantRoleMappingInput(in)
 		if err != nil {
 			respondDomainError(c, err)
@@ -52,7 +52,7 @@ func (h *handlers) putTenantRoleMappings(c *gin.Context) {
 		respondDomainError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, TenantRoleMappingListResponse{TenantRoleMappings: toTenantRoleMappingDTOs(result)})
+	c.JSON(http.StatusOK, TenantRoleMappingListResponse{Mappings: toTenantRoleMappingDTOs(result)})
 }
 
 // getTenantRoleMappings implements GM-6.
@@ -80,5 +80,5 @@ func (h *handlers) getTenantRoleMappings(c *gin.Context) {
 		respondDomainError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, TenantRoleMappingListResponse{TenantRoleMappings: toTenantRoleMappingDTOs(mappings)})
+	c.JSON(http.StatusOK, TenantRoleMappingListResponse{Mappings: toTenantRoleMappingDTOs(mappings)})
 }

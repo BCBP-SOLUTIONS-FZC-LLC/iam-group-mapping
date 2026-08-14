@@ -58,11 +58,17 @@ func NewGroupMappingService(
 	}
 }
 
-// GetDeptRoleMappings implements GM-1.
+// GetDeptRoleMappings implements GM-1, cache-aside via
+// gm:mappings:{tenant}:local (LLD §6.2) — shared with GM-3/GM-6, since the
+// cached snapshot always holds all three tables together.
 func (s *GroupMappingService) GetDeptRoleMappings(ctx context.Context, tenantID uuid.UUID) ([]domain.GroupDeptRoleMapping, error) {
 	ctx, span := s.tracer.Start(ctx, "GroupMappingService.GetDeptRoleMappings")
 	defer span.End()
-	return s.deptRoleRepo.GetMappings(ctx, tenantID)
+	snapshot, err := s.mappingsSnapshot(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return snapshot.DeptRoleMappings, nil
 }
 
 // ReplaceDeptRoleMappings implements GM-2: full-replacement reconcile of
@@ -88,16 +94,20 @@ func (s *GroupMappingService) ReplaceDeptRoleMappings(ctx context.Context, tenan
 	return result, nil
 }
 
-// GetDeptMappings implements GM-3.
+// GetDeptMappings implements GM-3, cache-aside (see GetDeptRoleMappings).
 func (s *GroupMappingService) GetDeptMappings(ctx context.Context, tenantID uuid.UUID) ([]domain.GroupDeptMapping, error) {
 	ctx, span := s.tracer.Start(ctx, "GroupMappingService.GetDeptMappings")
 	defer span.End()
-	return s.deptRepo.GetMappings(ctx, tenantID)
+	snapshot, err := s.mappingsSnapshot(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return snapshot.DeptMappings, nil
 }
 
 // ReplaceDeptMappings implements GM-4: full-replacement reconcile of
-// group_dept_mappings, with every referenced department validated against
-// the Catalog Service before any write is attempted.
+// group_dept_mappings, with every referenced department_id validated
+// against the Catalog Service before any write is attempted.
 func (s *GroupMappingService) ReplaceDeptMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupDeptMapping) ([]domain.GroupDeptMapping, error) {
 	ctx, span := s.tracer.Start(ctx, "GroupMappingService.ReplaceDeptMappings")
 	defer span.End()
@@ -124,37 +134,45 @@ func (s *GroupMappingService) ReplaceDeptMappings(ctx context.Context, tenantID 
 }
 
 func (s *GroupMappingService) validateDepartments(ctx context.Context, desired []domain.GroupDeptMapping) error {
-	seen := make(map[string]struct{}, len(desired))
-	codes := make([]string, 0, len(desired))
+	seen := make(map[uuid.UUID]struct{}, len(desired))
+	ids := make([]uuid.UUID, 0, len(desired))
 	for _, m := range desired {
-		if _, ok := seen[m.Department]; ok {
+		if _, ok := seen[m.DepartmentID]; ok {
 			continue
 		}
-		seen[m.Department] = struct{}{}
-		codes = append(codes, m.Department)
+		seen[m.DepartmentID] = struct{}{}
+		ids = append(ids, m.DepartmentID)
 	}
-	if len(codes) == 0 {
+	if len(ids) == 0 {
 		return nil
 	}
 
-	invalid, err := s.catalog.ValidateDepartments(ctx, codes)
+	invalid, err := s.catalog.ValidateDepartments(ctx, ids)
 	if err != nil {
 		return domain.ErrCatalogUnavailable
 	}
 	if len(invalid) > 0 {
+		strs := make([]string, len(invalid))
+		for i, id := range invalid {
+			strs[i] = id.String()
+		}
 		return domain.NewError(
 			domain.ErrCodeDepartmentNotInCatalog,
-			fmt.Sprintf("department(s) not found or inactive in catalog: %s", strings.Join(invalid, ", ")),
+			fmt.Sprintf("department(s) not found or inactive in catalog: %s", strings.Join(strs, ", ")),
 		)
 	}
 	return nil
 }
 
-// GetTenantRoleMappings implements GM-6.
+// GetTenantRoleMappings implements GM-6, cache-aside (see GetDeptRoleMappings).
 func (s *GroupMappingService) GetTenantRoleMappings(ctx context.Context, tenantID uuid.UUID) ([]domain.GroupTenantRoleMapping, error) {
 	ctx, span := s.tracer.Start(ctx, "GroupMappingService.GetTenantRoleMappings")
 	defer span.End()
-	return s.tenantRoleRepo.GetMappings(ctx, tenantID)
+	snapshot, err := s.mappingsSnapshot(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return snapshot.TenantRoleMappings, nil
 }
 
 // ReplaceTenantRoleMappings implements GM-5: full-replacement reconcile of
@@ -181,31 +199,46 @@ func (s *GroupMappingService) ReplaceTenantRoleMappings(ctx context.Context, ten
 	return result, nil
 }
 
-// ResolveGroups implements GM-I1: given a set of IdP group names, returns
-// every configured mapping across all three tables whose group_name
-// matches one of them (case-insensitively). It is a pure read with no side
-// effects on the mapping tables themselves; it only ever populates the
-// read-through cache.
-func (s *GroupMappingService) ResolveGroups(ctx context.Context, tenantID uuid.UUID, groupNames []string) (domain.GroupResolution, error) {
-	ctx, span := s.tracer.Start(ctx, "GroupMappingService.ResolveGroups")
-	defer span.End()
-
+// mappingsSnapshot backs GM-1/GM-3/GM-6, cache-aside via
+// gm:mappings:{tenant}:local (120s TTL, LLD §6/§11.1). GM-I1 deliberately
+// does NOT use this cache — see ResolveGroups.
+func (s *GroupMappingService) mappingsSnapshot(ctx context.Context, tenantID uuid.UUID) (domain.GroupResolution, error) {
 	snapshot, hit, err := s.cache.GetMappings(ctx, tenantID)
 	if err != nil {
 		s.logger.WarnContext(ctx, "mappings cache read failed, falling back to database", slog.String("error", err.Error()))
 		hit = false
 	}
-	s.metrics.RecordCacheHit(hit)
+	s.metrics.RecordCacheHit("gm:mappings", hit)
+	if hit {
+		return snapshot, nil
+	}
 
-	if !hit {
-		snapshot, err = s.loadFullSnapshot(ctx, tenantID)
-		if err != nil {
-			s.metrics.RecordResolutionCall(ctx, "error")
-			return domain.GroupResolution{}, fmt.Errorf("load mappings snapshot: %w", err)
-		}
-		if cacheErr := s.cache.SetMappings(ctx, tenantID, snapshot); cacheErr != nil {
-			s.logger.WarnContext(ctx, "mappings cache population failed", slog.String("error", cacheErr.Error()))
-		}
+	snapshot, err = s.loadFullSnapshot(ctx, tenantID)
+	if err != nil {
+		return domain.GroupResolution{}, fmt.Errorf("load mappings snapshot: %w", err)
+	}
+	if cacheErr := s.cache.SetMappings(ctx, tenantID, snapshot); cacheErr != nil {
+		s.logger.WarnContext(ctx, "mappings cache population failed", slog.String("error", cacheErr.Error()))
+	}
+	return snapshot, nil
+}
+
+// ResolveGroups implements GM-I1: given a set of Keycloak group names,
+// returns every configured mapping across all three tables whose
+// keycloak_group_name matches one of them (case-insensitively). It is a
+// pure, side-effect-free read across all three tables for every call —
+// deliberately NOT cache-aside (LLD §6.2, GM-D3): department validity and
+// the mapping tables themselves are re-read live on every resolution,
+// never served from gm:mappings:{tenant}:local (that cache backs GM-1/3/6
+// admin reads only).
+func (s *GroupMappingService) ResolveGroups(ctx context.Context, tenantID uuid.UUID, groupNames []string) (domain.GroupResolution, error) {
+	ctx, span := s.tracer.Start(ctx, "GroupMappingService.ResolveGroups")
+	defer span.End()
+
+	snapshot, err := s.loadFullSnapshot(ctx, tenantID)
+	if err != nil {
+		s.metrics.RecordResolutionCall(ctx, "error")
+		return domain.GroupResolution{}, fmt.Errorf("load mappings snapshot: %w", err)
 	}
 
 	s.metrics.RecordResolutionCall(ctx, "success")
@@ -213,8 +246,7 @@ func (s *GroupMappingService) ResolveGroups(ctx context.Context, tenantID uuid.U
 }
 
 // loadFullSnapshot fetches every mapping configured for tenantID across all
-// three tables, concurrently, for use as the gm:mappings:{tenant}:local
-// cache payload.
+// three tables, concurrently.
 func (s *GroupMappingService) loadFullSnapshot(ctx context.Context, tenantID uuid.UUID) (domain.GroupResolution, error) {
 	var deptRole []domain.GroupDeptRoleMapping
 	var tenantRole []domain.GroupTenantRoleMapping
@@ -249,8 +281,8 @@ func (s *GroupMappingService) invalidateMappingsCache(ctx context.Context, tenan
 	}
 }
 
-// filterResolution returns the subset of snapshot whose GroupName matches
-// (case-insensitively) one of groupNames.
+// filterResolution returns the subset of snapshot whose KeycloakGroupName
+// matches (case-insensitively) one of groupNames.
 func filterResolution(snapshot domain.GroupResolution, groupNames []string) domain.GroupResolution {
 	wanted := make(map[string]struct{}, len(groupNames))
 	for _, g := range groupNames {
@@ -259,17 +291,17 @@ func filterResolution(snapshot domain.GroupResolution, groupNames []string) doma
 
 	result := domain.NewGroupResolution()
 	for _, m := range snapshot.DeptMappings {
-		if _, ok := wanted[strings.ToLower(m.GroupName)]; ok {
+		if _, ok := wanted[strings.ToLower(m.KeycloakGroupName)]; ok {
 			result.DeptMappings = append(result.DeptMappings, m)
 		}
 	}
 	for _, m := range snapshot.DeptRoleMappings {
-		if _, ok := wanted[strings.ToLower(m.GroupName)]; ok {
+		if _, ok := wanted[strings.ToLower(m.KeycloakGroupName)]; ok {
 			result.DeptRoleMappings = append(result.DeptRoleMappings, m)
 		}
 	}
 	for _, m := range snapshot.TenantRoleMappings {
-		if _, ok := wanted[strings.ToLower(m.GroupName)]; ok {
+		if _, ok := wanted[strings.ToLower(m.KeycloakGroupName)]; ok {
 			result.TenantRoleMappings = append(result.TenantRoleMappings, m)
 		}
 	}

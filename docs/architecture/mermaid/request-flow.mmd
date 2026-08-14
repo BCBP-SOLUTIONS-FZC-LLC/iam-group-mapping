@@ -37,4 +37,4 @@ sequenceDiagram
     Note over MW: group_mapping_requests_total / _duration_seconds recorded<br/>OTel span ended · structured log line written
     GW -->>- Client: HTTP response
 
-    Note over Client,DB: GET endpoints read straight through to Postgres — no cache.<br/>PUT endpoints follow the reconcile write flow (see reconcile-write-flow.mmd).<br/>GM-I1 resolution is cache-aside (see cache-strategy.mmd).
+    Note over Client,DB: GM-1/GM-3/GM-6 GET endpoints are cache-aside via gm:mappings:{tenant}:local (see cache-strategy.mmd).<br/>PUT endpoints follow the reconcile write flow (see reconcile-write-flow.mmd).<br/>GM-I1 resolution always reads straight through to Postgres — never cached (GM-D3, see cache-strategy.mmd).

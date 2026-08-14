@@ -19,77 +19,81 @@ type Base struct {
 	UpdatedAt     time.Time
 }
 
-// GroupDeptRoleMapping maps an IdP group name to a (department, dept_role)
-// pair within a tenant. Backed by group_dept_role_mappings.
+// GroupDeptRoleMapping maps a Keycloak group name to a department-role
+// level within a tenant. Backed by group_dept_role_mappings, unique on
+// (tenant_id, keycloak_group_name) — a group maps to at most one dept_role,
+// not one per department (GDRM-1: LLD §4.2.1 carries no department
+// component on this table at all).
 type GroupDeptRoleMapping struct {
 	Base
-	GroupName  string
-	Department string
-	DeptRole   DeptRole
+	KeycloakGroupName string
+	RoleCode          DeptRole
 }
 
 // Validate checks field-level invariants that must hold before a
 // GroupDeptRoleMapping is persisted.
 func (m GroupDeptRoleMapping) Validate() error {
-	if strings.TrimSpace(m.GroupName) == "" {
-		return NewError(ErrCodeInvalidRequest, "group_name is required")
+	if strings.TrimSpace(m.KeycloakGroupName) == "" {
+		return NewError(ErrCodeInvalidRequest, "keycloak_group_name is required")
 	}
-	if strings.TrimSpace(m.Department) == "" {
-		return NewError(ErrCodeInvalidRequest, "department is required")
-	}
-	if !m.DeptRole.Valid() {
-		return NewError(ErrCodeInvalidRequest, "dept_role is invalid")
+	if !m.RoleCode.Valid() {
+		return NewError(ErrCodeInvalidRequest, "role_code is invalid")
 	}
 	return nil
 }
 
-// GroupTenantRoleMapping maps an IdP group name to a tenant_role within a
-// tenant. Backed by group_tenant_role_mappings.
+// GroupTenantRoleMapping maps a Keycloak group name to a tenant-level role
+// within a tenant. Backed by group_tenant_role_mappings.
 type GroupTenantRoleMapping struct {
 	Base
-	GroupName  string
-	TenantRole TenantRole
+	KeycloakGroupName string
+	RoleCode          TenantRole
 }
 
 // Validate checks field-level invariants, including the business rule that
 // "member" can never be assigned via a group mapping.
 func (m GroupTenantRoleMapping) Validate() error {
-	if strings.TrimSpace(m.GroupName) == "" {
-		return NewError(ErrCodeInvalidRequest, "group_name is required")
+	if strings.TrimSpace(m.KeycloakGroupName) == "" {
+		return NewError(ErrCodeInvalidRequest, "keycloak_group_name is required")
 	}
-	if !m.TenantRole.Valid() {
+	if !m.RoleCode.Valid() {
 		return NewError(ErrCodeInvalidRequest, "role_code is invalid")
 	}
-	return ValidateAssignableTenantRole(m.TenantRole)
+	return ValidateAssignableTenantRole(m.RoleCode)
 }
 
-// GroupDeptMapping maps an IdP group name to a department within a tenant.
-// Backed by group_dept_mappings. Unlike GroupDeptRoleMapping, the
-// department referenced here is validated against the Catalog Service
-// before being persisted (see GM-4).
+// GroupDeptMapping maps a Keycloak group name to a department within a
+// tenant. Backed by group_dept_mappings, unique on (tenant_id,
+// keycloak_group_name, department_id) — unlike GroupDeptRoleMapping, a
+// group may map to more than one department (GDM-1). department_id is a
+// cross-*service* reference to the Catalog Service's departments(id)
+// (LLD §4.2.3) — validated against the Catalog Service before being
+// persisted (see GM-4), not against a local FK.
 type GroupDeptMapping struct {
 	Base
-	GroupName  string
-	Department string
+	KeycloakGroupName string
+	DepartmentID      uuid.UUID
 }
 
 // Validate checks field-level invariants that must hold before a
 // GroupDeptMapping is persisted. Catalog existence/activeness is checked
 // separately by the service layer, since it requires an outbound call.
 func (m GroupDeptMapping) Validate() error {
-	if strings.TrimSpace(m.GroupName) == "" {
-		return NewError(ErrCodeInvalidRequest, "group_name is required")
+	if strings.TrimSpace(m.KeycloakGroupName) == "" {
+		return NewError(ErrCodeInvalidRequest, "keycloak_group_name is required")
 	}
-	if strings.TrimSpace(m.Department) == "" {
-		return NewError(ErrCodeInvalidRequest, "department is required")
+	if m.DepartmentID == uuid.Nil {
+		return NewError(ErrCodeInvalidRequest, "department_id is required")
 	}
 	return nil
 }
 
 // DepartmentValidity is the Catalog Service's verdict on a single
-// department code: whether it exists and whether it is currently active.
-// It is the unit cached under the gm:departments cache key.
+// department: whether it exists and whether it is currently active. It is
+// the unit cached under the gm:departments cache key, sourced from
+// GET /api/v1/internal/departments (CAT-I1).
 type DepartmentValidity struct {
+	ID     uuid.UUID
 	Code   string
 	Name   string
 	Active bool

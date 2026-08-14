@@ -53,6 +53,28 @@ matching `## [X.Y.Z]` section before a version tag can be released.
   tooling-free note for the consumer side only. See ARCHITECTURE.md
   § Event consumer flow → Schema dependency on the producer.
 
+### Fixed
+- Brought the GM-1..GM-6 request/response DTOs, the
+  `group_dept_role_mappings` / `group_tenant_role_mappings` /
+  `group_dept_mappings` schema, and the Catalog Service integration into
+  conformance with this service's own approved LLD contract, which the
+  implementation had silently drifted from: fields renamed to
+  `keycloak_group_name` / `role_code` / `department_id` (a Catalog Service
+  UUID cross-reference, not a text department code); GM-1..GM-6 requests
+  and responses now share the generic `{"mappings": [...]}` envelope;
+  `group_dept_role_mappings` and `group_tenant_role_mappings` each enforce
+  one role per group (no department component); `group_dept_mappings`
+  correctly allows a group to map to multiple departments; and the Catalog
+  Service client now calls `/api/v1/internal/departments` with the
+  `iam-system` role header and parses its real `{"departments": [...],
+  "as_of": ...}` envelope. Also corrects the cache semantics per LLD §6.2
+  (decision GM-D3): `gm:mappings:{tenant}:local` now backs the GM-1/GM-3/
+  GM-6 tenant-admin reads, and GM-I1 (JIT resolution) is now always a
+  live, uncached read — the reverse of the original implementation. This
+  was a real interoperability blocker, since sibling services (e.g.
+  `iam-org-membership`) built their clients against the approved LLD
+  rather than this drifted implementation.
+
 ### Documentation
 - `ARCHITECTURE.md`, matching the sibling `iam-user-profile` service's
   structure: layer model, package dependency graph, request/reconcile-write/

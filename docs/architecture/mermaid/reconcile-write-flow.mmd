@@ -13,7 +13,7 @@ sequenceDiagram
     Note over SVC: domain-level Validate() on every desired row first<br/>(e.g. role != "member" -> ErrInvalidRole, 422, no I/O yet)
 
     opt GM-4 department mappings only
-        SVC ->>+ Catalog: ValidateDepartments(ctx, codes)
+        SVC ->>+ Catalog: ValidateDepartments(ctx, departmentIDs)
         Catalog ->>+ Cat: GET gm:departments
         alt cache hit
             Cat -->> Catalog: department list (600s TTL)
@@ -21,8 +21,8 @@ sequenceDiagram
             Catalog ->> Catalog: fetch from Catalog Service over HTTP
             Catalog ->>+ Cat: SET gm:departments (600s TTL)
         end
-        Catalog -->>- SVC: invalid codes, or ErrCatalogUnavailable
-        alt any code not active in catalog
+        Catalog -->>- SVC: invalid department ids, or ErrCatalogUnavailable
+        alt any department id not active in catalog
             SVC -->> H: ErrDepartmentNotInCatalog (422)
         end
     end
@@ -46,7 +46,7 @@ sequenceDiagram
     Repo -->>- SVC: updated mapping set
 
     SVC ->>+ Cache: InvalidateMappings(ctx, tenantID)
-    Note over Cache: DEL gm:mappings:{tenant}:local — best-effort,<br/>a failed DEL just means the next GM-I1 call<br/>serves a stale snapshot until the 120s TTL expires
+    Note over Cache: DEL gm:mappings:{tenant}:local — best-effort,<br/>a failed DEL just means the next GM-1/GM-3/GM-6 read<br/>serves a stale snapshot until the 120s TTL expires<br/>(GM-I1 is unaffected either way — it never reads this key)
     Cache -->>- SVC: ok (or logged, non-fatal)
 
     SVC ->> SVC: metrics.RecordWrite(ctx, mappingType, "success"|"error")

@@ -18,8 +18,11 @@ import (
 //     Service on every request.
 //   - Mappings: a per-tenant snapshot of every configured mapping (all
 //     three tables), keyed "gm:mappings:{tenant}:local" with a 120s TTL.
-//     Read by the GM-I1 JIT resolution path; invalidated on every write
-//     (GM-2, GM-4, GM-5) for that tenant.
+//     Read by the GM-1/GM-3/GM-6 tenant-admin read endpoints; invalidated
+//     on every write (GM-2, GM-4, GM-5) for that tenant. GM-I1's JIT
+//     resolution path does NOT use this cache — it is deliberately always
+//     a direct read (LLD §6.2, GM-D3): department validity is re-checked
+//     only at GM-4 write time, never on a resolution read.
 type Cache interface {
 	GetDepartments(ctx context.Context) ([]domain.DepartmentValidity, bool, error)
 	SetDepartments(ctx context.Context, departments []domain.DepartmentValidity) error

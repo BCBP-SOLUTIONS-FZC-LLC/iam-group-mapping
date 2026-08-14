@@ -22,15 +22,15 @@ Base path for tenant-admin endpoints: `/api/v1/tenants/{id}/group-mappings`. `{i
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/department-roles` | List every `group → (department, dept_role)` mapping for the tenant |
-| `PUT` | `/department-roles` | Full-replacement reconcile. `dept_role` ∈ `preparator`, `reviewer`, `approver` |
+| `GET` | `/department-roles` | List every `group → role_code` mapping for the tenant (one role per `keycloak_group_name`) |
+| `PUT` | `/department-roles` | Full-replacement reconcile. `role_code` ∈ `preparator`, `reviewer`, `approver` |
 
 ### Department mappings (GM-3 / GM-4)
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/departments` | List every `group → department` mapping for the tenant |
-| `PUT` | `/departments` | Full-replacement reconcile. Every `department` code is validated against the Catalog Service (cache-aside, `gm:departments`, 600s TTL) before the write — an inactive or unknown code fails the whole request with `department_not_in_catalog` (422) |
+| `GET` | `/departments` | List every `group → department_id` mapping for the tenant (a group may map to more than one department) |
+| `PUT` | `/departments` | Full-replacement reconcile. Every `department_id` (a Catalog Service department UUID) is validated against the Catalog Service (cache-aside, `gm:departments`, 600s TTL) before the write — an inactive or unknown id fails the whole request with `department_not_in_catalog` (422) |
 
 ### Tenant-role mappings (GM-5 / GM-6)
 
@@ -43,7 +43,7 @@ Base path for tenant-admin endpoints: `/api/v1/tenants/{id}/group-mappings`. `{i
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/internal/tenants/{id}/group-resolution` | mTLS-only, no RBAC (tenant isolation is enforced by RLS alone). Body: `{"group_names": [...]}`. Returns the subset of the tenant's configured mappings whose `group_name` matches (case-insensitively) one of the supplied names — cache-aside via Valkey, 120s TTL |
+| `POST` | `/internal/tenants/{id}/group-resolution` | mTLS-only, no RBAC (tenant isolation is enforced by RLS alone). Body: `{"groups": [...]}`. Returns the subset of the tenant's configured mappings whose `keycloak_group_name` matches (case-insensitively) one of the supplied names — always a live read, deliberately never cached (see [ARCHITECTURE.md § Cache strategy](ARCHITECTURE.md#cache-strategy)) |
 
 ### Infra (unauthenticated)
 
@@ -69,9 +69,9 @@ Outside production the docs surface is always on; in production it's off by defa
 
 | Field | Rule |
 |---|---|
-| `group_name` | Required, non-empty after trimming |
-| `department` | Required, non-empty. On `/departments` (GM-4) only, must also exist and be active in the Catalog Service |
-| `dept_role` | Must be one of `preparator`, `reviewer`, `approver` |
+| `keycloak_group_name` | Required, non-empty after trimming |
+| `department_id` (GM-3/GM-4 only) | Required, a valid UUID; must also exist and be active in the Catalog Service |
+| `role_code` (dept role) | Must be one of `preparator`, `reviewer`, `approver` |
 | `role_code` (tenant role) | Must be one of `tenant_owner`, `tenant_admin`, `tender_admin` — `member` is rejected with `invalid_role` |
 
 Domain errors carry a stable `code` (`invalid_role`, `invalid_request`, `department_not_in_catalog`, `catalog_service_unavailable`, `internal_server_error`) alongside a human-readable `message` — see `internal/core/domain/errors.go`.
@@ -85,7 +85,7 @@ Full design — request/write/event-consumer flows, RLS + GUC injection, cache s
 ### Storage and messaging
 
 - **PostgreSQL**, three tenant-scoped tables with `FORCE ROW LEVEL SECURITY`, fail-closed on a missing tenant GUC, safe under PgBouncer-style transaction pooling. A fourth table, `processed_events`, is a global (non-tenant-scoped) idempotency ledger with no RLS policy.
-- **Valkey**, cache-aside for the JIT resolution snapshot (`gm:mappings:{tenant}:local`, 120s TTL) and the Catalog Service's department list (`gm:departments`, 600s TTL).
+- **Valkey**, cache-aside for the tenant-admin read snapshot backing GM-1/GM-3/GM-6 (`gm:mappings:{tenant}:local`, 120s TTL — GM-I1's JIT resolution deliberately never reads or populates this) and the Catalog Service's department list (`gm:departments`, 600s TTL).
 - **AWS SQS**, receive-only: consumes `TenantOffboarded` from `tenant-lifecycle-groupmap-q`; a DLQ (`tenant-lifecycle-groupmap-q-dlq`, `maxReceiveCount=5`, 8-day retention) catches messages that fail repeatedly.
 - **Catalog Service**, HTTP, for GM-4 department validation only.
 
@@ -135,7 +135,7 @@ curl -H "X-Tenant-Id: <tenant-uuid>" -H "X-User-Id: <user-uuid>" -H "X-Roles: te
 
 curl -X PUT -H "X-Tenant-Id: <tenant-uuid>" -H "X-User-Id: <user-uuid>" -H "X-Roles: tenant_admin" \
   -H "Content-Type: application/json" \
-  -d '{"mappings":[{"group_name":"finance-approvers","department":"finance","dept_role":"approver"}]}' \
+  -d '{"mappings":[{"keycloak_group_name":"finance-approvers","role_code":"approver"}]}' \
   http://localhost:8080/api/v1/tenants/<tenant-uuid>/group-mappings/department-roles
 ```
 

@@ -11,7 +11,7 @@ import (
 // getDeptRoleMappings implements GM-1.
 //
 // @Summary      List department-role mappings
-// @Description  Returns every group→(department,dept_role) mapping configured for the tenant. Never returns null — an empty tenant gets an empty array.
+// @Description  Returns every group→role_code mapping configured for the tenant. Never returns null — an empty tenant gets an empty array.
 // @Tags         department-roles
 // @Security     BearerAuth
 // @Produce      json
@@ -33,7 +33,7 @@ func (h *handlers) getDeptRoleMappings(c *gin.Context) {
 		respondDomainError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, DeptRoleMappingListResponse{DeptRoleMappings: toDeptRoleMappingDTOs(mappings)})
+	c.JSON(http.StatusOK, DeptRoleMappingListResponse{Mappings: toDeptRoleMappingDTOs(mappings)})
 }
 
 // putDeptRoleMappings implements GM-2: full-replacement reconcile.
@@ -64,8 +64,8 @@ func (h *handlers) putDeptRoleMappings(c *gin.Context) {
 		return
 	}
 
-	desired := make([]domain.GroupDeptRoleMapping, 0, len(req.DeptRoleMappings))
-	for _, in := range req.DeptRoleMappings {
+	desired := make([]domain.GroupDeptRoleMapping, 0, len(req.Mappings))
+	for _, in := range req.Mappings {
 		m, err := fromDeptRoleMappingInput(in)
 		if err != nil {
 			respondDomainError(c, err)
@@ -79,5 +79,5 @@ func (h *handlers) putDeptRoleMappings(c *gin.Context) {
 		respondDomainError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, DeptRoleMappingListResponse{DeptRoleMappings: toDeptRoleMappingDTOs(result)})
+	c.JSON(http.StatusOK, DeptRoleMappingListResponse{Mappings: toDeptRoleMappingDTOs(result)})
 }

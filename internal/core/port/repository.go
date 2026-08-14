@@ -16,22 +16,23 @@ import (
 // group_dept_role_mappings.
 type GroupDeptRoleRepository interface {
 	// GetMappings returns every mapping configured for tenantID, ordered by
-	// group_name. Never returns nil on success.
+	// keycloak_group_name. Never returns nil on success.
 	GetMappings(ctx context.Context, tenantID uuid.UUID) ([]domain.GroupDeptRoleMapping, error)
 
 	// ReplaceMappings performs a full-replacement reconcile: desired
 	// represents the complete target state for tenantID. Rows matching an
-	// entry in desired by (group_name, department, dept_role) are
-	// retained untouched; rows in desired with no existing match are
-	// inserted; existing rows with no match in desired are deleted. The
-	// operation is atomic and idempotent — calling it twice with the same
-	// desired state produces the same persisted state and no spurious
-	// version bumps on the second call. Returns the new full state.
+	// entry in desired by keycloak_group_name (GDRM-1: at most one role per
+	// group, no department component on this table) are retained
+	// untouched; rows in desired with no existing match are inserted;
+	// existing rows with no match in desired are deleted. The operation is
+	// atomic and idempotent — calling it twice with the same desired state
+	// produces the same persisted state and no spurious version bumps on
+	// the second call. Returns the new full state.
 	ReplaceMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupDeptRoleMapping) ([]domain.GroupDeptRoleMapping, error)
 
-	// ResolveGroups returns the mappings for tenantID whose group_name
-	// matches one of groupNames (case-insensitive). Used for direct,
-	// cache-bypassing resolution.
+	// ResolveGroups returns the mappings for tenantID whose
+	// keycloak_group_name matches one of groupNames (case-insensitive).
+	// Used for direct, cache-bypassing resolution.
 	ResolveGroups(ctx context.Context, tenantID uuid.UUID, groupNames []string) ([]domain.GroupDeptRoleMapping, error)
 
 	// DeleteTenantMappings deletes every row scoped to tenantID and returns

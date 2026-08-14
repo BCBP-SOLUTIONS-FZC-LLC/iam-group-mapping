@@ -8,11 +8,13 @@ info:
     synced from Okta, Azure AD, or any SAML/OIDC provider — to internal
     role and department constructs, scoped per tenant:
 
-      1. **group_dept_role_mappings** — maps an IdP group name to a
-         `(department, dept_role)` pair within a tenant.
-      2. **group_tenant_role_mappings** — maps an IdP group name to a
-         `tenant_role` within a tenant.
-      3. **group_dept_mappings** — maps an IdP group name to a department
+      1. **group_dept_role_mappings** — maps an IdP group (by its Keycloak
+         group name) to exactly one department-scoped `role_code` within a
+         tenant.
+      2. **group_tenant_role_mappings** — maps an IdP group to exactly one
+         tenant-scoped `role_code` within a tenant.
+      3. **group_dept_mappings** — maps an IdP group to one or more
+         departments (identified by the Catalog Service's department id)
          within a tenant.
 
     These mappings are consumed by other services at "just-in-time" (JIT)
@@ -20,6 +22,18 @@ info:
     should receive based on the IdP groups presented in their assertion or
     token, via the internal group-resolution endpoint exposed by this
     service.
+
+    ## Caching
+
+    A per-tenant snapshot of all three mapping tables is cached at
+    `gm:mappings:{tenant}:local` (120s TTL) to serve the tenant-admin GET
+    endpoints below (department-roles, departments, tenant-roles) without a
+    database round trip on every read; every write endpoint invalidates
+    this cache for the tenant. The internal group-resolution endpoint
+    (JIT resolution) deliberately does **not** use this cache — it always
+    reads all three tables live, since it sits on the login/provisioning
+    hot path where staleness is a correctness risk, not just a performance
+    one.
 
     ## Non-goals
 
@@ -74,9 +88,10 @@ paths:
       tags: [group-mappings]
       summary: List department-role mappings for a tenant
       description: >-
-        Returns all group→(department, dept_role) mappings currently
-        configured for the tenant. The `dept_role_mappings` array is never
-        null; it defaults to an empty array when no mappings exist.
+        Returns every group→role_code mapping currently configured for the
+        tenant. Served from the `gm:mappings:{tenant}:local` cache when
+        warm (120s TTL); populates it on a miss. The `mappings` array is
+        never null; it defaults to an empty array when no mappings exist.
       x-required-roles: [tenant_admin, owner]
       responses:
         "200":
@@ -86,12 +101,11 @@ paths:
               schema:
                 $ref: "#/components/schemas/DeptRoleMappingListResponse"
               example:
-                dept_role_mappings:
+                mappings:
                   - id: "b1f2a3c4-1111-4a2b-9c3d-000000000001"
                     tenant_id: "a0f2a3c4-1111-4a2b-9c3d-000000000000"
-                    group_name: "senior-engineers"
-                    department: "Engineering"
-                    dept_role: "approver"
+                    keycloak_group_name: "senior-engineers"
+                    role_code: "approver"
                     record_version: 3
                     created_at: "2026-01-10T09:00:00Z"
                     updated_at: "2026-03-02T14:22:31Z"
@@ -112,15 +126,14 @@ paths:
         retains rows that are unchanged, inserts new rows, and deletes rows
         that are no longer present — all within a single atomic
         transaction. This is not a partial/patch update; any mapping
-        omitted from the request is deleted.
+        omitted from the request is deleted. A successful write invalidates
+        `gm:mappings:{tenant}:local` for the tenant.
 
-
-        Only the `dept_role` enum value is validated by this endpoint.
-        `department` is treated as a free-form string reference used for
-        role scoping and is **not** validated against the department
-        catalog at this layer — department existence/activity validation
-        is owned by the
-        `PUT /api/v1/tenants/{id}/group-mappings/departments` endpoint.
+        A `keycloak_group_name` maps to exactly one `role_code` in this
+        table — there is no department component here at all; only the
+        `role_code` enum value is validated by this endpoint. Department
+        scoping for a group is configured independently via
+        `PUT /api/v1/tenants/{id}/group-mappings/departments`.
       x-required-roles: [tenant_admin, owner]
       requestBody:
         required: true
@@ -129,13 +142,11 @@ paths:
             schema:
               $ref: "#/components/schemas/DeptRoleMappingListRequest"
             example:
-              dept_role_mappings:
-                - group_name: "senior-engineers"
-                  department: "Engineering"
-                  dept_role: "approver"
-                - group_name: "engineering-reviewers"
-                  department: "Engineering"
-                  dept_role: "reviewer"
+              mappings:
+                - keycloak_group_name: "senior-engineers"
+                  role_code: "approver"
+                - keycloak_group_name: "engineering-reviewers"
+                  role_code: "reviewer"
       responses:
         "200":
           description: The new, full desired state after reconciliation.
@@ -151,10 +162,10 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "422":
           description: >-
-            Included for consistency with the shared error model. For this
-            endpoint, `department` is not catalog-validated (see
-            description above), so `department_not_in_catalog` is not
-            triggered here in practice; it is triggered by
+            Included for consistency with the shared error model. This
+            endpoint does not reference the department catalog at all, so
+            `department_not_in_catalog` is not triggered here in practice;
+            it is triggered by
             `PUT /api/v1/tenants/{id}/group-mappings/departments` (GM-4).
           content:
             application/json:
@@ -176,9 +187,12 @@ paths:
       tags: [group-mappings]
       summary: List department mappings for a tenant
       description: >-
-        Returns all group→department mappings currently configured for the
-        tenant. The `dept_mappings` array is never null; it defaults to an
-        empty array when no mappings exist.
+        Returns every group→department mapping currently configured for
+        the tenant. A single `keycloak_group_name` may appear in more than
+        one row, mapped to different departments. Served from the
+        `gm:mappings:{tenant}:local` cache when warm (120s TTL); populates
+        it on a miss. The `mappings` array is never null; it defaults to
+        an empty array when no mappings exist.
       x-required-roles: [tenant_admin, owner]
       responses:
         "200":
@@ -188,11 +202,11 @@ paths:
               schema:
                 $ref: "#/components/schemas/DeptMappingListResponse"
               example:
-                dept_mappings:
+                mappings:
                   - id: "b1f2a3c4-1111-4a2b-9c3d-000000000010"
                     tenant_id: "a0f2a3c4-1111-4a2b-9c3d-000000000000"
-                    group_name: "all-engineering"
-                    department: "Engineering"
+                    keycloak_group_name: "all-engineering"
+                    department_id: "d0f2a3c4-3333-4a2b-9c3d-000000000001"
                     record_version: 1
                     created_at: "2026-01-10T09:00:00Z"
                     updated_at: "2026-01-10T09:00:00Z"
@@ -212,11 +226,15 @@ paths:
         semantics as
         `PUT /api/v1/tenants/{id}/group-mappings/department-roles`: the
         request body is the complete desired state, diffed atomically
-        against current state (retain/insert/delete). Unlike the
-        department-role endpoint, each `department` value in the request
-        **is** validated against the Catalog Service and must exist and be
-        active; if the Catalog Service is unreachable and the local cache
-        is cold, the request fails with `503 catalog_service_unavailable`.
+        against current state (retain/insert/delete). A `keycloak_group_name`
+        may be paired with more than one `department_id` in the same
+        request. Each `department_id` **is** validated against the Catalog
+        Service (`GET /api/v1/internal/departments`, called with the
+        `iam-system` role) and must reference a department that exists and
+        is active; if the Catalog Service is unreachable and the local
+        `gm:departments` cache (600s TTL) is cold, the request fails with
+        `503 catalog_service_unavailable`. A successful write invalidates
+        `gm:mappings:{tenant}:local` for the tenant.
       x-required-roles: [tenant_admin, owner]
       requestBody:
         required: true
@@ -225,11 +243,11 @@ paths:
             schema:
               $ref: "#/components/schemas/DeptMappingListRequest"
             example:
-              dept_mappings:
-                - group_name: "all-engineering"
-                  department: "Engineering"
-                - group_name: "all-finance"
-                  department: "Finance"
+              mappings:
+                - keycloak_group_name: "all-engineering"
+                  department_id: "d0f2a3c4-3333-4a2b-9c3d-000000000001"
+                - keycloak_group_name: "all-finance"
+                  department_id: "d0f2a3c4-3333-4a2b-9c3d-000000000002"
       responses:
         "200":
           description: The new, full desired state after reconciliation.
@@ -244,7 +262,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "422":
-          description: A referenced department does not exist or is not active in the catalog.
+          description: A referenced department_id does not exist or is not active in the catalog.
           content:
             application/json:
               schema:
@@ -267,9 +285,10 @@ paths:
       tags: [group-mappings]
       summary: List tenant-role mappings for a tenant
       description: >-
-        Returns all group→tenant_role mappings currently configured for
-        the tenant. The `tenant_role_mappings` array is never null; it
-        defaults to an empty array when no mappings exist.
+        Returns every group→role_code mapping currently configured for the
+        tenant. Served from the `gm:mappings:{tenant}:local` cache when
+        warm (120s TTL); populates it on a miss. The `mappings` array is
+        never null; it defaults to an empty array when no mappings exist.
       x-required-roles: [tenant_admin, owner]
       responses:
         "200":
@@ -279,10 +298,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/TenantRoleMappingListResponse"
               example:
-                tenant_role_mappings:
+                mappings:
                   - id: "b1f2a3c4-1111-4a2b-9c3d-000000000020"
                     tenant_id: "a0f2a3c4-1111-4a2b-9c3d-000000000000"
-                    group_name: "tender-admins"
+                    keycloak_group_name: "tender-admins"
                     role_code: "tender_admin"
                     record_version: 2
                     created_at: "2026-01-11T09:00:00Z"
@@ -298,11 +317,13 @@ paths:
       tags: [group-mappings]
       summary: Replace all tenant-role mappings for a tenant (full reconcile)
       description: >-
-        Performs a full replacement (reconcile) of every group→tenant_role
+        Performs a full replacement (reconcile) of every group→role_code
         mapping for the tenant, with the same full-state-replacement
         semantics as the other mapping endpoints: the request body is the
         complete desired state, diffed atomically against current state
-        (retain/insert/delete).
+        (retain/insert/delete). A `keycloak_group_name` maps to exactly one
+        `role_code` in this table. A successful write invalidates
+        `gm:mappings:{tenant}:local` for the tenant.
 
 
         `role_code` must not be `member`: `member` is an implicit, default
@@ -318,10 +339,10 @@ paths:
             schema:
               $ref: "#/components/schemas/TenantRoleMappingListRequest"
             example:
-              tenant_role_mappings:
-                - group_name: "tender-admins"
+              mappings:
+                - keycloak_group_name: "tender-admins"
                   role_code: "tender_admin"
-                - group_name: "org-owners"
+                - keycloak_group_name: "org-owners"
                   role_code: "tenant_owner"
       responses:
         "200":
@@ -381,7 +402,12 @@ paths:
         department mapping, department-role mapping, and tenant-role
         mapping that applies to those groups for the tenant. This is a
         pure just-in-time (JIT) read-resolution operation: it performs no
-        writes, has no side effects, and emits no events.
+        writes, has no side effects, and emits no events. Unlike the three
+        GET endpoints above, this endpoint deliberately never reads from
+        or populates `gm:mappings:{tenant}:local` — every call is a live
+        read across all three tables, since this sits on the
+        login/provisioning hot path where a stale cache would be a
+        correctness risk.
       x-internal: true
       security: []
       requestBody:
@@ -400,7 +426,9 @@ paths:
             Resolved mappings for the supplied groups. All three arrays
             are always present and default to empty arrays; they are
             never null, even when none of the supplied groups match any
-            configured mapping.
+            configured mapping. Unlike the tenant-admin read endpoints,
+            this response shape is not the generic `mappings` envelope —
+            it exposes all three tables at once under their own keys.
           content:
             application/json:
               schema:
@@ -409,24 +437,23 @@ paths:
                 dept_mappings:
                   - id: "b1f2a3c4-1111-4a2b-9c3d-000000000010"
                     tenant_id: "a0f2a3c4-1111-4a2b-9c3d-000000000000"
-                    group_name: "senior-engineers"
-                    department: "Engineering"
+                    keycloak_group_name: "senior-engineers"
+                    department_id: "d0f2a3c4-3333-4a2b-9c3d-000000000001"
                     record_version: 1
                     created_at: "2026-01-10T09:00:00Z"
                     updated_at: "2026-01-10T09:00:00Z"
                 dept_role_mappings:
                   - id: "b1f2a3c4-1111-4a2b-9c3d-000000000001"
                     tenant_id: "a0f2a3c4-1111-4a2b-9c3d-000000000000"
-                    group_name: "senior-engineers"
-                    department: "Engineering"
-                    dept_role: "approver"
+                    keycloak_group_name: "senior-engineers"
+                    role_code: "approver"
                     record_version: 3
                     created_at: "2026-01-10T09:00:00Z"
                     updated_at: "2026-03-02T14:22:31Z"
                 tenant_role_mappings:
                   - id: "b1f2a3c4-1111-4a2b-9c3d-000000000020"
                     tenant_id: "a0f2a3c4-1111-4a2b-9c3d-000000000000"
-                    group_name: "Tender-Admins"
+                    keycloak_group_name: "Tender-Admins"
                     role_code: "tender_admin"
                     record_version: 2
                     created_at: "2026-01-11T09:00:00Z"
@@ -548,7 +575,7 @@ components:
             trace_id: "4bf92f3577b34da6a3ce929d0e0e4736"
             request_id: "c3b1f2a3-2222-4a2b-9c3d-000000000203"
     UnprocessableEntity:
-      description: A referenced department does not exist or is not active in the catalog.
+      description: A referenced department_id does not exist or is not active in the catalog.
       content:
         application/json:
           schema:
@@ -626,13 +653,15 @@ components:
 
     DeptRoleMapping:
       type: object
-      description: A persisted group→(department, dept_role) mapping.
+      description: >-
+        A persisted group→role_code mapping. A `keycloak_group_name` maps
+        to exactly one row in this table (one department-scoped role per
+        group).
       required:
         - id
         - tenant_id
-        - group_name
-        - department
-        - dept_role
+        - keycloak_group_name
+        - role_code
         - record_version
         - created_at
         - updated_at
@@ -645,15 +674,11 @@ components:
           type: string
           format: uuid
           description: Tenant this mapping belongs to.
-        group_name:
+        keycloak_group_name:
           type: string
-          description: IdP group name (as presented by the identity provider).
+          description: IdP group name (as presented by the identity provider / Keycloak).
           examples: ["senior-engineers"]
-        department:
-          type: string
-          description: Department this group is mapped to.
-          examples: ["Engineering"]
-        dept_role:
+        role_code:
           $ref: "#/components/schemas/DeptRole"
         record_version:
           type: integer
@@ -668,16 +693,13 @@ components:
 
     DeptRoleMappingInput:
       type: object
-      description: Desired-state input for a single group→(department, dept_role) mapping.
-      required: [group_name, department, dept_role]
+      description: Desired-state input for a single group→role_code mapping.
+      required: [keycloak_group_name, role_code]
       properties:
-        group_name:
+        keycloak_group_name:
           type: string
           examples: ["senior-engineers"]
-        department:
-          type: string
-          examples: ["Engineering"]
-        dept_role:
+        role_code:
           $ref: "#/components/schemas/DeptRole"
       additionalProperties: false
 
@@ -686,9 +708,9 @@ components:
       description: >-
         The complete desired state of department-role mappings for the
         tenant. Any existing mapping not represented here will be deleted.
-      required: [dept_role_mappings]
+      required: [mappings]
       properties:
-        dept_role_mappings:
+        mappings:
           type: array
           items:
             $ref: "#/components/schemas/DeptRoleMappingInput"
@@ -696,9 +718,9 @@ components:
 
     DeptRoleMappingListResponse:
       type: object
-      required: [dept_role_mappings]
+      required: [mappings]
       properties:
-        dept_role_mappings:
+        mappings:
           type: array
           description: Never null; defaults to an empty array when no mappings exist.
           items:
@@ -707,12 +729,14 @@ components:
 
     DeptMapping:
       type: object
-      description: A persisted group→department mapping.
+      description: >-
+        A persisted group→department mapping. A `keycloak_group_name` may
+        appear in more than one row, mapped to different departments.
       required:
         - id
         - tenant_id
-        - group_name
-        - department
+        - keycloak_group_name
+        - department_id
         - record_version
         - created_at
         - updated_at
@@ -723,12 +747,14 @@ components:
         tenant_id:
           type: string
           format: uuid
-        group_name:
+        keycloak_group_name:
           type: string
           examples: ["all-engineering"]
-        department:
+        department_id:
           type: string
-          examples: ["Engineering"]
+          format: uuid
+          description: Cross-service reference to the Catalog Service's department id.
+          examples: ["d0f2a3c4-3333-4a2b-9c3d-000000000001"]
         record_version:
           type: integer
         created_at:
@@ -742,15 +768,16 @@ components:
     DeptMappingInput:
       type: object
       description: Desired-state input for a single group→department mapping.
-      required: [group_name, department]
+      required: [keycloak_group_name, department_id]
       properties:
-        group_name:
+        keycloak_group_name:
           type: string
           examples: ["all-engineering"]
-        department:
+        department_id:
           type: string
-          description: Must exist and be active in the Catalog Service.
-          examples: ["Engineering"]
+          format: uuid
+          description: Must reference a department that exists and is active in the Catalog Service.
+          examples: ["d0f2a3c4-3333-4a2b-9c3d-000000000001"]
       additionalProperties: false
 
     DeptMappingListRequest:
@@ -758,10 +785,10 @@ components:
       description: >-
         The complete desired state of department mappings for the tenant.
         Any existing mapping not represented here will be deleted. Each
-        `department` is validated against the Catalog Service.
-      required: [dept_mappings]
+        `department_id` is validated against the Catalog Service.
+      required: [mappings]
       properties:
-        dept_mappings:
+        mappings:
           type: array
           items:
             $ref: "#/components/schemas/DeptMappingInput"
@@ -769,9 +796,9 @@ components:
 
     DeptMappingListResponse:
       type: object
-      required: [dept_mappings]
+      required: [mappings]
       properties:
-        dept_mappings:
+        mappings:
           type: array
           description: Never null; defaults to an empty array when no mappings exist.
           items:
@@ -780,11 +807,14 @@ components:
 
     TenantRoleMapping:
       type: object
-      description: A persisted group→tenant_role mapping.
+      description: >-
+        A persisted group→role_code mapping. A `keycloak_group_name` maps
+        to exactly one row in this table (one tenant-scoped role per
+        group).
       required:
         - id
         - tenant_id
-        - group_name
+        - keycloak_group_name
         - role_code
         - record_version
         - created_at
@@ -796,7 +826,7 @@ components:
         tenant_id:
           type: string
           format: uuid
-        group_name:
+        keycloak_group_name:
           type: string
           examples: ["tender-admins"]
         role_code:
@@ -814,11 +844,11 @@ components:
     TenantRoleMappingInput:
       type: object
       description: >-
-        Desired-state input for a single group→tenant_role mapping.
+        Desired-state input for a single group→role_code mapping.
         `role_code` must not be `member`.
-      required: [group_name, role_code]
+      required: [keycloak_group_name, role_code]
       properties:
-        group_name:
+        keycloak_group_name:
           type: string
           examples: ["tender-admins"]
         role_code:
@@ -831,9 +861,9 @@ components:
         The complete desired state of tenant-role mappings for the tenant.
         Any existing mapping not represented here will be deleted. No
         mapping in this list may specify `role_code == "member"`.
-      required: [tenant_role_mappings]
+      required: [mappings]
       properties:
-        tenant_role_mappings:
+        mappings:
           type: array
           items:
             $ref: "#/components/schemas/TenantRoleMappingInput"
@@ -841,9 +871,9 @@ components:
 
     TenantRoleMappingListResponse:
       type: object
-      required: [tenant_role_mappings]
+      required: [mappings]
       properties:
-        tenant_role_mappings:
+        mappings:
           type: array
           description: Never null; defaults to an empty array when no mappings exist.
           items:
@@ -868,7 +898,9 @@ components:
       description: >-
         Every configured mapping that applies to the requested groups.
         All three arrays are always present and default to empty arrays;
-        none of them is ever null.
+        none of them is ever null. Unlike the tenant-admin list responses,
+        this is not the generic `mappings` envelope — each table is keyed
+        separately since a single resolution call spans all three at once.
       required: [dept_mappings, dept_role_mappings, tenant_role_mappings]
       properties:
         dept_mappings:

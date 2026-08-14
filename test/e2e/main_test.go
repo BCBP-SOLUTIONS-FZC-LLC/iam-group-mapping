@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 
 	httpadapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/http"
@@ -40,6 +41,11 @@ var (
 	redisC  *redis.Client
 	handler http.Handler
 	cache   *valkey.Cache
+
+	// engineeringDeptID is the fixed department id the stub Catalog Service
+	// in TestMain reports as valid; e2e tests reference it directly when
+	// building GM-4 dept-mapping request bodies.
+	engineeringDeptID = uuid.New()
 )
 
 func TestMain(m *testing.M) {
@@ -76,9 +82,14 @@ func runTestMain(m *testing.M) int {
 	defer redisC.Close()
 	cache = valkey.NewCache(redisC)
 
+	// Mirrors CAT-I1's exact wire shape (Catalog Service LLD §7.1):
+	// {"departments": [{"id","code","name","is_system","is_active","record_version"}], "as_of": "..."}.
 	catalogSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode([]map[string]any{
-			{"code": "engineering", "name": "Engineering", "active": true},
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"departments": []map[string]any{
+				{"id": engineeringDeptID, "code": "engineering", "name": "Engineering", "is_active": true},
+			},
+			"as_of": "2026-08-13T10:00:00Z",
 		})
 	}))
 	defer catalogSrv.Close()
@@ -94,7 +105,7 @@ func runTestMain(m *testing.M) int {
 	deptRoleRepo := postgres.NewGroupDeptRoleRepository(pgPool)
 	tenantRoleRepo := postgres.NewGroupTenantRoleRepository(pgPool)
 	deptRepo := postgres.NewGroupDeptRepository(pgPool)
-	catalogClient := catalogclient.NewClient(catalogSrv.URL, catalogSrv.Client(), cache, logger, tracer)
+	catalogClient := catalogclient.NewClient(catalogSrv.URL, catalogSrv.Client(), cache, metrics, logger, tracer)
 
 	groupMappingService := service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, catalogClient, metrics, logger, tracer)
 

@@ -81,17 +81,17 @@ func run() error {
 	}()
 	cache := valkey.NewCache(valkeyClient)
 
-	catalogClient := catalogclient.NewClient(cfg.CatalogServiceBaseURL, nil, cache, logger, tel.Tracer)
+	metrics, err := observability.NewMetrics(tel.Meter)
+	if err != nil {
+		return fmt.Errorf("build metrics: %w", err)
+	}
+
+	catalogClient := catalogclient.NewClient(cfg.CatalogServiceBaseURL, nil, cache, metrics, logger, tel.Tracer)
 
 	deptRoleRepo := postgres.NewGroupDeptRoleRepository(pgPool)
 	tenantRoleRepo := postgres.NewGroupTenantRoleRepository(pgPool)
 	deptRepo := postgres.NewGroupDeptRepository(pgPool)
 	processedEvents := postgres.NewProcessedEventsRepository(pgPool.Raw())
-
-	metrics, err := observability.NewMetrics(tel.Meter)
-	if err != nil {
-		return fmt.Errorf("build metrics: %w", err)
-	}
 
 	groupMappingService := service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, catalogClient, metrics, logger, tel.Tracer)
 	offboardingService := service.NewOffboardingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, metrics, logger, tel.Tracer)

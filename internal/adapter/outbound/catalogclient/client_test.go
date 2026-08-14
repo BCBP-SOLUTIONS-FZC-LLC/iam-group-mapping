@@ -12,10 +12,12 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	noopmetric "go.opentelemetry.io/otel/metric/noop"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/catalogclient"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
 
 // cacheAdapter is a minimal in-memory port.Cache stand-in, local to this
@@ -58,25 +60,45 @@ func (f *cacheAdapter) Ping(context.Context) error                          { re
 
 func newLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
+func testMetrics(t *testing.T) *observability.Metrics {
+	t.Helper()
+	m, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("test"))
+	if err != nil {
+		t.Fatalf("failed to build test metrics: %v", err)
+	}
+	return m
+}
+
+// departmentsBody encodes CAT-I1's exact wire shape:
+// {"departments": [{"id","code","name","is_system","is_active","record_version"}], "as_of": "..."}.
+func departmentsBody(depts ...map[string]any) map[string]any {
+	return map[string]any{"departments": depts, "as_of": "2026-08-13T10:00:00Z"}
+}
+
 func TestValidateDepartments_CacheMissFetchesAndCaches(t *testing.T) {
+	financeID, legacyID := uuid.New(), uuid.New()
 	var requests int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&requests, 1)
-		if r.URL.Path != "/internal/departments" {
+		if r.URL.Path != "/api/v1/internal/departments" {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
-		_ = json.NewEncoder(w).Encode([]map[string]any{
-			{"code": "finance", "name": "Finance", "active": true},
-			{"code": "legacy", "name": "Legacy", "active": false},
-		})
+		if r.Header.Get("X-User-Roles") != "iam-system" {
+			t.Errorf("expected X-User-Roles: iam-system, got %q", r.Header.Get("X-User-Roles"))
+		}
+		_ = json.NewEncoder(w).Encode(departmentsBody(
+			map[string]any{"id": financeID, "code": "FINANCE", "name": "Finance", "is_active": true},
+			map[string]any{"id": legacyID, "code": "LEGACY", "name": "Legacy", "is_active": false},
+		))
 	}))
 	defer srv.Close()
 
 	cache := &cacheAdapter{}
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	client := catalogclient.NewClient(srv.URL, srv.Client(), cache, newLogger(), tracer)
+	client := catalogclient.NewClient(srv.URL, srv.Client(), cache, testMetrics(t), newLogger(), tracer)
 
-	invalid, err := client.ValidateDepartments(context.Background(), []string{"finance", "legacy", "unknown"})
+	unknownID := uuid.New()
+	invalid, err := client.ValidateDepartments(context.Background(), []uuid.UUID{financeID, legacyID, unknownID})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -97,14 +119,15 @@ func TestValidateDepartments_CacheHitSkipsHTTP(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	financeID := uuid.New()
 	cache := &cacheAdapter{
-		departments: []domain.DepartmentValidity{{Code: "finance", Active: true}},
+		departments: []domain.DepartmentValidity{{ID: financeID, Code: "FINANCE", Active: true}},
 		hasDepts:    true,
 	}
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	client := catalogclient.NewClient(srv.URL, srv.Client(), cache, newLogger(), tracer)
+	client := catalogclient.NewClient(srv.URL, srv.Client(), cache, testMetrics(t), newLogger(), tracer)
 
-	invalid, err := client.ValidateDepartments(context.Background(), []string{"finance"})
+	invalid, err := client.ValidateDepartments(context.Background(), []uuid.UUID{financeID})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -121,27 +144,28 @@ func TestValidateDepartments_CatalogUnavailableAndCacheCold_ReturnsError(t *test
 
 	cache := &cacheAdapter{}
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	client := catalogclient.NewClient(srv.URL, srv.Client(), cache, newLogger(), tracer)
+	client := catalogclient.NewClient(srv.URL, srv.Client(), cache, testMetrics(t), newLogger(), tracer)
 
-	_, err := client.ValidateDepartments(context.Background(), []string{"finance"})
+	_, err := client.ValidateDepartments(context.Background(), []uuid.UUID{uuid.New()})
 	if err == nil {
 		t.Fatal("expected an error when the catalog service is unavailable and cache is cold")
 	}
 }
 
 func TestValidateDepartments_CacheReadErrorFallsBackToHTTP(t *testing.T) {
+	financeID := uuid.New()
 	var requests int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		atomic.AddInt32(&requests, 1)
-		_ = json.NewEncoder(w).Encode([]map[string]any{{"code": "finance", "name": "Finance", "active": true}})
+		_ = json.NewEncoder(w).Encode(departmentsBody(map[string]any{"id": financeID, "code": "FINANCE", "name": "Finance", "is_active": true}))
 	}))
 	defer srv.Close()
 
 	cache := &cacheAdapter{getErr: errors.New("valkey unreachable")}
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	client := catalogclient.NewClient(srv.URL, srv.Client(), cache, newLogger(), tracer)
+	client := catalogclient.NewClient(srv.URL, srv.Client(), cache, testMetrics(t), newLogger(), tracer)
 
-	invalid, err := client.ValidateDepartments(context.Background(), []string{"finance"})
+	invalid, err := client.ValidateDepartments(context.Background(), []uuid.UUID{financeID})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -154,16 +178,17 @@ func TestValidateDepartments_CacheReadErrorFallsBackToHTTP(t *testing.T) {
 }
 
 func TestValidateDepartments_CacheWriteErrorIsNonFatal(t *testing.T) {
+	financeID := uuid.New()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode([]map[string]any{{"code": "finance", "name": "Finance", "active": true}})
+		_ = json.NewEncoder(w).Encode(departmentsBody(map[string]any{"id": financeID, "code": "FINANCE", "name": "Finance", "is_active": true}))
 	}))
 	defer srv.Close()
 
 	cache := &cacheAdapter{setErr: errors.New("valkey unreachable")}
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	client := catalogclient.NewClient(srv.URL, srv.Client(), cache, newLogger(), tracer)
+	client := catalogclient.NewClient(srv.URL, srv.Client(), cache, testMetrics(t), newLogger(), tracer)
 
-	invalid, err := client.ValidateDepartments(context.Background(), []string{"finance"})
+	invalid, err := client.ValidateDepartments(context.Background(), []uuid.UUID{financeID})
 	if err != nil {
 		t.Fatalf("expected a cache write failure to be logged, not returned: %v", err)
 	}
@@ -182,9 +207,9 @@ func TestFetchDepartments_MalformedResponseBody(t *testing.T) {
 	defer srv.Close()
 
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	client := catalogclient.NewClient(srv.URL, srv.Client(), &cacheAdapter{}, newLogger(), tracer)
+	client := catalogclient.NewClient(srv.URL, srv.Client(), &cacheAdapter{}, testMetrics(t), newLogger(), tracer)
 
-	_, err := client.ValidateDepartments(context.Background(), []string{"finance"})
+	_, err := client.ValidateDepartments(context.Background(), []uuid.UUID{uuid.New()})
 	if err == nil {
 		t.Fatal("expected an error for a malformed response body")
 	}
@@ -194,9 +219,9 @@ func TestValidateDepartments_RequestFailure(t *testing.T) {
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
 	// Port 0 on loopback refuses immediately — httpClient.Do fails before
 	// any response is read.
-	client := catalogclient.NewClient("http://127.0.0.1:0", nil, &cacheAdapter{}, newLogger(), tracer)
+	client := catalogclient.NewClient("http://127.0.0.1:0", nil, &cacheAdapter{}, testMetrics(t), newLogger(), tracer)
 
-	_, err := client.ValidateDepartments(context.Background(), []string{"finance"})
+	_, err := client.ValidateDepartments(context.Background(), []uuid.UUID{uuid.New()})
 	if err == nil {
 		t.Fatal("expected a request failure when the catalog service is unreachable")
 	}
@@ -204,12 +229,12 @@ func TestValidateDepartments_RequestFailure(t *testing.T) {
 
 func TestNewClient_DefaultsHTTPClientWhenNil(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode([]map[string]any{})
+		_ = json.NewEncoder(w).Encode(departmentsBody())
 	}))
 	defer srv.Close()
 
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	client := catalogclient.NewClient(srv.URL, nil, &cacheAdapter{}, newLogger(), tracer)
+	client := catalogclient.NewClient(srv.URL, nil, &cacheAdapter{}, testMetrics(t), newLogger(), tracer)
 	if err := client.Ping(context.Background()); err != nil {
 		t.Fatalf("unexpected error with the default HTTP client: %v", err)
 	}
@@ -217,27 +242,27 @@ func TestNewClient_DefaultsHTTPClientWhenNil(t *testing.T) {
 
 func TestPing(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode([]map[string]any{})
+		_ = json.NewEncoder(w).Encode(departmentsBody())
 	}))
 	defer srv.Close()
 
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	client := catalogclient.NewClient(srv.URL, srv.Client(), &cacheAdapter{}, newLogger(), tracer)
+	client := catalogclient.NewClient(srv.URL, srv.Client(), &cacheAdapter{}, testMetrics(t), newLogger(), tracer)
 	if err := client.Ping(context.Background()); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
 func TestPing_ClientErrorStatusIsNotFailure(t *testing.T) {
-	// A 4xx from /internal/departments (e.g. auth misconfigured) should
-	// not fail readiness — only >=500 does.
+	// A 4xx from /api/v1/internal/departments (e.g. auth misconfigured)
+	// should not fail readiness — only >=500 does.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer srv.Close()
 
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	client := catalogclient.NewClient(srv.URL, srv.Client(), &cacheAdapter{}, newLogger(), tracer)
+	client := catalogclient.NewClient(srv.URL, srv.Client(), &cacheAdapter{}, testMetrics(t), newLogger(), tracer)
 	if err := client.Ping(context.Background()); err != nil {
 		t.Fatalf("expected a 4xx to be treated as healthy, got error: %v", err)
 	}
@@ -250,7 +275,7 @@ func TestPing_ServerErrorStatusFails(t *testing.T) {
 	defer srv.Close()
 
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	client := catalogclient.NewClient(srv.URL, srv.Client(), &cacheAdapter{}, newLogger(), tracer)
+	client := catalogclient.NewClient(srv.URL, srv.Client(), &cacheAdapter{}, testMetrics(t), newLogger(), tracer)
 	if err := client.Ping(context.Background()); err == nil {
 		t.Fatal("expected a 5xx status to fail the ping")
 	}
@@ -258,7 +283,7 @@ func TestPing_ServerErrorStatusFails(t *testing.T) {
 
 func TestPing_RequestFailure(t *testing.T) {
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	client := catalogclient.NewClient("http://127.0.0.1:0", nil, &cacheAdapter{}, newLogger(), tracer)
+	client := catalogclient.NewClient("http://127.0.0.1:0", nil, &cacheAdapter{}, testMetrics(t), newLogger(), tracer)
 	if err := client.Ping(context.Background()); err == nil {
 		t.Fatal("expected an error when the catalog service is unreachable")
 	}
@@ -268,8 +293,8 @@ func TestValidateDepartments_RequestBuildFailure(t *testing.T) {
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
 	// A control character in the URL makes http.NewRequestWithContext
 	// itself fail (net/url rejects it), before any network I/O happens.
-	client := catalogclient.NewClient("http://example.com\x7f", nil, &cacheAdapter{}, newLogger(), tracer)
-	if _, err := client.ValidateDepartments(context.Background(), []string{"finance"}); err == nil {
+	client := catalogclient.NewClient("http://example.com\x7f", nil, &cacheAdapter{}, testMetrics(t), newLogger(), tracer)
+	if _, err := client.ValidateDepartments(context.Background(), []uuid.UUID{uuid.New()}); err == nil {
 		t.Fatal("expected an error building the request")
 	}
 }
@@ -294,13 +319,13 @@ func (t errCloseTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 
 func TestPing_BodyCloseErrorIsLoggedNotFatal(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode([]map[string]any{})
+		_ = json.NewEncoder(w).Encode(departmentsBody())
 	}))
 	defer srv.Close()
 
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
 	httpClient := &http.Client{Transport: errCloseTransport{inner: http.DefaultTransport}}
-	client := catalogclient.NewClient(srv.URL, httpClient, &cacheAdapter{}, newLogger(), tracer)
+	client := catalogclient.NewClient(srv.URL, httpClient, &cacheAdapter{}, testMetrics(t), newLogger(), tracer)
 	if err := client.Ping(context.Background()); err != nil {
 		t.Fatalf("expected a body-close error to be logged, not returned: %v", err)
 	}
@@ -308,7 +333,7 @@ func TestPing_BodyCloseErrorIsLoggedNotFatal(t *testing.T) {
 
 func TestPing_RequestBuildFailure(t *testing.T) {
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	client := catalogclient.NewClient("http://example.com\x7f", nil, &cacheAdapter{}, newLogger(), tracer)
+	client := catalogclient.NewClient("http://example.com\x7f", nil, &cacheAdapter{}, testMetrics(t), newLogger(), tracer)
 	if err := client.Ping(context.Background()); err == nil {
 		t.Fatal("expected an error building the request")
 	}

@@ -15,11 +15,11 @@ definitions:
     properties:
       created_at:
         type: string
-      department:
-        type: string
-      group_name:
+      department_id:
         type: string
       id:
+        type: string
+      keycloak_group_name:
         type: string
       record_version:
         type: integer
@@ -30,24 +30,24 @@ definitions:
     type: object
   http.DeptMappingInput:
     properties:
-      department:
+      department_id:
         type: string
-      group_name:
+      keycloak_group_name:
         type: string
     required:
-    - department
-    - group_name
+    - department_id
+    - keycloak_group_name
     type: object
   http.DeptMappingListRequest:
     properties:
-      dept_mappings:
+      mappings:
         items:
           $ref: '#/definitions/http.DeptMappingInput'
         type: array
     type: object
   http.DeptMappingListResponse:
     properties:
-      dept_mappings:
+      mappings:
         items:
           $ref: '#/definitions/http.DeptMappingDTO'
         type: array
@@ -56,16 +56,14 @@ definitions:
     properties:
       created_at:
         type: string
-      department:
-        type: string
-      dept_role:
-        type: string
-      group_name:
-        type: string
       id:
+        type: string
+      keycloak_group_name:
         type: string
       record_version:
         type: integer
+      role_code:
+        type: string
       tenant_id:
         type: string
       updated_at:
@@ -73,27 +71,24 @@ definitions:
     type: object
   http.DeptRoleMappingInput:
     properties:
-      department:
+      keycloak_group_name:
         type: string
-      dept_role:
-        type: string
-      group_name:
+      role_code:
         type: string
     required:
-    - department
-    - dept_role
-    - group_name
+    - keycloak_group_name
+    - role_code
     type: object
   http.DeptRoleMappingListRequest:
     properties:
-      dept_role_mappings:
+      mappings:
         items:
           $ref: '#/definitions/http.DeptRoleMappingInput'
         type: array
     type: object
   http.DeptRoleMappingListResponse:
     properties:
-      dept_role_mappings:
+      mappings:
         items:
           $ref: '#/definitions/http.DeptRoleMappingDTO'
         type: array
@@ -124,9 +119,9 @@ definitions:
     properties:
       created_at:
         type: string
-      group_name:
-        type: string
       id:
+        type: string
+      keycloak_group_name:
         type: string
       record_version:
         type: integer
@@ -139,24 +134,24 @@ definitions:
     type: object
   http.TenantRoleMappingInput:
     properties:
-      group_name:
+      keycloak_group_name:
         type: string
       role_code:
         type: string
     required:
-    - group_name
+    - keycloak_group_name
     - role_code
     type: object
   http.TenantRoleMappingListRequest:
     properties:
-      tenant_role_mappings:
+      mappings:
         items:
           $ref: '#/definitions/http.TenantRoleMappingInput'
         type: array
     type: object
   http.TenantRoleMappingListResponse:
     properties:
-      tenant_role_mappings:
+      mappings:
         items:
           $ref: '#/definitions/http.TenantRoleMappingDTO'
         type: array
@@ -181,8 +176,8 @@ info:
 paths:
   /api/v1/tenants/{id}/group-mappings/department-roles:
     get:
-      description: Returns every group→(department,dept_role) mapping configured for
-        the tenant. Never returns null — an empty tenant gets an empty array.
+      description: Returns every group→role_code mapping configured for the tenant.
+        Never returns null — an empty tenant gets an empty array.
       parameters:
       - description: Tenant ID (UUID)
         in: path
@@ -462,10 +457,11 @@ paths:
       consumes:
       - application/json
       description: mTLS-only, no JWT validation. Given a set of IdP group names, returns
-        every configured mapping across all three tables whose group_name matches
-        one of them (case-insensitively). Pure read with no side effects on the mapping
-        tables; only ever populates the read-through cache. All three response arrays
-        are always present, never null.
+        every configured mapping across all three tables whose keycloak_group_name
+        matches one of them (case-insensitively). Pure read with no side effects;
+        unlike the tenant-admin read endpoints, this never reads from or populates
+        gm:mappings:{tenant}:local — every call is a live read. All three response
+        arrays are always present, never null.
       parameters:
       - description: Tenant ID (UUID)
         in: path

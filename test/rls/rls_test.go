@@ -9,12 +9,12 @@ import (
 	"github.com/google/uuid"
 )
 
-func seedDeptMapping(ctx context.Context, t *testing.T, tenantID uuid.UUID, groupName, department string) uuid.UUID {
+func seedDeptMapping(ctx context.Context, t *testing.T, tenantID uuid.UUID, groupName string, departmentID uuid.UUID) uuid.UUID {
 	t.Helper()
 	var id uuid.UUID
 	err := adminDB.QueryRow(ctx,
-		`INSERT INTO group_dept_mappings (tenant_id, group_name, department) VALUES ($1, $2, $3) RETURNING id`,
-		tenantID, groupName, department,
+		`INSERT INTO group_dept_mappings (tenant_id, keycloak_group_name, department_id) VALUES ($1, $2, $3) RETURNING id`,
+		tenantID, groupName, departmentID,
 	).Scan(&id)
 	if err != nil {
 		t.Fatalf("seed dept mapping as admin: %v", err)
@@ -27,7 +27,7 @@ func TestRLS_MissingTenantGUC_ReturnsZeroRows(t *testing.T) {
 	ctx := context.Background()
 	pool := newAppPool(ctx, t)
 	tenantID := uuid.New()
-	seedDeptMapping(ctx, t, tenantID, "eng", "engineering")
+	seedDeptMapping(ctx, t, tenantID, "eng", uuid.New())
 
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -61,7 +61,7 @@ func TestRLS_CrossTenantRead_Denied(t *testing.T) {
 	pool := newAppPool(ctx, t)
 	tenantA := uuid.New()
 	tenantB := uuid.New()
-	seedDeptMapping(ctx, t, tenantA, "eng", "engineering")
+	seedDeptMapping(ctx, t, tenantA, "eng", uuid.New())
 
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -104,7 +104,7 @@ func TestRLS_CrossTenantWrite_Denied(t *testing.T) {
 		t.Fatalf("bind guc: %v", bindErr)
 	}
 
-	_, err = tx.Exec(ctx, `INSERT INTO group_dept_mappings (tenant_id, group_name, department) VALUES ($1, 'x', 'y')`, tenantA)
+	_, err = tx.Exec(ctx, `INSERT INTO group_dept_mappings (tenant_id, keycloak_group_name, department_id) VALUES ($1, 'x', $2)`, tenantA, uuid.New())
 	if err == nil {
 		t.Fatal("expected an insert scoped to a different tenant than the bound GUC to be rejected")
 	}
@@ -118,7 +118,8 @@ func TestRLS_CrossTenantUpdate_Denied(t *testing.T) {
 	pool := newAppPool(ctx, t)
 	tenantA := uuid.New()
 	tenantB := uuid.New()
-	id := seedDeptMapping(ctx, t, tenantA, "eng", "engineering")
+	originalDept := uuid.New()
+	id := seedDeptMapping(ctx, t, tenantA, "eng", originalDept)
 
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -129,7 +130,7 @@ func TestRLS_CrossTenantUpdate_Denied(t *testing.T) {
 		t.Fatalf("bind guc: %v", bindErr)
 	}
 
-	tag, err := tx.Exec(ctx, `UPDATE group_dept_mappings SET department = 'changed' WHERE id = $1`, id)
+	tag, err := tx.Exec(ctx, `UPDATE group_dept_mappings SET department_id = $1 WHERE id = $2`, uuid.New(), id)
 	if err != nil {
 		// An outright policy rejection is an equally valid way for
 		// Postgres to deny this; either outcome satisfies "denied".
@@ -140,12 +141,12 @@ func TestRLS_CrossTenantUpdate_Denied(t *testing.T) {
 	}
 
 	// Confirm tenant A's row was genuinely untouched.
-	var department string
-	if err := adminDB.QueryRow(ctx, `SELECT department FROM group_dept_mappings WHERE id = $1`, id).Scan(&department); err != nil {
+	var departmentID uuid.UUID
+	if err := adminDB.QueryRow(ctx, `SELECT department_id FROM group_dept_mappings WHERE id = $1`, id).Scan(&departmentID); err != nil {
 		t.Fatalf("verify row as admin: %v", err)
 	}
-	if department != "engineering" {
-		t.Fatalf("expected tenant A's row to be unchanged, got department=%q", department)
+	if departmentID != originalDept {
+		t.Fatalf("expected tenant A's row to be unchanged, got department_id=%q", departmentID)
 	}
 }
 

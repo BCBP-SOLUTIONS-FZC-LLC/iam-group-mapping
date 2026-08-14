@@ -27,16 +27,16 @@ func NewGroupTenantRoleRepository(pool *pgcommon.Pool) *GroupTenantRoleRepositor
 }
 
 const selectTenantRoleMappingsSQL = `
-SELECT id, tenant_id, group_name, tenant_role, record_version, created_at, updated_at
+SELECT id, tenant_id, keycloak_group_name, role_code, record_version, created_at, updated_at
 FROM group_tenant_role_mappings`
 
 func scanTenantRoleMapping(rows pgx.Rows) (domain.GroupTenantRoleMapping, error) {
 	var m domain.GroupTenantRoleMapping
-	var tenantRole string
-	if err := rows.Scan(&m.ID, &m.TenantID, &m.GroupName, &tenantRole, &m.RecordVersion, &m.CreatedAt, &m.UpdatedAt); err != nil {
+	var roleCode string
+	if err := rows.Scan(&m.ID, &m.TenantID, &m.KeycloakGroupName, &roleCode, &m.RecordVersion, &m.CreatedAt, &m.UpdatedAt); err != nil {
 		return domain.GroupTenantRoleMapping{}, err
 	}
-	m.TenantRole = domain.TenantRole(tenantRole)
+	m.RoleCode = domain.TenantRole(roleCode)
 	return m, nil
 }
 
@@ -52,15 +52,17 @@ func collectTenantRoleMappings(rows pgx.Rows) ([]domain.GroupTenantRoleMapping, 
 	return result, rows.Err()
 }
 
+// tenantRoleKey is the table's natural key (GTRM-1): at most one role per
+// group, identically to GDRM-1.
 func tenantRoleKey(m domain.GroupTenantRoleMapping) string {
-	return strings.ToLower(m.GroupName) + "\x00" + string(m.TenantRole)
+	return strings.ToLower(m.KeycloakGroupName)
 }
 
 // GetMappings implements GM-6.
 func (r *GroupTenantRoleRepository) GetMappings(ctx context.Context, tenantID uuid.UUID) ([]domain.GroupTenantRoleMapping, error) {
 	var result []domain.GroupTenantRoleMapping
 	err := pgcommon.WithTenantTx(ctx, r.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, selectTenantRoleMappingsSQL+` WHERE tenant_id = $1 ORDER BY group_name`, tenantID)
+		rows, err := tx.Query(ctx, selectTenantRoleMappingsSQL+` WHERE tenant_id = $1 ORDER BY keycloak_group_name`, tenantID)
 		if err != nil {
 			return fmt.Errorf("query group_tenant_role_mappings: %w", err)
 		}
@@ -78,8 +80,8 @@ func (r *GroupTenantRoleRepository) ResolveGroups(ctx context.Context, tenantID 
 	var result []domain.GroupTenantRoleMapping
 	err := pgcommon.WithTenantTx(ctx, r.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, selectTenantRoleMappingsSQL+`
-			WHERE tenant_id = $1 AND lower(group_name) = ANY($2)
-			ORDER BY group_name`, tenantID, lowered)
+			WHERE tenant_id = $1 AND lower(keycloak_group_name) = ANY($2)
+			ORDER BY keycloak_group_name`, tenantID, lowered)
 		if err != nil {
 			return fmt.Errorf("query group_tenant_role_mappings by group name: %w", err)
 		}
@@ -121,15 +123,15 @@ func (r *GroupTenantRoleRepository) ReplaceMappings(ctx context.Context, tenantI
 
 		for _, m := range toInsert {
 			if _, execErr := tx.Exec(ctx, `
-				INSERT INTO group_tenant_role_mappings (tenant_id, group_name, tenant_role)
+				INSERT INTO group_tenant_role_mappings (tenant_id, keycloak_group_name, role_code)
 				VALUES ($1, $2, $3::tenant_role)`,
-				tenantID, m.GroupName, string(m.TenantRole),
+				tenantID, m.KeycloakGroupName, string(m.RoleCode),
 			); execErr != nil {
-				return fmt.Errorf("insert group_tenant_role_mapping %q: %w", m.GroupName, execErr)
+				return fmt.Errorf("insert group_tenant_role_mapping %q: %w", m.KeycloakGroupName, execErr)
 			}
 		}
 
-		finalRows, err := tx.Query(ctx, selectTenantRoleMappingsSQL+` WHERE tenant_id = $1 ORDER BY group_name`, tenantID)
+		finalRows, err := tx.Query(ctx, selectTenantRoleMappingsSQL+` WHERE tenant_id = $1 ORDER BY keycloak_group_name`, tenantID)
 		if err != nil {
 			return fmt.Errorf("reselect group_tenant_role_mappings: %w", err)
 		}

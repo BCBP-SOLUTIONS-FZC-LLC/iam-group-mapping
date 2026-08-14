@@ -27,12 +27,12 @@ func NewGroupDeptRepository(pool *pgcommon.Pool) *GroupDeptRepository {
 }
 
 const selectDeptMappingsSQL = `
-SELECT id, tenant_id, group_name, department, record_version, created_at, updated_at
+SELECT id, tenant_id, keycloak_group_name, department_id, record_version, created_at, updated_at
 FROM group_dept_mappings`
 
 func scanDeptMapping(rows pgx.Rows) (domain.GroupDeptMapping, error) {
 	var m domain.GroupDeptMapping
-	if err := rows.Scan(&m.ID, &m.TenantID, &m.GroupName, &m.Department, &m.RecordVersion, &m.CreatedAt, &m.UpdatedAt); err != nil {
+	if err := rows.Scan(&m.ID, &m.TenantID, &m.KeycloakGroupName, &m.DepartmentID, &m.RecordVersion, &m.CreatedAt, &m.UpdatedAt); err != nil {
 		return domain.GroupDeptMapping{}, err
 	}
 	return m, nil
@@ -50,15 +50,18 @@ func collectDeptMappings(rows pgx.Rows) ([]domain.GroupDeptMapping, error) {
 	return result, rows.Err()
 }
 
+// deptKey is the table's natural key (GDM-1): a group MAY map to more than
+// one department, so the department_id is part of the identity, unlike
+// GDRM-1/GTRM-1.
 func deptKey(m domain.GroupDeptMapping) string {
-	return strings.ToLower(m.GroupName) + "\x00" + m.Department
+	return strings.ToLower(m.KeycloakGroupName) + "\x00" + m.DepartmentID.String()
 }
 
 // GetMappings implements GM-3.
 func (r *GroupDeptRepository) GetMappings(ctx context.Context, tenantID uuid.UUID) ([]domain.GroupDeptMapping, error) {
 	var result []domain.GroupDeptMapping
 	err := pgcommon.WithTenantTx(ctx, r.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, selectDeptMappingsSQL+` WHERE tenant_id = $1 ORDER BY group_name`, tenantID)
+		rows, err := tx.Query(ctx, selectDeptMappingsSQL+` WHERE tenant_id = $1 ORDER BY keycloak_group_name`, tenantID)
 		if err != nil {
 			return fmt.Errorf("query group_dept_mappings: %w", err)
 		}
@@ -76,8 +79,8 @@ func (r *GroupDeptRepository) ResolveGroups(ctx context.Context, tenantID uuid.U
 	var result []domain.GroupDeptMapping
 	err := pgcommon.WithTenantTx(ctx, r.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, selectDeptMappingsSQL+`
-			WHERE tenant_id = $1 AND lower(group_name) = ANY($2)
-			ORDER BY group_name`, tenantID, lowered)
+			WHERE tenant_id = $1 AND lower(keycloak_group_name) = ANY($2)
+			ORDER BY keycloak_group_name`, tenantID, lowered)
 		if err != nil {
 			return fmt.Errorf("query group_dept_mappings by group name: %w", err)
 		}
@@ -119,15 +122,15 @@ func (r *GroupDeptRepository) ReplaceMappings(ctx context.Context, tenantID uuid
 
 		for _, m := range toInsert {
 			if _, execErr := tx.Exec(ctx, `
-				INSERT INTO group_dept_mappings (tenant_id, group_name, department)
+				INSERT INTO group_dept_mappings (tenant_id, keycloak_group_name, department_id)
 				VALUES ($1, $2, $3)`,
-				tenantID, m.GroupName, m.Department,
+				tenantID, m.KeycloakGroupName, m.DepartmentID,
 			); execErr != nil {
-				return fmt.Errorf("insert group_dept_mapping %q/%q: %w", m.GroupName, m.Department, execErr)
+				return fmt.Errorf("insert group_dept_mapping %q/%s: %w", m.KeycloakGroupName, m.DepartmentID, execErr)
 			}
 		}
 
-		finalRows, err := tx.Query(ctx, selectDeptMappingsSQL+` WHERE tenant_id = $1 ORDER BY group_name`, tenantID)
+		finalRows, err := tx.Query(ctx, selectDeptMappingsSQL+` WHERE tenant_id = $1 ORDER BY keycloak_group_name`, tenantID)
 		if err != nil {
 			return fmt.Errorf("reselect group_dept_mappings: %w", err)
 		}

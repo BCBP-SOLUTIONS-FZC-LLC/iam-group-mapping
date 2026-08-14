@@ -148,7 +148,7 @@ func TestGetDeptRoleMappings_Success(t *testing.T) {
 	tenantID := uuid.New()
 	handler := newTestRouter(t, &fakeService{
 		deptRoleMappings: []domain.GroupDeptRoleMapping{
-			{Base: domain.Base{ID: uuid.New(), TenantID: tenantID}, GroupName: "reviewers", Department: "finance", DeptRole: domain.Reviewer},
+			{Base: domain.Base{ID: uuid.New(), TenantID: tenantID}, KeycloakGroupName: "reviewers", RoleCode: domain.Reviewer},
 		},
 	})
 
@@ -161,7 +161,7 @@ func TestGetDeptRoleMappings_Success(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}
-	if len(resp.DeptRoleMappings) != 1 || resp.DeptRoleMappings[0].GroupName != "reviewers" {
+	if len(resp.Mappings) != 1 || resp.Mappings[0].KeycloakGroupName != "reviewers" {
 		t.Fatalf("unexpected response body: %+v", resp)
 	}
 }
@@ -184,7 +184,7 @@ func TestPutTenantRoleMappings_RejectsMemberRole(t *testing.T) {
 	handler := newTestRouter(t, &fakeService{})
 
 	body := httpadapter.TenantRoleMappingListRequest{
-		TenantRoleMappings: []httpadapter.TenantRoleMappingInput{{GroupName: "everyone", RoleCode: "member"}},
+		Mappings: []httpadapter.TenantRoleMappingInput{{KeycloakGroupName: "everyone", RoleCode: "member"}},
 	}
 	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/tenant-roles", body, tenantID, "tenant_admin")
 	if rec.Code != http.StatusBadRequest {
@@ -204,7 +204,7 @@ func TestPutDeptRoleMappings_InvalidDeptRole(t *testing.T) {
 	handler := newTestRouter(t, &fakeService{})
 
 	body := httpadapter.DeptRoleMappingListRequest{
-		DeptRoleMappings: []httpadapter.DeptRoleMappingInput{{GroupName: "x", Department: "finance", DeptRole: "ceo"}},
+		Mappings: []httpadapter.DeptRoleMappingInput{{KeycloakGroupName: "x", RoleCode: "ceo"}},
 	}
 	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", body, tenantID, "owner")
 	if rec.Code != http.StatusBadRequest {
@@ -217,7 +217,7 @@ func TestPutDeptMappings_DepartmentNotInCatalog(t *testing.T) {
 	handler := newTestRouter(t, &fakeService{err: domain.ErrDepartmentNotInCatalog})
 
 	body := httpadapter.DeptMappingListRequest{
-		DeptMappings: []httpadapter.DeptMappingInput{{GroupName: "eng", Department: "unknown-dept"}},
+		Mappings: []httpadapter.DeptMappingInput{{KeycloakGroupName: "eng", DepartmentID: uuid.New().String()}},
 	}
 	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/departments", body, tenantID, "tenant_admin")
 	if rec.Code != http.StatusUnprocessableEntity {
@@ -230,7 +230,7 @@ func TestPutDeptMappings_CatalogUnavailable(t *testing.T) {
 	handler := newTestRouter(t, &fakeService{err: domain.ErrCatalogUnavailable})
 
 	body := httpadapter.DeptMappingListRequest{
-		DeptMappings: []httpadapter.DeptMappingInput{{GroupName: "eng", Department: "finance"}},
+		Mappings: []httpadapter.DeptMappingInput{{KeycloakGroupName: "eng", DepartmentID: uuid.New().String()}},
 	}
 	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/departments", body, tenantID, "tenant_admin")
 	if rec.Code != http.StatusServiceUnavailable {
@@ -321,7 +321,7 @@ func TestGetDeptMappings_Success(t *testing.T) {
 	tenantID := uuid.New()
 	handler := newTestRouter(t, &fakeService{
 		deptMappings: []domain.GroupDeptMapping{
-			{Base: domain.Base{ID: uuid.New(), TenantID: tenantID}, GroupName: "finance-team", Department: "finance"},
+			{Base: domain.Base{ID: uuid.New(), TenantID: tenantID}, KeycloakGroupName: "finance-team", DepartmentID: uuid.New()},
 		},
 	})
 
@@ -333,7 +333,7 @@ func TestGetDeptMappings_Success(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}
-	if len(resp.DeptMappings) != 1 || resp.DeptMappings[0].GroupName != "finance-team" {
+	if len(resp.Mappings) != 1 || resp.Mappings[0].KeycloakGroupName != "finance-team" {
 		t.Fatalf("unexpected response body: %+v", resp)
 	}
 }
@@ -343,7 +343,7 @@ func TestPutDeptMappings_Success(t *testing.T) {
 	handler := newTestRouter(t, &fakeService{})
 
 	body := httpadapter.DeptMappingListRequest{
-		DeptMappings: []httpadapter.DeptMappingInput{{GroupName: "eng", Department: "engineering"}},
+		Mappings: []httpadapter.DeptMappingInput{{KeycloakGroupName: "eng", DepartmentID: uuid.New().String()}},
 	}
 	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/departments", body, tenantID, "tenant_admin")
 	if rec.Code != http.StatusOK {
@@ -353,7 +353,7 @@ func TestPutDeptMappings_Success(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}
-	if len(resp.DeptMappings) != 1 || resp.DeptMappings[0].GroupName != "eng" {
+	if len(resp.Mappings) != 1 || resp.Mappings[0].KeycloakGroupName != "eng" {
 		t.Fatalf("unexpected response body: %+v", resp)
 	}
 }
@@ -363,7 +363,7 @@ func TestPutDeptRoleMappings_Success(t *testing.T) {
 	handler := newTestRouter(t, &fakeService{})
 
 	body := httpadapter.DeptRoleMappingListRequest{
-		DeptRoleMappings: []httpadapter.DeptRoleMappingInput{{GroupName: "reviewers", Department: "finance", DeptRole: "reviewer"}},
+		Mappings: []httpadapter.DeptRoleMappingInput{{KeycloakGroupName: "reviewers", RoleCode: "reviewer"}},
 	}
 	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", body, tenantID, "owner")
 	if rec.Code != http.StatusOK {
@@ -373,7 +373,7 @@ func TestPutDeptRoleMappings_Success(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}
-	if len(resp.DeptRoleMappings) != 1 || resp.DeptRoleMappings[0].GroupName != "reviewers" {
+	if len(resp.Mappings) != 1 || resp.Mappings[0].KeycloakGroupName != "reviewers" {
 		t.Fatalf("unexpected response body: %+v", resp)
 	}
 }
@@ -382,7 +382,7 @@ func TestGetTenantRoleMappings_Success(t *testing.T) {
 	tenantID := uuid.New()
 	handler := newTestRouter(t, &fakeService{
 		tenantRoleMappings: []domain.GroupTenantRoleMapping{
-			{Base: domain.Base{ID: uuid.New(), TenantID: tenantID}, GroupName: "owners", TenantRole: domain.TenantOwner},
+			{Base: domain.Base{ID: uuid.New(), TenantID: tenantID}, KeycloakGroupName: "owners", RoleCode: domain.TenantOwner},
 		},
 	})
 
@@ -394,7 +394,7 @@ func TestGetTenantRoleMappings_Success(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}
-	if len(resp.TenantRoleMappings) != 1 || resp.TenantRoleMappings[0].GroupName != "owners" {
+	if len(resp.Mappings) != 1 || resp.Mappings[0].KeycloakGroupName != "owners" {
 		t.Fatalf("unexpected response body: %+v", resp)
 	}
 }
@@ -404,7 +404,7 @@ func TestPutTenantRoleMappings_Success(t *testing.T) {
 	handler := newTestRouter(t, &fakeService{})
 
 	body := httpadapter.TenantRoleMappingListRequest{
-		TenantRoleMappings: []httpadapter.TenantRoleMappingInput{{GroupName: "owners", RoleCode: "tenant_owner"}},
+		Mappings: []httpadapter.TenantRoleMappingInput{{KeycloakGroupName: "owners", RoleCode: "tenant_owner"}},
 	}
 	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/tenant-roles", body, tenantID, "owner")
 	if rec.Code != http.StatusOK {
@@ -414,7 +414,7 @@ func TestPutTenantRoleMappings_Success(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal response: %v", err)
 	}
-	if len(resp.TenantRoleMappings) != 1 || resp.TenantRoleMappings[0].GroupName != "owners" {
+	if len(resp.Mappings) != 1 || resp.Mappings[0].KeycloakGroupName != "owners" {
 		t.Fatalf("unexpected response body: %+v", resp)
 	}
 }
@@ -424,7 +424,7 @@ func TestPutTenantRoleMappings_InvalidRoleCode(t *testing.T) {
 	handler := newTestRouter(t, &fakeService{})
 
 	body := httpadapter.TenantRoleMappingListRequest{
-		TenantRoleMappings: []httpadapter.TenantRoleMappingInput{{GroupName: "everyone", RoleCode: "ceo"}},
+		Mappings: []httpadapter.TenantRoleMappingInput{{KeycloakGroupName: "everyone", RoleCode: "ceo"}},
 	}
 	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/tenant-roles", body, tenantID, "tenant_admin")
 	if rec.Code != http.StatusBadRequest {
@@ -634,11 +634,23 @@ func TestPutDeptMappings_BlankGroupNameRejectedBeforeServiceCall(t *testing.T) {
 	// asserting 400 here proves fromDeptMappingInput's own validation ran.
 	handler := newTestRouter(t, &fakeService{})
 	body := httpadapter.DeptMappingListRequest{
-		DeptMappings: []httpadapter.DeptMappingInput{{GroupName: "  ", Department: "finance"}},
+		Mappings: []httpadapter.DeptMappingInput{{KeycloakGroupName: "  ", DepartmentID: uuid.New().String()}},
 	}
 	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/departments", body, tenantID, "tenant_admin")
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for a blank group_name, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 400 for a blank keycloak_group_name, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPutDeptMappings_InvalidDepartmentIDRejectedBeforeServiceCall(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{})
+	body := httpadapter.DeptMappingListRequest{
+		Mappings: []httpadapter.DeptMappingInput{{KeycloakGroupName: "eng", DepartmentID: "not-a-uuid"}},
+	}
+	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/departments", body, tenantID, "tenant_admin")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for a malformed department_id, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -646,11 +658,11 @@ func TestPutTenantRoleMappings_BlankGroupNameRejectedBeforeServiceCall(t *testin
 	tenantID := uuid.New()
 	handler := newTestRouter(t, &fakeService{})
 	body := httpadapter.TenantRoleMappingListRequest{
-		TenantRoleMappings: []httpadapter.TenantRoleMappingInput{{GroupName: "  ", RoleCode: "tenant_admin"}},
+		Mappings: []httpadapter.TenantRoleMappingInput{{KeycloakGroupName: "  ", RoleCode: "tenant_admin"}},
 	}
 	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/tenant-roles", body, tenantID, "tenant_admin")
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for a blank group_name, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 400 for a blank keycloak_group_name, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -658,7 +670,7 @@ func TestPutDeptRoleMappings_ServiceError(t *testing.T) {
 	tenantID := uuid.New()
 	handler := newTestRouter(t, &fakeService{err: errors.New("db exploded")})
 	body := httpadapter.DeptRoleMappingListRequest{
-		DeptRoleMappings: []httpadapter.DeptRoleMappingInput{{GroupName: "x", Department: "finance", DeptRole: "reviewer"}},
+		Mappings: []httpadapter.DeptRoleMappingInput{{KeycloakGroupName: "x", RoleCode: "reviewer"}},
 	}
 	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", body, tenantID, "tenant_admin")
 	if rec.Code != http.StatusInternalServerError {
@@ -729,7 +741,7 @@ func TestPutTenantRoleMappings_ServiceError(t *testing.T) {
 	tenantID := uuid.New()
 	handler := newTestRouter(t, &fakeService{err: errors.New("db exploded")})
 	body := httpadapter.TenantRoleMappingListRequest{
-		TenantRoleMappings: []httpadapter.TenantRoleMappingInput{{GroupName: "owners", RoleCode: "tenant_owner"}},
+		Mappings: []httpadapter.TenantRoleMappingInput{{KeycloakGroupName: "owners", RoleCode: "tenant_owner"}},
 	}
 	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/tenant-roles", body, tenantID, "tenant_admin")
 	if rec.Code != http.StatusInternalServerError {
@@ -741,11 +753,11 @@ func TestPutDeptRoleMappings_BlankGroupNameRejectedBeforeServiceCall(t *testing.
 	tenantID := uuid.New()
 	handler := newTestRouter(t, &fakeService{})
 	body := httpadapter.DeptRoleMappingListRequest{
-		DeptRoleMappings: []httpadapter.DeptRoleMappingInput{{GroupName: "  ", Department: "finance", DeptRole: "reviewer"}},
+		Mappings: []httpadapter.DeptRoleMappingInput{{KeycloakGroupName: "  ", RoleCode: "reviewer"}},
 	}
 	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", body, tenantID, "tenant_admin")
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for a blank group_name, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 400 for a blank keycloak_group_name, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
@@ -25,6 +26,7 @@ type Client struct {
 	baseURL    string
 	httpClient *http.Client
 	cache      port.Cache
+	metrics    port.MetricsRecorder
 	logger     *slog.Logger
 	tracer     trace.Tracer
 }
@@ -33,7 +35,7 @@ var _ port.CatalogClient = (*Client)(nil)
 
 // NewClient builds a Client. If httpClient is nil, a client with a 5s
 // timeout is used.
-func NewClient(baseURL string, httpClient *http.Client, cache port.Cache, logger *slog.Logger, tracer trace.Tracer) *Client {
+func NewClient(baseURL string, httpClient *http.Client, cache port.Cache, metrics port.MetricsRecorder, logger *slog.Logger, tracer trace.Tracer) *Client {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 5 * time.Second}
 	}
@@ -41,6 +43,7 @@ func NewClient(baseURL string, httpClient *http.Client, cache port.Cache, logger
 		baseURL:    strings.TrimRight(baseURL, "/"),
 		httpClient: httpClient,
 		cache:      cache,
+		metrics:    metrics,
 		logger:     logger,
 		tracer:     tracer,
 	}
@@ -52,20 +55,43 @@ func (c *Client) closeBody(ctx context.Context, resp *http.Response) {
 	}
 }
 
+// internalDepartmentsPath is CAT-I1 (Catalog Service LLD §7.1): mesh-only
+// by role check + NetworkPolicy, NOT by a distinct URL namespace — it
+// keeps the same /api/v1 prefix as every other route in that service
+// (CAT-D8).
+const internalDepartmentsPath = "/api/v1/internal/departments"
+
+// setInternalHeaders authenticates as the reserved iam-system principal,
+// which CAT-I1's RequireSystemRole middleware checks for — the mesh-only
+// boundary is authorization + NetworkPolicy, not the URL shape.
+func setInternalHeaders(req *http.Request) {
+	req.Header.Set("X-User-Id", "iam-system")
+	req.Header.Set("X-User-Roles", "iam-system")
+}
+
 type departmentDTO struct {
-	Code   string `json:"code"`
-	Name   string `json:"name"`
-	Active bool   `json:"active"`
+	ID       uuid.UUID `json:"id"`
+	Code     string    `json:"code"`
+	Name     string    `json:"name"`
+	IsActive bool      `json:"is_active"`
+}
+
+// internalDepartmentsResponse mirrors CAT-I1's bulk-read response shape
+// verbatim (Catalog Service LLD §7.1): a wrapped list, not a bare array.
+type internalDepartmentsResponse struct {
+	Departments []departmentDTO `json:"departments"`
+	AsOf        string          `json:"as_of"`
 }
 
 func (c *Client) fetchDepartments(ctx context.Context) ([]domain.DepartmentValidity, error) {
 	ctx, span := c.tracer.Start(ctx, "CatalogClient.fetchDepartments")
 	defer span.End()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/internal/departments", http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+internalDepartmentsPath, http.NoBody)
 	if err != nil {
 		return nil, fmt.Errorf("catalogclient: build request: %w", err)
 	}
+	setInternalHeaders(req)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -77,14 +103,14 @@ func (c *Client) fetchDepartments(ctx context.Context) ([]domain.DepartmentValid
 		return nil, fmt.Errorf("catalogclient: unexpected status %d", resp.StatusCode)
 	}
 
-	var dtos []departmentDTO
-	if err := json.NewDecoder(resp.Body).Decode(&dtos); err != nil {
+	var out internalDepartmentsResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return nil, fmt.Errorf("catalogclient: decode response: %w", err)
 	}
 
-	result := make([]domain.DepartmentValidity, len(dtos))
-	for i, d := range dtos {
-		result[i] = domain.DepartmentValidity{Code: d.Code, Name: d.Name, Active: d.Active}
+	result := make([]domain.DepartmentValidity, len(out.Departments))
+	for i, d := range out.Departments {
+		result[i] = domain.DepartmentValidity{ID: d.ID, Code: d.Code, Name: d.Name, Active: d.IsActive}
 	}
 	return result, nil
 }
@@ -98,8 +124,10 @@ func (c *Client) departments(ctx context.Context) ([]domain.DepartmentValidity, 
 	if cached, hit, err := c.cache.GetDepartments(ctx); err != nil {
 		c.logger.WarnContext(ctx, "departments cache read failed, falling back to catalog service", slog.String("error", err.Error()))
 	} else if hit {
+		c.metrics.RecordCacheHit(port.CacheKeyDepartments, true)
 		return cached, nil
 	}
+	c.metrics.RecordCacheHit(port.CacheKeyDepartments, false)
 
 	fetched, err := c.fetchDepartments(ctx)
 	if err != nil {
@@ -112,8 +140,10 @@ func (c *Client) departments(ctx context.Context) ([]domain.DepartmentValidity, 
 	return fetched, nil
 }
 
-// ValidateDepartments implements port.CatalogClient.
-func (c *Client) ValidateDepartments(ctx context.Context, codes []string) ([]string, error) {
+// ValidateDepartments implements port.CatalogClient. department_id is a
+// cross-*service* reference to the Catalog Service's departments(id)
+// (LLD §4.2.3) — validated by UUID, not by a human-readable code.
+func (c *Client) ValidateDepartments(ctx context.Context, departmentIDs []uuid.UUID) ([]uuid.UUID, error) {
 	ctx, span := c.tracer.Start(ctx, "CatalogClient.ValidateDepartments")
 	defer span.End()
 
@@ -122,15 +152,15 @@ func (c *Client) ValidateDepartments(ctx context.Context, codes []string) ([]str
 		return nil, err
 	}
 
-	activeByCode := make(map[string]bool, len(departments))
+	activeByID := make(map[uuid.UUID]bool, len(departments))
 	for _, d := range departments {
-		activeByCode[d.Code] = d.Active
+		activeByID[d.ID] = d.Active
 	}
 
-	var invalid []string
-	for _, code := range codes {
-		if !activeByCode[code] {
-			invalid = append(invalid, code)
+	var invalid []uuid.UUID
+	for _, id := range departmentIDs {
+		if !activeByID[id] {
+			invalid = append(invalid, id)
 		}
 	}
 	return invalid, nil
@@ -138,10 +168,11 @@ func (c *Client) ValidateDepartments(ctx context.Context, codes []string) ([]str
 
 // Ping implements port.CatalogClient, for use by readiness probes.
 func (c *Client) Ping(ctx context.Context) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/internal/departments", http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+internalDepartmentsPath, http.NoBody)
 	if err != nil {
 		return fmt.Errorf("catalogclient: build ping request: %w", err)
 	}
+	setInternalHeaders(req)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

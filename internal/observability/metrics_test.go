@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/noop"
 )
@@ -75,15 +76,24 @@ func TestNewMetrics_Success(t *testing.T) {
 	m.RecordOffboardingCascade(ctx, "success")
 }
 
-// recordingObserver captures every value passed to Observe, so
-// observeCacheHitRatio's callback body can be tested directly without a
-// real SDK reader driving the collection cycle.
+// recordingObserver captures every (key, value) observation passed to
+// Observe, so observeCacheHitRatio's callback body — which reports one
+// value per cache region — can be tested directly without a real SDK
+// reader driving the collection cycle.
 type recordingObserver struct {
 	noop.Float64Observer
-	got float64
+	byKey map[string]float64
 }
 
-func (o *recordingObserver) Observe(v float64, _ ...metric.ObserveOption) { o.got = v }
+func newRecordingObserver() *recordingObserver {
+	return &recordingObserver{byKey: map[string]float64{}}
+}
+
+func (o *recordingObserver) Observe(v float64, opts ...metric.ObserveOption) {
+	attrs := metric.NewObserveConfig(opts).Attributes()
+	key, _ := attrs.Value(attribute.Key("key"))
+	o.byKey[key.AsString()] = v
+}
 
 func TestObserveCacheHitRatio(t *testing.T) {
 	m, err := NewMetrics(noop.Meter{})
@@ -91,24 +101,29 @@ func TestObserveCacheHitRatio(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	obs := &recordingObserver{}
+	obs := newRecordingObserver()
 	if err := m.observeCacheHitRatio(context.Background(), obs); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if obs.got != 0 {
-		t.Fatalf("expected 0 with no hits/misses recorded yet, got %v", obs.got)
+	if obs.byKey[CacheKeyDepartments] != 0 || obs.byKey[CacheKeyMappings] != 0 {
+		t.Fatalf("expected 0 for both keys with no hits/misses recorded yet, got %+v", obs.byKey)
 	}
 
-	m.RecordCacheHit(true)
-	m.RecordCacheHit(true)
-	m.RecordCacheHit(false)
+	m.RecordCacheHit(CacheKeyMappings, true)
+	m.RecordCacheHit(CacheKeyMappings, true)
+	m.RecordCacheHit(CacheKeyMappings, false)
+	m.RecordCacheHit(CacheKeyDepartments, true)
+	m.RecordCacheHit("unknown-key", true) // silently ignored, no panic
 
-	obs2 := &recordingObserver{}
+	obs2 := newRecordingObserver()
 	if err := m.observeCacheHitRatio(context.Background(), obs2); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got, want := obs2.got, 2.0/3.0; got != want {
-		t.Fatalf("expected hit ratio %v, got %v", want, got)
+	if got, want := obs2.byKey[CacheKeyMappings], 2.0/3.0; got != want {
+		t.Fatalf("expected gm:mappings hit ratio %v, got %v", want, got)
+	}
+	if got, want := obs2.byKey[CacheKeyDepartments], 1.0; got != want {
+		t.Fatalf("expected gm:departments hit ratio %v, got %v", want, got)
 	}
 }
 

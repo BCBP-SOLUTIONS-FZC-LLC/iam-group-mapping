@@ -29,9 +29,20 @@ type Metrics struct {
 	resolutionCalls    metric.Int64Counter
 	offboardingCascade metric.Int64Counter
 
-	cacheHits   atomic.Int64
-	cacheMisses atomic.Int64
+	// Two cache regions this service owns (LLD §6/§11.2): gm:departments
+	// (GM-4 write-time validity checks) and gm:mappings:{tenant}:local
+	// (GM-1/GM-3/GM-6 admin reads — never GM-I1, see GM-D3).
+	departmentsCacheHits   atomic.Int64
+	departmentsCacheMisses atomic.Int64
+	mappingsCacheHits      atomic.Int64
+	mappingsCacheMisses    atomic.Int64
 }
+
+// Cache key labels reported on the group_mapping_cache_hit_ratio gauge.
+const (
+	CacheKeyDepartments = "gm:departments"
+	CacheKeyMappings    = "gm:mappings"
+)
 
 // NewMetrics registers every group_mapping_* instrument against meter.
 func NewMetrics(meter metric.Meter) (*Metrics, error) {
@@ -86,7 +97,7 @@ func NewMetrics(meter metric.Meter) (*Metrics, error) {
 
 	if _, err := meter.Float64ObservableGauge(
 		"group_mapping_cache_hit_ratio",
-		metric.WithDescription("Ratio of gm:mappings cache hits to total lookups since process start"),
+		metric.WithDescription("Ratio of cache hits to total lookups since process start, by key (gm:departments, gm:mappings)"),
 		metric.WithFloat64Callback(m.observeCacheHitRatio),
 	); err != nil {
 		return nil, err
@@ -96,15 +107,18 @@ func NewMetrics(meter metric.Meter) (*Metrics, error) {
 }
 
 func (m *Metrics) observeCacheHitRatio(_ context.Context, o metric.Float64Observer) error {
-	hits := m.cacheHits.Load()
-	misses := m.cacheMisses.Load()
-	total := hits + misses
-	if total == 0 {
-		o.Observe(0)
-		return nil
-	}
-	o.Observe(float64(hits) / float64(total))
+	observeRatio(o, CacheKeyDepartments, m.departmentsCacheHits.Load(), m.departmentsCacheMisses.Load())
+	observeRatio(o, CacheKeyMappings, m.mappingsCacheHits.Load(), m.mappingsCacheMisses.Load())
 	return nil
+}
+
+func observeRatio(o metric.Float64Observer, key string, hits, misses int64) {
+	total := hits + misses
+	ratio := 0.0
+	if total > 0 {
+		ratio = float64(hits) / float64(total)
+	}
+	o.Observe(ratio, metric.WithAttributes(attribute.String("key", key)))
 }
 
 // RecordRequest increments group_mapping_requests_total.
@@ -148,11 +162,21 @@ func (m *Metrics) RecordOffboardingCascade(ctx context.Context, result string) {
 	m.offboardingCascade.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
 }
 
-// RecordCacheHit feeds the group_mapping_cache_hit_ratio observable gauge.
-func (m *Metrics) RecordCacheHit(hit bool) {
+// RecordCacheHit feeds the group_mapping_cache_hit_ratio observable gauge
+// for the named cache region (CacheKeyDepartments or CacheKeyMappings).
+func (m *Metrics) RecordCacheHit(key string, hit bool) {
+	var hits, misses *atomic.Int64
+	switch key {
+	case CacheKeyDepartments:
+		hits, misses = &m.departmentsCacheHits, &m.departmentsCacheMisses
+	case CacheKeyMappings:
+		hits, misses = &m.mappingsCacheHits, &m.mappingsCacheMisses
+	default:
+		return
+	}
 	if hit {
-		m.cacheHits.Add(1)
+		hits.Add(1)
 	} else {
-		m.cacheMisses.Add(1)
+		misses.Add(1)
 	}
 }

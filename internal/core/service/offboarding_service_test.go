@@ -26,9 +26,9 @@ func TestHandleTenantOffboarded_DeletesAllThreeTablesAndInvalidatesCache(t *test
 	svc, deptRoleRepo, tenantRoleRepo, deptRepo, cache := newTestOffboardingService(t)
 	tenantID := uuid.New()
 
-	deptRoleRepo.byTenant[tenantID] = []domain.GroupDeptRoleMapping{{GroupName: "a"}}
-	tenantRoleRepo.byTenant[tenantID] = []domain.GroupTenantRoleMapping{{GroupName: "b"}}
-	deptRepo.byTenant[tenantID] = []domain.GroupDeptMapping{{GroupName: "c"}}
+	deptRoleRepo.byTenant[tenantID] = []domain.GroupDeptRoleMapping{{KeycloakGroupName: "a"}}
+	tenantRoleRepo.byTenant[tenantID] = []domain.GroupTenantRoleMapping{{KeycloakGroupName: "b"}}
+	deptRepo.byTenant[tenantID] = []domain.GroupDeptMapping{{KeycloakGroupName: "c"}}
 	cache.mappings[tenantID] = domain.NewGroupResolution()
 
 	if err := svc.HandleTenantOffboarded(context.Background(), tenantID); err != nil {
@@ -52,7 +52,7 @@ func TestHandleTenantOffboarded_DeletesAllThreeTablesAndInvalidatesCache(t *test
 func TestHandleTenantOffboarded_IsIdempotent(t *testing.T) {
 	svc, deptRoleRepo, tenantRoleRepo, deptRepo, _ := newTestOffboardingService(t)
 	tenantID := uuid.New()
-	deptRoleRepo.byTenant[tenantID] = []domain.GroupDeptRoleMapping{{GroupName: "a"}}
+	deptRoleRepo.byTenant[tenantID] = []domain.GroupDeptRoleMapping{{KeycloakGroupName: "a"}}
 
 	if err := svc.HandleTenantOffboarded(context.Background(), tenantID); err != nil {
 		t.Fatalf("unexpected error on first call: %v", err)

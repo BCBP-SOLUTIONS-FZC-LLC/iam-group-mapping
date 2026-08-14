@@ -58,7 +58,7 @@ func (f *fakeDeptRoleRepo) ResolveGroups(_ context.Context, tenantID uuid.UUID, 
 		set[g] = struct{}{}
 	}
 	for _, m := range f.byTenant[tenantID] {
-		if _, ok := set[m.GroupName]; ok {
+		if _, ok := set[m.KeycloakGroupName]; ok {
 			out = append(out, m)
 		}
 	}
@@ -118,7 +118,7 @@ func (f *fakeTenantRoleRepo) ResolveGroups(_ context.Context, tenantID uuid.UUID
 		set[g] = struct{}{}
 	}
 	for _, m := range f.byTenant[tenantID] {
-		if _, ok := set[m.GroupName]; ok {
+		if _, ok := set[m.KeycloakGroupName]; ok {
 			out = append(out, m)
 		}
 	}
@@ -178,7 +178,7 @@ func (f *fakeDeptRepo) ResolveGroups(_ context.Context, tenantID uuid.UUID, grou
 		set[g] = struct{}{}
 	}
 	for _, m := range f.byTenant[tenantID] {
-		if _, ok := set[m.GroupName]; ok {
+		if _, ok := set[m.KeycloakGroupName]; ok {
 			out = append(out, m)
 		}
 	}
@@ -250,28 +250,28 @@ func (f *fakeCache) Ping(context.Context) error { return nil }
 
 // fakeCatalogClient is an in-memory port.CatalogClient.
 type fakeCatalogClient struct {
-	activeDepartments map[string]bool
+	activeDepartments map[uuid.UUID]bool
 	unavailable       bool
 	calls             int
 }
 
-func newFakeCatalogClient(active ...string) *fakeCatalogClient {
-	set := make(map[string]bool, len(active))
+func newFakeCatalogClient(active ...uuid.UUID) *fakeCatalogClient {
+	set := make(map[uuid.UUID]bool, len(active))
 	for _, a := range active {
 		set[a] = true
 	}
 	return &fakeCatalogClient{activeDepartments: set}
 }
 
-func (f *fakeCatalogClient) ValidateDepartments(_ context.Context, codes []string) ([]string, error) {
+func (f *fakeCatalogClient) ValidateDepartments(_ context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
 	f.calls++
 	if f.unavailable {
 		return nil, fmt.Errorf("catalog unavailable")
 	}
-	var invalid []string
-	for _, c := range codes {
-		if !f.activeDepartments[c] {
-			invalid = append(invalid, c)
+	var invalid []uuid.UUID
+	for _, id := range ids {
+		if !f.activeDepartments[id] {
+			invalid = append(invalid, id)
 		}
 	}
 	return invalid, nil

@@ -40,11 +40,12 @@ func TestGroupDeptRoleRepository_FullReplacementReconcile(t *testing.T) {
 	ctx := context.Background()
 	tenantID := uuid.New()
 
-	// Seed A, B, C.
+	// Seed A, B, C. GDRM-1: at most one role per group, no department
+	// component on this table at all (LLD §4.2.1).
 	seeded, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
-		{GroupName: "A", Department: "finance", DeptRole: domain.Preparator},
-		{GroupName: "B", Department: "finance", DeptRole: domain.Reviewer},
-		{GroupName: "C", Department: "finance", DeptRole: domain.Approver},
+		{KeycloakGroupName: "A", RoleCode: domain.Preparator},
+		{KeycloakGroupName: "B", RoleCode: domain.Reviewer},
+		{KeycloakGroupName: "C", RoleCode: domain.Approver},
 	})
 	if err != nil {
 		t.Fatalf("seed: %v", err)
@@ -54,14 +55,14 @@ func TestGroupDeptRoleRepository_FullReplacementReconcile(t *testing.T) {
 	}
 	idsByGroup := map[string]uuid.UUID{}
 	for _, m := range seeded {
-		idsByGroup[m.GroupName] = m.ID
+		idsByGroup[m.KeycloakGroupName] = m.ID
 	}
 
 	// Reconcile to A, C, D: retain A, retain C, insert D, delete B.
 	result, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
-		{GroupName: "A", Department: "finance", DeptRole: domain.Preparator},
-		{GroupName: "C", Department: "finance", DeptRole: domain.Approver},
-		{GroupName: "D", Department: "finance", DeptRole: domain.Reviewer},
+		{KeycloakGroupName: "A", RoleCode: domain.Preparator},
+		{KeycloakGroupName: "C", RoleCode: domain.Approver},
+		{KeycloakGroupName: "D", RoleCode: domain.Reviewer},
 	})
 	if err != nil {
 		t.Fatalf("reconcile: %v", err)
@@ -69,7 +70,7 @@ func TestGroupDeptRoleRepository_FullReplacementReconcile(t *testing.T) {
 
 	groups := make([]string, len(result))
 	for i, m := range result {
-		groups[i] = m.GroupName
+		groups[i] = m.KeycloakGroupName
 	}
 	sort.Strings(groups)
 	if len(groups) != 3 || groups[0] != "A" || groups[1] != "C" || groups[2] != "D" {
@@ -77,7 +78,7 @@ func TestGroupDeptRoleRepository_FullReplacementReconcile(t *testing.T) {
 	}
 
 	for _, m := range result {
-		switch m.GroupName {
+		switch m.KeycloakGroupName {
 		case "A":
 			if m.ID != idsByGroup["A"] {
 				t.Fatalf("expected A to be retained with its original id, got a new row")
@@ -96,7 +97,7 @@ func TestGroupDeptRoleRepository_ReplaceMappings_IsIdempotent(t *testing.T) {
 	tenantID := uuid.New()
 
 	desired := []domain.GroupDeptRoleMapping{
-		{GroupName: "reviewers", Department: "finance", DeptRole: domain.Reviewer},
+		{KeycloakGroupName: "reviewers", RoleCode: domain.Reviewer},
 	}
 
 	first, err := repo.ReplaceMappings(ctx, tenantID, desired)
@@ -129,8 +130,8 @@ func TestGroupDeptRoleRepository_ResolveGroups_CaseInsensitive(t *testing.T) {
 	tenantID := uuid.New()
 
 	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
-		{GroupName: "Senior-Engineers", Department: "engineering", DeptRole: domain.Reviewer},
-		{GroupName: "junior-engineers", Department: "engineering", DeptRole: domain.Preparator},
+		{KeycloakGroupName: "Senior-Engineers", RoleCode: domain.Reviewer},
+		{KeycloakGroupName: "junior-engineers", RoleCode: domain.Preparator},
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -139,7 +140,7 @@ func TestGroupDeptRoleRepository_ResolveGroups_CaseInsensitive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	if len(result) != 1 || result[0].GroupName != "Senior-Engineers" {
+	if len(result) != 1 || result[0].KeycloakGroupName != "Senior-Engineers" {
 		t.Fatalf("expected case-insensitive match for senior-engineers, got %+v", result)
 	}
 }
@@ -150,8 +151,8 @@ func TestGroupDeptRoleRepository_DeleteTenantMappings(t *testing.T) {
 	tenantID := uuid.New()
 
 	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
-		{GroupName: "a", Department: "finance", DeptRole: domain.Preparator},
-		{GroupName: "b", Department: "finance", DeptRole: domain.Reviewer},
+		{KeycloakGroupName: "a", RoleCode: domain.Preparator},
+		{KeycloakGroupName: "b", RoleCode: domain.Reviewer},
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -204,7 +205,7 @@ func TestGroupDeptRoleRepository_ReplaceMappings_LockQuery_PermissionDeniedError
 	repo := postgres.NewGroupDeptRoleRepository(pgPool)
 	withRevokedPrivilege(t, "group_dept_role_mappings", "SELECT", func() {
 		if _, err := repo.ReplaceMappings(context.Background(), uuid.New(), []domain.GroupDeptRoleMapping{
-			{GroupName: "x", Department: "finance", DeptRole: domain.Reviewer},
+			{KeycloakGroupName: "x", RoleCode: domain.Reviewer},
 		}); err == nil {
 			t.Fatal("expected a permission-denied error")
 		}
@@ -231,19 +232,38 @@ func TestGroupDeptRoleRepository_ReplaceMappings_InternalDelete_PermissionDenied
 	// pgx v5 always defers to rows.Err() on the first Next() call instead
 	// of returning them from Query() itself.
 	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
-		{GroupName: "will-be-deleted", Department: "finance", DeptRole: domain.Reviewer},
+		{KeycloakGroupName: "will-be-deleted", RoleCode: domain.Reviewer},
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
 	withRevokedPrivilege(t, "group_dept_role_mappings", "DELETE", func() {
 		_, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
-			{GroupName: "replacement", Department: "finance", DeptRole: domain.Reviewer},
+			{KeycloakGroupName: "replacement", RoleCode: domain.Reviewer},
 		})
 		if err == nil {
 			t.Fatal("expected a permission-denied error from the internal DELETE")
 		}
 	})
+}
+
+func TestGroupDeptRoleRepository_ReplaceMappings_DuplicateNaturalKeyInDesired_ReturnsError(t *testing.T) {
+	repo := postgres.NewGroupDeptRoleRepository(pgPool)
+	ctx := context.Background()
+	tenantID := uuid.New()
+
+	// Two entries in the SAME request body sharing the natural key
+	// (keycloak_group_name alone, GDRM-1): Reconcile diffs desired against
+	// current, not against itself, so both are queued for insert and the
+	// second INSERT collides with UNIQUE(tenant_id, keycloak_group_name) —
+	// a real, reachable error path for a malformed request body.
+	_, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
+		{KeycloakGroupName: "dup", RoleCode: domain.Reviewer},
+		{KeycloakGroupName: "dup", RoleCode: domain.Reviewer},
+	})
+	if err == nil {
+		t.Fatal("expected a unique-constraint error for duplicate natural keys in the same request")
+	}
 }
 
 func TestGroupTenantRoleRepository_FullReplacementReconcile(t *testing.T) {
@@ -252,18 +272,18 @@ func TestGroupTenantRoleRepository_FullReplacementReconcile(t *testing.T) {
 	tenantID := uuid.New()
 
 	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
-		{GroupName: "tender-admins", TenantRole: domain.TenderAdmin},
+		{KeycloakGroupName: "tender-admins", RoleCode: domain.TenderAdmin},
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
 	result, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
-		{GroupName: "owners", TenantRole: domain.TenantOwner},
+		{KeycloakGroupName: "owners", RoleCode: domain.TenantOwner},
 	})
 	if err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
-	if len(result) != 1 || result[0].GroupName != "owners" {
+	if len(result) != 1 || result[0].KeycloakGroupName != "owners" {
 		t.Fatalf("expected only owners to remain, got %+v", result)
 	}
 }
@@ -274,8 +294,8 @@ func TestGroupTenantRoleRepository_ResolveGroups_CaseInsensitive(t *testing.T) {
 	tenantID := uuid.New()
 
 	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
-		{GroupName: "Owners-Group", TenantRole: domain.TenantOwner},
-		{GroupName: "admins-group", TenantRole: domain.TenantAdmin},
+		{KeycloakGroupName: "Owners-Group", RoleCode: domain.TenantOwner},
+		{KeycloakGroupName: "admins-group", RoleCode: domain.TenantAdmin},
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -284,7 +304,7 @@ func TestGroupTenantRoleRepository_ResolveGroups_CaseInsensitive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	if len(result) != 1 || result[0].GroupName != "Owners-Group" {
+	if len(result) != 1 || result[0].KeycloakGroupName != "Owners-Group" {
 		t.Fatalf("expected case-insensitive match for owners-group, got %+v", result)
 	}
 }
@@ -295,8 +315,8 @@ func TestGroupTenantRoleRepository_DeleteTenantMappings(t *testing.T) {
 	tenantID := uuid.New()
 
 	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
-		{GroupName: "a", TenantRole: domain.TenantAdmin},
-		{GroupName: "b", TenantRole: domain.TenderAdmin},
+		{KeycloakGroupName: "a", RoleCode: domain.TenantAdmin},
+		{KeycloakGroupName: "b", RoleCode: domain.TenderAdmin},
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -331,14 +351,15 @@ func TestGroupTenantRoleRepository_ReplaceMappings_DuplicateNaturalKeyInDesired_
 	ctx := context.Background()
 	tenantID := uuid.New()
 
-	// Two entries in the SAME request body sharing a natural key: Reconcile
-	// diffs desired against current, not against itself, so both are
-	// queued for insert and the second INSERT collides with the
-	// UNIQUE(tenant_id, group_name, tenant_role) constraint — a real,
-	// reachable error path for a malformed request body.
+	// Two entries in the SAME request body sharing the natural key
+	// (keycloak_group_name alone, GTRM-1 — at most one role per group, just
+	// like GDRM-1): Reconcile diffs desired against current, not against
+	// itself, so both are queued for insert and the second INSERT collides
+	// with UNIQUE(tenant_id, keycloak_group_name) — a real, reachable error
+	// path for a malformed request body.
 	_, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
-		{GroupName: "dup", TenantRole: domain.TenantAdmin},
-		{GroupName: "dup", TenantRole: domain.TenantAdmin},
+		{KeycloakGroupName: "dup", RoleCode: domain.TenantAdmin},
+		{KeycloakGroupName: "dup", RoleCode: domain.TenantAdmin},
 	})
 	if err == nil {
 		t.Fatal("expected a unique-constraint error for duplicate natural keys in the same request")
@@ -367,7 +388,7 @@ func TestGroupTenantRoleRepository_ReplaceMappings_LockQuery_PermissionDeniedErr
 	repo := postgres.NewGroupTenantRoleRepository(pgPool)
 	withRevokedPrivilege(t, "group_tenant_role_mappings", "SELECT", func() {
 		if _, err := repo.ReplaceMappings(context.Background(), uuid.New(), []domain.GroupTenantRoleMapping{
-			{GroupName: "x", TenantRole: domain.TenantAdmin},
+			{KeycloakGroupName: "x", RoleCode: domain.TenantAdmin},
 		}); err == nil {
 			t.Fatal("expected a permission-denied error")
 		}
@@ -389,14 +410,14 @@ func TestGroupTenantRoleRepository_ReplaceMappings_InternalDelete_PermissionDeni
 	tenantID := uuid.New()
 
 	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
-		{GroupName: "will-be-deleted", TenantRole: domain.TenantAdmin},
+		{KeycloakGroupName: "will-be-deleted", RoleCode: domain.TenantAdmin},
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
 	withRevokedPrivilege(t, "group_tenant_role_mappings", "DELETE", func() {
 		_, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
-			{GroupName: "replacement", TenantRole: domain.TenantAdmin},
+			{KeycloakGroupName: "replacement", RoleCode: domain.TenantAdmin},
 		})
 		if err == nil {
 			t.Fatal("expected a permission-denied error from the internal DELETE")
@@ -408,9 +429,10 @@ func TestGroupDeptRepository_FullReplacementReconcile(t *testing.T) {
 	repo := postgres.NewGroupDeptRepository(pgPool)
 	ctx := context.Background()
 	tenantID := uuid.New()
+	financeID := uuid.New()
 
 	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
-		{GroupName: "finance-team", Department: "finance"},
+		{KeycloakGroupName: "finance-team", DepartmentID: financeID},
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -419,7 +441,7 @@ func TestGroupDeptRepository_FullReplacementReconcile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	if len(result) != 1 || result[0].Department != "finance" {
+	if len(result) != 1 || result[0].DepartmentID != financeID {
 		t.Fatalf("unexpected result: %+v", result)
 	}
 }
@@ -429,7 +451,7 @@ func TestGroupDeptRepository_ReplaceMappings_IsIdempotent(t *testing.T) {
 	ctx := context.Background()
 	tenantID := uuid.New()
 
-	desired := []domain.GroupDeptMapping{{GroupName: "finance-team", Department: "finance"}}
+	desired := []domain.GroupDeptMapping{{KeycloakGroupName: "finance-team", DepartmentID: uuid.New()}}
 
 	first, err := repo.ReplaceMappings(ctx, tenantID, desired)
 	if err != nil {
@@ -448,21 +470,22 @@ func TestGroupDeptRepository_ReplaceMappings_ReconcileDeletesStaleRows(t *testin
 	repo := postgres.NewGroupDeptRepository(pgPool)
 	ctx := context.Background()
 	tenantID := uuid.New()
+	financeID, engineeringID := uuid.New(), uuid.New()
 
 	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
-		{GroupName: "finance-team", Department: "finance"},
-		{GroupName: "eng-team", Department: "engineering"},
+		{KeycloakGroupName: "finance-team", DepartmentID: financeID},
+		{KeycloakGroupName: "eng-team", DepartmentID: engineeringID},
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
 	result, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
-		{GroupName: "eng-team", Department: "engineering"},
+		{KeycloakGroupName: "eng-team", DepartmentID: engineeringID},
 	})
 	if err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
-	if len(result) != 1 || result[0].GroupName != "eng-team" {
+	if len(result) != 1 || result[0].KeycloakGroupName != "eng-team" {
 		t.Fatalf("expected finance-team to be deleted, got %+v", result)
 	}
 }
@@ -473,8 +496,8 @@ func TestGroupDeptRepository_ResolveGroups_CaseInsensitive(t *testing.T) {
 	tenantID := uuid.New()
 
 	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
-		{GroupName: "Finance-Team", Department: "finance"},
-		{GroupName: "eng-team", Department: "engineering"},
+		{KeycloakGroupName: "Finance-Team", DepartmentID: uuid.New()},
+		{KeycloakGroupName: "eng-team", DepartmentID: uuid.New()},
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -483,7 +506,7 @@ func TestGroupDeptRepository_ResolveGroups_CaseInsensitive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	if len(result) != 1 || result[0].GroupName != "Finance-Team" {
+	if len(result) != 1 || result[0].KeycloakGroupName != "Finance-Team" {
 		t.Fatalf("expected case-insensitive match for finance-team, got %+v", result)
 	}
 }
@@ -494,8 +517,8 @@ func TestGroupDeptRepository_DeleteTenantMappings(t *testing.T) {
 	tenantID := uuid.New()
 
 	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
-		{GroupName: "a", Department: "finance"},
-		{GroupName: "b", Department: "engineering"},
+		{KeycloakGroupName: "a", DepartmentID: uuid.New()},
+		{KeycloakGroupName: "b", DepartmentID: uuid.New()},
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -529,24 +552,11 @@ func TestGroupDeptRepository_ReplaceMappings_DuplicateNaturalKeyInDesired_Return
 	repo := postgres.NewGroupDeptRepository(pgPool)
 	ctx := context.Background()
 	tenantID := uuid.New()
+	financeID := uuid.New()
 
 	_, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
-		{GroupName: "dup", Department: "finance"},
-		{GroupName: "dup", Department: "finance"},
-	})
-	if err == nil {
-		t.Fatal("expected a unique-constraint error for duplicate natural keys in the same request")
-	}
-}
-
-func TestGroupDeptRoleRepository_ReplaceMappings_DuplicateNaturalKeyInDesired_ReturnsError(t *testing.T) {
-	repo := postgres.NewGroupDeptRoleRepository(pgPool)
-	ctx := context.Background()
-	tenantID := uuid.New()
-
-	_, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
-		{GroupName: "dup", Department: "finance", DeptRole: domain.Reviewer},
-		{GroupName: "dup", Department: "finance", DeptRole: domain.Reviewer},
+		{KeycloakGroupName: "dup", DepartmentID: financeID},
+		{KeycloakGroupName: "dup", DepartmentID: financeID},
 	})
 	if err == nil {
 		t.Fatal("expected a unique-constraint error for duplicate natural keys in the same request")
@@ -575,7 +585,7 @@ func TestGroupDeptRepository_ReplaceMappings_LockQuery_PermissionDeniedError(t *
 	repo := postgres.NewGroupDeptRepository(pgPool)
 	withRevokedPrivilege(t, "group_dept_mappings", "SELECT", func() {
 		if _, err := repo.ReplaceMappings(context.Background(), uuid.New(), []domain.GroupDeptMapping{
-			{GroupName: "x", Department: "finance"},
+			{KeycloakGroupName: "x", DepartmentID: uuid.New()},
 		}); err == nil {
 			t.Fatal("expected a permission-denied error")
 		}
@@ -597,14 +607,14 @@ func TestGroupDeptRepository_ReplaceMappings_InternalDelete_PermissionDeniedErro
 	tenantID := uuid.New()
 
 	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
-		{GroupName: "will-be-deleted", Department: "finance"},
+		{KeycloakGroupName: "will-be-deleted", DepartmentID: uuid.New()},
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
 	withRevokedPrivilege(t, "group_dept_mappings", "DELETE", func() {
 		_, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
-			{GroupName: "replacement", Department: "finance"},
+			{KeycloakGroupName: "replacement", DepartmentID: uuid.New()},
 		})
 		if err == nil {
 			t.Fatal("expected a permission-denied error from the internal DELETE")

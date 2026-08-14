@@ -12,7 +12,7 @@ import (
 // by PostgreSQL Row-Level Security using the tenant id from the path.
 //
 // @Summary      Resolve IdP groups to configured mappings (internal)
-// @Description  mTLS-only, no JWT validation. Given a set of IdP group names, returns every configured mapping across all three tables whose group_name matches one of them (case-insensitively). Pure read with no side effects on the mapping tables; only ever populates the read-through cache. All three response arrays are always present, never null.
+// @Description  mTLS-only, no JWT validation. Given a set of IdP group names, returns every configured mapping across all three tables whose keycloak_group_name matches one of them (case-insensitively). Pure read with no side effects; unlike the tenant-admin read endpoints, this never reads from or populates gm:mappings:{tenant}:local — every call is a live read. All three response arrays are always present, never null.
 // @Tags         resolution
 // @Accept       json
 // @Produce      json

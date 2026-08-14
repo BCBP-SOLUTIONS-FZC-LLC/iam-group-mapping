@@ -23,9 +23,9 @@ func TestCache_MappingsRoundTrip(t *testing.T) {
 	}
 
 	snapshot := domain.GroupResolution{
-		DeptMappings:       []domain.GroupDeptMapping{{GroupName: "eng", Department: "engineering"}},
-		DeptRoleMappings:   []domain.GroupDeptRoleMapping{{GroupName: "reviewers", Department: "engineering", DeptRole: domain.Reviewer}},
-		TenantRoleMappings: []domain.GroupTenantRoleMapping{{GroupName: "owners", TenantRole: domain.TenantOwner}},
+		DeptMappings:       []domain.GroupDeptMapping{{KeycloakGroupName: "eng", DepartmentID: uuid.New()}},
+		DeptRoleMappings:   []domain.GroupDeptRoleMapping{{KeycloakGroupName: "reviewers", RoleCode: domain.Reviewer}},
+		TenantRoleMappings: []domain.GroupTenantRoleMapping{{KeycloakGroupName: "owners", RoleCode: domain.TenantOwner}},
 	}
 	if err := cache.SetMappings(ctx, tenantID, snapshot); err != nil {
 		t.Fatalf("set mappings: %v", err)

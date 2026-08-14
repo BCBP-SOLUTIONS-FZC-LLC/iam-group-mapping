@@ -4,21 +4,26 @@ flowchart TD
         k2["gm:mappings:{tenant}:local\n→ full GroupResolution snapshot\n(dept-role + tenant-role + dept mappings)\nTTL: 120s, no jitter"]
     end
 
+    subgraph adminreads["GM-1 / GM-3 / GM-6 — Tenant-Admin Reads  (GET .../department-roles, .../departments, .../tenant-roles)"]
+        A1([RBAC-checked caller]) --> A2{gm:mappings:{tenant}:local\ncache hit?}
+        A2 -- yes --> A3[metrics.RecordCacheHit(true)\nextract this table's slice from the snapshot\nReturn 200 immediately]
+        A2 -- no  --> A4[metrics.RecordCacheHit(false)\nload full snapshot: 3 repos in parallel\n(dept-role, tenant-role, dept), RLS-scoped]
+        A4 --> A5[SetMappings — back-fill cache, 120s TTL]
+        A5 --> A6[extract this table's slice from the snapshot\nReturn 200]
+    end
+
     subgraph resolve["GM-I1 — Internal JIT Resolution  (POST /internal/tenants/:id/group-resolution)"]
-        R1([mTLS-only caller, no RBAC]) --> R2{gm:mappings:{tenant}:local\ncache hit?}
-        R2 -- yes --> R3[metrics.RecordCacheHit(true)\nfilter snapshot to requested groupNames\nReturn 200 immediately]
-        R2 -- no  --> R4[metrics.RecordCacheHit(false)\nload full snapshot: 3 repos in parallel\n(dept-role, tenant-role, dept), RLS-scoped]
-        R4 --> R5[SetMappings — back-fill cache, 120s TTL]
-        R5 --> R6[filter snapshot to requested groupNames\nReturn 200]
+        R1([mTLS-only caller, no RBAC]) --> R2[load full snapshot: 3 repos in parallel\n(dept-role, tenant-role, dept), RLS-scoped\n— gm:mappings:{tenant}:local is never read or written here]
+        R2 --> R3[filter snapshot to requested groups\nReturn 200]
     end
 
     subgraph catalog["GM-4 — Department Validation  (PUT .../departments)"]
         C1([ReplaceDeptMappings]) --> C2{gm:departments\ncache hit?}
-        C2 -- yes --> C3[Validate desired codes against\ncached department list]
+        C2 -- yes --> C3[Validate desired department ids against\ncached department list]
         C2 -- no  --> C4[Fetch from Catalog Service over HTTP]
         C4 --> C5[SetDepartments — back-fill cache, 600s TTL]
         C5 --> C3
-        C3 --> C6{any code not active?}
+        C3 --> C6{any department id not active?}
         C6 -- yes --> C7[ErrDepartmentNotInCatalog, 422\nno write attempted]
         C6 -- no  --> C8[Proceed to reconcile write]
     end
@@ -27,7 +32,7 @@ flowchart TD
         W1([Reconcile + commit inside\na single WithTenantTx]) --> W2{Committed?}
         W2 -- no → rollback --> W3[No cache operation\ntransaction error returned]
         W2 -- yes --> W4["InvalidateMappings(tenantID)\nDEL gm:mappings:{tenant}:local\n(best-effort — failure logged, not fatal)"]
-        W4 --> W5[Return updated mapping set\nNext GM-I1 call re-populates cache]
+        W4 --> W5[Return updated mapping set\nNext GM-1/GM-3/GM-6 read re-populates cache\n— GM-I1 is unaffected, it never used it]
     end
 
     subgraph offboard["Tenant Offboarding Cascade"]
@@ -41,3 +46,5 @@ flowchart TD
     end
 
     note1["gm:departments is never invalidated by a write in this service —\nit expires on its own 600s TTL and is refreshed lazily on the next miss.\nOnly gm:mappings:{tenant}:local is explicitly DEL'd, because it is the\nonly region this service's own writes can make stale."]
+
+    note2["GM-D3: GM-I1 deliberately never touches gm:mappings:{tenant}:local.\nIt sits on the login/provisioning hot path, where a stale cache is a\ncorrectness risk, not just a latency one — so it always reads live."]

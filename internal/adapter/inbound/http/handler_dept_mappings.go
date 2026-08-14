@@ -33,7 +33,7 @@ func (h *handlers) getDeptMappings(c *gin.Context) {
 		respondDomainError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, DeptMappingListResponse{DeptMappings: toDeptMappingDTOs(mappings)})
+	c.JSON(http.StatusOK, DeptMappingListResponse{Mappings: toDeptMappingDTOs(mappings)})
 }
 
 // putDeptMappings implements GM-4: full-replacement reconcile, with every
@@ -67,8 +67,8 @@ func (h *handlers) putDeptMappings(c *gin.Context) {
 		return
 	}
 
-	desired := make([]domain.GroupDeptMapping, 0, len(req.DeptMappings))
-	for _, in := range req.DeptMappings {
+	desired := make([]domain.GroupDeptMapping, 0, len(req.Mappings))
+	for _, in := range req.Mappings {
 		m, err := fromDeptMappingInput(in)
 		if err != nil {
 			respondDomainError(c, err)
@@ -82,5 +82,5 @@ func (h *handlers) putDeptMappings(c *gin.Context) {
 		respondDomainError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, DeptMappingListResponse{DeptMappings: toDeptMappingDTOs(result)})
+	c.JSON(http.StatusOK, DeptMappingListResponse{Mappings: toDeptMappingDTOs(result)})
 }

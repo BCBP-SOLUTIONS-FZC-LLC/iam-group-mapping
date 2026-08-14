@@ -6,7 +6,7 @@ For the public contract (endpoints, request/response shapes, environment variabl
 
 ## Mental model, in one paragraph
 
-`group-mapping-jit-config` is the system of record for three small tenant-scoped tables — `group_dept_role_mappings`, `group_tenant_role_mappings`, `group_dept_mappings` — that map an IdP (Keycloak) group name to a department/role for a tenant. It exposes six tenant-admin configuration endpoints (GM-1..GM-6, full-replacement reconcile semantics on every `PUT`) and one internal, mTLS-only endpoint (GM-I1) that other services call at login/token-issuance time to resolve a caller's IdP groups into department/role assignments, cache-aside backed by Valkey. It stores no memberships and makes no authorization decisions itself — it just answers "given these group names, what departments/roles do they map to for this tenant?" It consumes exactly one event, `TenantOffboarded`, to cascade-delete a tenant's mappings, and publishes zero events.
+`group-mapping-jit-config` is the system of record for three small tenant-scoped tables — `group_dept_role_mappings`, `group_tenant_role_mappings`, `group_dept_mappings` — that map an IdP (Keycloak) group name to a department/role for a tenant. It exposes six tenant-admin configuration endpoints (GM-1..GM-6, full-replacement reconcile semantics on every `PUT`, cache-aside reads backed by Valkey) and one internal, mTLS-only endpoint (GM-I1) that other services call at login/token-issuance time to resolve a caller's IdP groups into department/role assignments — GM-I1 is deliberately never cached, always a live read (GM-D3). It stores no memberships and makes no authorization decisions itself — it just answers "given these group names, what departments/roles do they map to for this tenant?" It consumes exactly one event, `TenantOffboarded`, to cascade-delete a tenant's mappings, and publishes zero events.
 
 ## Layer model
 
@@ -184,7 +184,7 @@ sequenceDiagram
     Note over MW: group_mapping_requests_total / _duration_seconds recorded<br/>OTel span ended · structured log line written
     GW -->>- Client: HTTP response
 
-    Note over Client,DB: GET endpoints read straight through to Postgres — no cache.<br/>PUT endpoints follow the reconcile write flow (see reconcile-write-flow.mmd).<br/>GM-I1 resolution is cache-aside (see cache-strategy.mmd).
+    Note over Client,DB: GM-1/GM-3/GM-6 GET endpoints are cache-aside via gm:mappings:{tenant}:local (see cache-strategy.mmd).<br/>PUT endpoints follow the reconcile write flow (see reconcile-write-flow.mmd).<br/>GM-I1 resolution always reads straight through to Postgres — never cached (GM-D3, see cache-strategy.mmd).
 ```
 
 > Source: [`docs/architecture/mermaid/request-flow.mmd`](docs/architecture/mermaid/request-flow.mmd)
@@ -209,7 +209,7 @@ sequenceDiagram
     Note over SVC: domain-level Validate() on every desired row first<br/>(e.g. role != "member" -> ErrInvalidRole, 422, no I/O yet)
 
     opt GM-4 department mappings only
-        SVC ->>+ Catalog: ValidateDepartments(ctx, codes)
+        SVC ->>+ Catalog: ValidateDepartments(ctx, departmentIDs)
         Catalog ->>+ Cat: GET gm:departments
         alt cache hit
             Cat -->> Catalog: department list (600s TTL)
@@ -217,8 +217,8 @@ sequenceDiagram
             Catalog ->> Catalog: fetch from Catalog Service over HTTP
             Catalog ->>+ Cat: SET gm:departments (600s TTL)
         end
-        Catalog -->>- SVC: invalid codes, or ErrCatalogUnavailable
-        alt any code not active in catalog
+        Catalog -->>- SVC: invalid department ids, or ErrCatalogUnavailable
+        alt any department id not active in catalog
             SVC -->> H: ErrDepartmentNotInCatalog (422)
         end
     end
@@ -242,7 +242,7 @@ sequenceDiagram
     Repo -->>- SVC: updated mapping set
 
     SVC ->>+ Cache: InvalidateMappings(ctx, tenantID)
-    Note over Cache: DEL gm:mappings:{tenant}:local — best-effort,<br/>a failed DEL just means the next GM-I1 call<br/>serves a stale snapshot until the 120s TTL expires
+    Note over Cache: DEL gm:mappings:{tenant}:local — best-effort,<br/>a failed DEL just means the next GM-1/GM-3/GM-6 read<br/>serves a stale snapshot until the 120s TTL expires<br/>(GM-I1 is unaffected either way — it never reads this key)
     Cache -->>- SVC: ok (or logged, non-fatal)
 
     SVC ->> SVC: metrics.RecordWrite(ctx, mappingType, "success"|"error")
@@ -255,9 +255,9 @@ The natural key per table (see `migrations/0003..0005_*.up.sql`'s `UNIQUE` const
 
 | Table | Natural key |
 |---|---|
-| `group_dept_role_mappings` | `(tenant_id, group_name, department, dept_role)` |
-| `group_tenant_role_mappings` | `(tenant_id, group_name, tenant_role)` |
-| `group_dept_mappings` | `(tenant_id, group_name, department)` |
+| `group_dept_role_mappings` | `(tenant_id, keycloak_group_name)` — one role per group, no department component |
+| `group_tenant_role_mappings` | `(tenant_id, keycloak_group_name)` — one role per group |
+| `group_dept_mappings` | `(tenant_id, keycloak_group_name, department_id)` — a group may map to multiple departments |
 
 ## Event consumer flow
 
@@ -332,21 +332,26 @@ flowchart TD
         k2["gm:mappings:{tenant}:local\n→ full GroupResolution snapshot\n(dept-role + tenant-role + dept mappings)\nTTL: 120s, no jitter"]
     end
 
+    subgraph adminreads["GM-1 / GM-3 / GM-6 — Tenant-Admin Reads  (GET .../department-roles, .../departments, .../tenant-roles)"]
+        A1([RBAC-checked caller]) --> A2{gm:mappings:{tenant}:local\ncache hit?}
+        A2 -- yes --> A3[metrics.RecordCacheHit(true)\nextract this table's slice from the snapshot\nReturn 200 immediately]
+        A2 -- no  --> A4[metrics.RecordCacheHit(false)\nload full snapshot: 3 repos in parallel\n(dept-role, tenant-role, dept), RLS-scoped]
+        A4 --> A5[SetMappings — back-fill cache, 120s TTL]
+        A5 --> A6[extract this table's slice from the snapshot\nReturn 200]
+    end
+
     subgraph resolve["GM-I1 — Internal JIT Resolution  (POST /internal/tenants/:id/group-resolution)"]
-        R1([mTLS-only caller, no RBAC]) --> R2{gm:mappings:{tenant}:local\ncache hit?}
-        R2 -- yes --> R3[metrics.RecordCacheHit(true)\nfilter snapshot to requested groupNames\nReturn 200 immediately]
-        R2 -- no  --> R4[metrics.RecordCacheHit(false)\nload full snapshot: 3 repos in parallel\n(dept-role, tenant-role, dept), RLS-scoped]
-        R4 --> R5[SetMappings — back-fill cache, 120s TTL]
-        R5 --> R6[filter snapshot to requested groupNames\nReturn 200]
+        R1([mTLS-only caller, no RBAC]) --> R2[load full snapshot: 3 repos in parallel\n(dept-role, tenant-role, dept), RLS-scoped\n— gm:mappings:{tenant}:local is never read or written here]
+        R2 --> R3[filter snapshot to requested groups\nReturn 200]
     end
 
     subgraph catalog["GM-4 — Department Validation  (PUT .../departments)"]
         C1([ReplaceDeptMappings]) --> C2{gm:departments\ncache hit?}
-        C2 -- yes --> C3[Validate desired codes against\ncached department list]
+        C2 -- yes --> C3[Validate desired department ids against\ncached department list]
         C2 -- no  --> C4[Fetch from Catalog Service over HTTP]
         C4 --> C5[SetDepartments — back-fill cache, 600s TTL]
         C5 --> C3
-        C3 --> C6{any code not active?}
+        C3 --> C6{any department id not active?}
         C6 -- yes --> C7[ErrDepartmentNotInCatalog, 422\nno write attempted]
         C6 -- no  --> C8[Proceed to reconcile write]
     end
@@ -355,7 +360,7 @@ flowchart TD
         W1([Reconcile + commit inside\na single WithTenantTx]) --> W2{Committed?}
         W2 -- no → rollback --> W3[No cache operation\ntransaction error returned]
         W2 -- yes --> W4["InvalidateMappings(tenantID)\nDEL gm:mappings:{tenant}:local\n(best-effort — failure logged, not fatal)"]
-        W4 --> W5[Return updated mapping set\nNext GM-I1 call re-populates cache]
+        W4 --> W5[Return updated mapping set\nNext GM-1/GM-3/GM-6 read re-populates cache\n— GM-I1 is unaffected, it never used it]
     end
 
     subgraph offboard["Tenant Offboarding Cascade"]
@@ -369,6 +374,8 @@ flowchart TD
     end
 
     note1["gm:departments is never invalidated by a write in this service —\nit expires on its own 600s TTL and is refreshed lazily on the next miss.\nOnly gm:mappings:{tenant}:local is explicitly DEL'd, because it is the\nonly region this service's own writes can make stale."]
+
+    note2["GM-D3: GM-I1 deliberately never touches gm:mappings:{tenant}:local.\nIt sits on the login/provisioning hot path, where a stale cache is a\ncorrectness risk, not just a latency one — so it always reads live."]
 ```
 
 > Source: [`docs/architecture/mermaid/cache-strategy.mmd`](docs/architecture/mermaid/cache-strategy.mmd)

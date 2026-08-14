@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
 )
 
@@ -113,7 +115,7 @@ func TestValidateAssignableTenantRole_AllowsNonMember(t *testing.T) {
 }
 
 func TestGroupTenantRoleMapping_Validate_RejectsMember(t *testing.T) {
-	m := domain.GroupTenantRoleMapping{GroupName: "tender-admins", TenantRole: domain.Member}
+	m := domain.GroupTenantRoleMapping{KeycloakGroupName: "tender-admins", RoleCode: domain.Member}
 	err := m.Validate()
 	if !errors.Is(err, domain.ErrInvalidRole) {
 		t.Fatalf("expected ErrInvalidRole, got %v", err)
@@ -121,14 +123,14 @@ func TestGroupTenantRoleMapping_Validate_RejectsMember(t *testing.T) {
 }
 
 func TestGroupTenantRoleMapping_Validate_RequiresGroupName(t *testing.T) {
-	m := domain.GroupTenantRoleMapping{GroupName: "  ", TenantRole: domain.TenantAdmin}
+	m := domain.GroupTenantRoleMapping{KeycloakGroupName: "  ", RoleCode: domain.TenantAdmin}
 	if err := m.Validate(); err == nil {
-		t.Fatal("expected error for blank group_name")
+		t.Fatal("expected error for blank keycloak_group_name")
 	}
 }
 
 func TestGroupTenantRoleMapping_Validate_RejectsInvalidRole(t *testing.T) {
-	m := domain.GroupTenantRoleMapping{GroupName: "everyone", TenantRole: "ceo"}
+	m := domain.GroupTenantRoleMapping{KeycloakGroupName: "everyone", RoleCode: "ceo"}
 	err := m.Validate()
 	if err == nil {
 		t.Fatal("expected error for an unrecognized tenant role")
@@ -139,46 +141,39 @@ func TestGroupTenantRoleMapping_Validate_RejectsInvalidRole(t *testing.T) {
 }
 
 func TestGroupDeptRoleMapping_Validate(t *testing.T) {
-	valid := domain.GroupDeptRoleMapping{GroupName: "reviewers", Department: "finance", DeptRole: domain.Reviewer}
+	valid := domain.GroupDeptRoleMapping{KeycloakGroupName: "reviewers", RoleCode: domain.Reviewer}
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	invalid := domain.GroupDeptRoleMapping{GroupName: "reviewers", Department: "finance", DeptRole: "bogus"}
+	invalid := domain.GroupDeptRoleMapping{KeycloakGroupName: "reviewers", RoleCode: "bogus"}
 	if err := invalid.Validate(); err == nil {
-		t.Fatal("expected error for invalid dept_role")
+		t.Fatal("expected error for invalid role_code")
 	}
 }
 
 func TestGroupDeptRoleMapping_Validate_RequiresGroupName(t *testing.T) {
-	m := domain.GroupDeptRoleMapping{GroupName: "  ", Department: "finance", DeptRole: domain.Reviewer}
+	m := domain.GroupDeptRoleMapping{KeycloakGroupName: "  ", RoleCode: domain.Reviewer}
 	if err := m.Validate(); err == nil {
-		t.Fatal("expected error for blank group_name")
-	}
-}
-
-func TestGroupDeptRoleMapping_Validate_RequiresDepartment(t *testing.T) {
-	m := domain.GroupDeptRoleMapping{GroupName: "reviewers", Department: "  ", DeptRole: domain.Reviewer}
-	if err := m.Validate(); err == nil {
-		t.Fatal("expected error for blank department")
+		t.Fatal("expected error for blank keycloak_group_name")
 	}
 }
 
 func TestGroupDeptMapping_Validate(t *testing.T) {
-	valid := domain.GroupDeptMapping{GroupName: "finance-team", Department: "finance"}
+	valid := domain.GroupDeptMapping{KeycloakGroupName: "finance-team", DepartmentID: uuid.New()}
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	invalid := domain.GroupDeptMapping{GroupName: "", Department: "finance"}
+	invalid := domain.GroupDeptMapping{KeycloakGroupName: "", DepartmentID: uuid.New()}
 	if err := invalid.Validate(); err == nil {
-		t.Fatal("expected error for blank group_name")
+		t.Fatal("expected error for blank keycloak_group_name")
 	}
 }
 
-func TestGroupDeptMapping_Validate_RequiresDepartment(t *testing.T) {
-	m := domain.GroupDeptMapping{GroupName: "finance-team", Department: "  "}
+func TestGroupDeptMapping_Validate_RequiresDepartmentID(t *testing.T) {
+	m := domain.GroupDeptMapping{KeycloakGroupName: "finance-team"}
 	if err := m.Validate(); err == nil {
-		t.Fatal("expected error for blank department")
+		t.Fatal("expected error for a nil department_id")
 	}
 }
