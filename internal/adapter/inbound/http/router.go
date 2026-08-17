@@ -75,6 +75,17 @@ func recoveryMiddleware(logger *slog.Logger) gin.HandlerFunc {
 	}
 }
 
+// maxBodySizeMiddleware caps the request body at limit bytes. Any read beyond
+// the limit causes ShouldBindJSON to return an error, which each handler turns
+// into a 400. This guards against unbounded memory allocation from large
+// payloads (§10 input validation).
+func maxBodySizeMiddleware(limit int64) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+		c.Next()
+	}
+}
+
 // loggingMiddleware emits one structured slog record per request, tagged
 // with trace_id (from the OTel span otelgin already started) and request_id.
 func loggingMiddleware(logger *slog.Logger) gin.HandlerFunc {
@@ -161,11 +172,13 @@ func NewRouter(
 ) *Router {
 	gin.SetMode(gin.ReleaseMode)
 	engine := gin.New()
+	engine.HandleMethodNotAllowed = true // return 405 instead of 404 for wrong method on known paths
 	engine.Use(otelgin.Middleware("group-mapping-jit-config"))
 	engine.Use(requestIDMiddleware())
 	engine.Use(recoveryMiddleware(logger))
 	engine.Use(loggingMiddleware(logger))
 	engine.Use(metricsMiddleware(metrics))
+	engine.Use(maxBodySizeMiddleware(1 << 20)) // 1 MiB — §10 input validation
 
 	h := &handlers{svc: svc, logger: logger, tracer: tracer}
 	hc := &healthHandlers{postgres: postgres, cache: cache, catalog: catalog}
