@@ -46,12 +46,13 @@ Provide a clear description of the changes.
 - [ ] Down migration correctly reverses the up migration
 - [ ] RLS policies tested with `FORCE ROW LEVEL SECURITY` (`make test-rls`) — including the fail-closed (missing GUC) and no-leak-across-pooled-connection cases
 - [ ] New/changed reconcile writes remain atomic, transactional, and idempotent (repeated identical PUTs produce no spurious writes)
+- [ ] New/changed queries tested against PGBouncerMode's `SimpleQueryExecMode` (no named prepared statements; array params passed as `[]string` + an explicit `::type[]` cast, not a raw `[]uuid.UUID` — see `internal/adapter/outbound/postgres/tenanttx.go`)
 
 ### Security
 - [ ] No secrets or DSNs hardcoded
 - [ ] The runtime app role (`group_mapping_app`) is never granted `BYPASSRLS`, and no migration accidentally widens its privileges
-- [ ] `app.tenant_id` is only ever bound via `pgcommon.WithTenantTx` (`SELECT set_config(..., true)`) — never a session-level `SET`
-- [ ] New config fields documented in `.env.example` and `internal/cmd/group-mapping/config.go`'s `loadConfig`
+- [ ] `app.tenant_id` is only ever bound via `withTenantTx` (`internal/adapter/outbound/postgres/tenanttx.go`, wrapping platform-pgcommon's `RunInTx`/`WithGUCSet`) — never a session-level `SET`
+- [ ] New config fields documented in `.env.example` and `cmd/group-mapping/config.go`'s `loadConfig`
 
 ### Documentation
 - [ ] README updated (if public API, env vars, or deployment topology changed)

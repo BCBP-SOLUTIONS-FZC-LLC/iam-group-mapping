@@ -10,7 +10,7 @@ assignees: ''
 A clear description of the bug.
 
 ## Service version
-`github.com/bcbp/group-mapping-jit-config` — tag / commit SHA:
+`github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping` — tag / commit SHA:
 
 ## Go version
 `go version goX.Y.Z ...`

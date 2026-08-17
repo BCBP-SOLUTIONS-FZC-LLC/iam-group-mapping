@@ -21,10 +21,10 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
-  # 70% is a starting baseline (see .github/scripts/coverage-gate.sh) — not
-  # the aspiration a more mature sibling service holds itself to. Ratchet
-  # this up over time; never lower it to make a failing PR pass.
-  COVERAGE_THRESHOLD: '70'
+  # 95% matches the sibling iam-org-membership service's convention (see
+  # .github/scripts/coverage-gate.sh) — actual merged coverage is 97.7%.
+  # Ratchet this up over time; never lower it to make a failing PR pass.
+  COVERAGE_THRESHOLD: '95'
 
 jobs:
   test:

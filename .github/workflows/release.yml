@@ -25,7 +25,7 @@ concurrency:
 env:
   RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
   REGISTRY: ghcr.io
-  IMAGE_NAME: ghcr.io/bcbp/group-mapping-jit-config
+  IMAGE_NAME: ghcr.io/bcbp-solutions-fzc-llc/iam-group-mapping
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
 
 jobs:
@@ -149,6 +149,8 @@ jobs:
             SOURCE_DATE_EPOCH=${{ steps.sde.outputs.SOURCE_DATE_EPOCH }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          secrets: |
+            go_private_token=${{ secrets.GO_PRIVATE_TOKEN }}
 
       - name: Cache Trivy DB
         uses: actions/cache@v6.0.0

@@ -90,7 +90,7 @@ jobs:
 
       - name: Format check
         run: |
-          unformatted=$(gofmt -l cmd/ internal/ test/)
+          unformatted=$(gofmt -l .)
           if [ -n "${unformatted}" ]; then
             echo "${unformatted}" | while IFS= read -r f; do
               echo "::error file=${f},title=Format check::Not formatted — run 'make fmt'"

@@ -67,7 +67,7 @@ FROM gcr.io/distroless/static-debian12:nonroot@sha256:1b7b9f0f0e0a1d2155f531db58
 
 LABEL org.opencontainers.image.title="group-mapping-jit-config" \
       org.opencontainers.image.description="Keycloak-group to department/tenant role JIT provisioning service for the IAM stack" \
-      org.opencontainers.image.source="https://github.com/bcbp/group-mapping-jit-config" \
+      org.opencontainers.image.source="https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping" \
       org.opencontainers.image.vendor="BCBP Solutions" \
       org.opencontainers.image.licenses="Proprietary" \
       org.opencontainers.image.base.name="gcr.io/distroless/static-debian12:nonroot"

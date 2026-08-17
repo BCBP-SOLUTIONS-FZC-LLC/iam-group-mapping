@@ -234,4 +234,4 @@ make compose-down    # stop and remove containers + volumes
 
 ## License / ownership
 
-Internal BCBP Solutions IAM microservice. Owned by `@bcbp/iam-team` — see [`.github/CODEOWNERS`](.github/CODEOWNERS) for area-specific ownership (event contract, migrations, `deploy/`).
+Internal BCBP Solutions IAM microservice. Owned by `@BCBP-SOLUTIONS-FZC-LLC/iam-team` — see [`.github/CODEOWNERS`](.github/CODEOWNERS) for area-specific ownership (event contract, migrations, `deploy/`).

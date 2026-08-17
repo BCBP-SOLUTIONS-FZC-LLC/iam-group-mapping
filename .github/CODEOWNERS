@@ -1,30 +1,30 @@
 # Default: every file requires review from the IAM team.
-* @bcbp/iam-team
+* @BCBP-SOLUTIONS-FZC-LLC/iam-team
 
 # Workflow and release automation changes require explicit sign-off.
-.github/workflows/ @bcbp/iam-team
-.github/dependabot.yml @bcbp/iam-team
+.github/workflows/ @BCBP-SOLUTIONS-FZC-LLC/iam-team
+.github/dependabot.yml @BCBP-SOLUTIONS-FZC-LLC/iam-team
 
 # Event contract — TenantOffboarded is consumed by this service and nothing
 # else here changes it, but the contract itself is owned jointly since a
 # change to the payload shape affects the producer too.
-api/asyncapi.yaml @bcbp/iam-team @bcbp/platform-team
+api/asyncapi.yaml @BCBP-SOLUTIONS-FZC-LLC/iam-team @BCBP-SOLUTIONS-FZC-LLC/platform-team
 
 # Generated Swagger docs — output of `make swag` (swaggo/swag), driven by
 # the `// @…` annotations on handlers and this file's general API info
 # block. Reviewers should check `make swag-check` passed rather than
 # hand-verifying JSON/YAML diffs.
-docs/swagger/ @bcbp/iam-team
-cmd/group-mapping/swagger_info.go @bcbp/iam-team
+docs/swagger/ @BCBP-SOLUTIONS-FZC-LLC/iam-team
+cmd/group-mapping/swagger_info.go @BCBP-SOLUTIONS-FZC-LLC/iam-team
 
 # Domain model — entities, enums, domain errors, and the full-replacement
 # reconcile algorithm. Structural changes here ripple through every layer.
-internal/core/domain/ @bcbp/iam-team
+internal/core/domain/ @BCBP-SOLUTIONS-FZC-LLC/iam-team
 
 # Database migrations — RLS policies, the touch_row() trigger, and the
 # app-role grants are irreversible in production once applied.
-migrations/ @bcbp/iam-team @bcbp/platform-team
+migrations/ @BCBP-SOLUTIONS-FZC-LLC/iam-team @BCBP-SOLUTIONS-FZC-LLC/platform-team
 
 # Helm chart, IAM policy, and monitoring rules — deployment configuration
 # changes require infra awareness.
-deploy/ @bcbp/iam-team @bcbp/platform-team
+deploy/ @BCBP-SOLUTIONS-FZC-LLC/iam-team @BCBP-SOLUTIONS-FZC-LLC/platform-team

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Enforces minimum total test coverage.
+# Enforces minimum total test coverage (default 95%, matching the sibling
+# iam-org-membership service's convention).
 #
-# 70% is a starting baseline, not an aspiration — the real merged (unit +
-# integration + rls) coverage at the time this gate was introduced was
-# 72.5%. Ratchet this threshold up over time as more tests are added; never
-# lower it to make a failing PR pass.
+# The real merged (unit + integration + rls) coverage as of the threshold's
+# last raise was 97.7%, comfortably above 95%. Ratchet this threshold up
+# over time as more tests are added; never lower it to make a failing PR pass.
 set -euo pipefail
 
-THRESHOLD="${COVERAGE_THRESHOLD:-70}"
+THRESHOLD="${COVERAGE_THRESHOLD:-95}"
 
 test -f coverage.out || {
   echo "::error file=coverage.out,title=Coverage gate::coverage.out missing — run 'make test-ci' before the coverage gate"
