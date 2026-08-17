@@ -8,9 +8,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
-	pgcommon "github.com/bcbp/platform-pgcommon"
 )
 
 // GroupDeptRepository implements port.GroupDeptRepository against
@@ -60,7 +60,7 @@ func deptKey(m domain.GroupDeptMapping) string {
 // GetMappings implements GM-3.
 func (r *GroupDeptRepository) GetMappings(ctx context.Context, tenantID uuid.UUID) ([]domain.GroupDeptMapping, error) {
 	var result []domain.GroupDeptMapping
-	err := pgcommon.WithTenantTx(ctx, r.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, selectDeptMappingsSQL+` WHERE tenant_id = $1 ORDER BY keycloak_group_name`, tenantID)
 		if err != nil {
 			return fmt.Errorf("query group_dept_mappings: %w", err)
@@ -77,7 +77,7 @@ func (r *GroupDeptRepository) GetMappings(ctx context.Context, tenantID uuid.UUI
 func (r *GroupDeptRepository) ResolveGroups(ctx context.Context, tenantID uuid.UUID, groupNames []string) ([]domain.GroupDeptMapping, error) {
 	lowered := lowerTrim(groupNames)
 	var result []domain.GroupDeptMapping
-	err := pgcommon.WithTenantTx(ctx, r.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, selectDeptMappingsSQL+`
 			WHERE tenant_id = $1 AND lower(keycloak_group_name) = ANY($2)
 			ORDER BY keycloak_group_name`, tenantID, lowered)
@@ -97,7 +97,7 @@ func (r *GroupDeptRepository) ResolveGroups(ctx context.Context, tenantID uuid.U
 // the service layer before this method is ever called.
 func (r *GroupDeptRepository) ReplaceMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupDeptMapping) ([]domain.GroupDeptMapping, error) {
 	var result []domain.GroupDeptMapping
-	err := pgcommon.WithTenantTx(ctx, r.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
 		lockRows, err := tx.Query(ctx, selectDeptMappingsSQL+` WHERE tenant_id = $1 FOR UPDATE`, tenantID)
 		if err != nil {
 			return fmt.Errorf("lock current group_dept_mappings: %w", err)
@@ -111,11 +111,17 @@ func (r *GroupDeptRepository) ReplaceMappings(ctx context.Context, tenantID uuid
 		toInsert, toDelete := domain.Reconcile(current, desired, deptKey)
 
 		if len(toDelete) > 0 {
-			ids := make([]uuid.UUID, len(toDelete))
+			// []string + an explicit ::uuid[] cast, not []uuid.UUID: under
+			// PGBouncerMode's SimpleProtocol query exec mode (see
+			// cmd/group-mapping/main.go), pgx has no Describe round-trip to
+			// discover the uuid[] element OID and fails to encode a raw
+			// []uuid.UUID slice ("cannot find encode plan"). A []string
+			// array-encodes as text[] natively; Postgres casts it itself.
+			ids := make([]string, len(toDelete))
 			for i, m := range toDelete {
-				ids[i] = m.ID
+				ids[i] = m.ID.String()
 			}
-			if _, execErr := tx.Exec(ctx, `DELETE FROM group_dept_mappings WHERE id = ANY($1)`, ids); execErr != nil {
+			if _, execErr := tx.Exec(ctx, `DELETE FROM group_dept_mappings WHERE id = ANY($1::uuid[])`, ids); execErr != nil {
 				return fmt.Errorf("delete stale group_dept_mappings: %w", execErr)
 			}
 		}
@@ -145,7 +151,7 @@ func (r *GroupDeptRepository) ReplaceMappings(ctx context.Context, tenantID uuid
 // group_dept_mappings.
 func (r *GroupDeptRepository) DeleteTenantMappings(ctx context.Context, tenantID uuid.UUID) (int64, error) {
 	var deleted int64
-	err := pgcommon.WithTenantTx(ctx, r.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `DELETE FROM group_dept_mappings WHERE tenant_id = $1`, tenantID)
 		if err != nil {
 			return fmt.Errorf("delete group_dept_mappings for tenant: %w", err)

@@ -28,11 +28,6 @@ internal/core/domain/ @bcbp/iam-team
 # app-role grants are irreversible in production once applied.
 migrations/ @bcbp/iam-team @bcbp/platform-team
 
-# Vendored platform-* stand-ins — mirror the org's real private modules
-# (platform-gincommon, platform-pgcommon, platform-events). Changes here
-# should be reviewed as if they were changes to a shared library.
-third_party/ @bcbp/iam-team @bcbp/platform-team
-
 # Helm chart, IAM policy, and monitoring rules — deployment configuration
 # changes require infra awareness.
 deploy/ @bcbp/iam-team @bcbp/platform-team

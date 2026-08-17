@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 	httpadapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/http"
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/catalogclient"
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/postgres"
@@ -26,7 +27,6 @@ import (
 	"github.com/bcbp/group-mapping-jit-config/internal/core/service"
 	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 	"github.com/bcbp/group-mapping-jit-config/test/testutil"
-	pgcommon "github.com/bcbp/platform-pgcommon"
 
 	"encoding/json"
 	"io"
@@ -70,7 +70,11 @@ func runTestMain(m *testing.M) int {
 	}
 	defer valkeyTeardown()
 
-	pool, err := pgcommon.NewPool(ctx, pgcommon.Config{DSN: pg.AppDSN})
+	pool, err := pgcommon.NewPool(ctx, pgcommon.Config{
+		DSN:           pg.AppDSN,
+		GUCProvider:   pgcommon.GUCSetFromContext,
+		PGBouncerMode: true,
+	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "connect app pool:", err)
 		return 1

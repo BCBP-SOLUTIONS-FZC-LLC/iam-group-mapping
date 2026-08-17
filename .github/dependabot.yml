@@ -1,40 +1,30 @@
 version: 2
 
-# Unlike some sibling IAM services, group-mapping-jit-config has no private
-# GitHub module dependencies: platform-gincommon, platform-pgcommon, and
-# platform-events are vendored locally under third_party/ (each its own
-# go.mod, wired via a `replace` directive) rather than fetched from a
-# private registry. No Dependabot registry credentials are required.
+# Grants Dependabot access to the private github.com/BCBP-SOLUTIONS-FZC-LLC/*
+# Go modules (platform-events, platform-gincommon, platform-pgcommon). Without
+# this, Dependabot cannot resolve the full module graph for ANY gomod update
+# (even unrelated public deps), failing with git_dependencies_not_reachable.
+#
+# Requires a Dependabot secret named GO_PRIVATE_TOKEN — a PAT (classic or
+# fine-grained) with read access to BCBP-SOLUTIONS-FZC-LLC private repos.
+# Set it under Settings → Secrets and variables → Dependabot (NOT Actions —
+# these are separate secret stores even when reusing the same name/value).
+registries:
+  github-bcbp:
+    type: git
+    url: https://github.com
+    username: x-access-token
+    password: ${{ secrets.GO_PRIVATE_TOKEN }}
+
 updates:
   - package-ecosystem: gomod
     directory: /
+    registries:
+      - github-bcbp
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
     labels: [dependencies, go]
-
-  # The vendored platform-* stand-ins are separate Go modules (their own
-  # go.mod/go.sum) and need their own dependency updates.
-  - package-ecosystem: gomod
-    directory: /third_party/platform-gincommon
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 3
-    labels: [dependencies, go, third_party]
-
-  - package-ecosystem: gomod
-    directory: /third_party/platform-pgcommon
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 3
-    labels: [dependencies, go, third_party]
-
-  - package-ecosystem: gomod
-    directory: /third_party/platform-events
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 3
-    labels: [dependencies, go, third_party]
 
   - package-ecosystem: docker
     directory: /

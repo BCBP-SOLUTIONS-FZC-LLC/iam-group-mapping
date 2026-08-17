@@ -25,7 +25,11 @@ func doJSON(t *testing.T, method, path string, body any, tenantID uuid.UUID, rol
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Tenant-Id", tenantID.String())
 	if roles != "" {
-		req.Header.Set("X-User-Roles", roles)
+		// gincommon.ProtectedMiddlewares (applied only to the public
+		// tenant-admin group, see router.go) requires both x-user-id and
+		// x-tenant-id to be present; roles come from x-tenant-roles.
+		req.Header.Set("X-User-Id", uuid.NewString())
+		req.Header.Set("X-Tenant-Roles", roles)
 	}
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)

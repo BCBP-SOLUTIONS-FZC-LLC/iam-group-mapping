@@ -91,7 +91,7 @@ Full design — request/write/event-consumer flows, RLS + GUC injection, cache s
 
 ### Shared library dependencies
 
-`third_party/platform-gincommon` (RBAC, request context), `third_party/platform-pgcommon` (`WithTenantTx` — the only way any tenant-scoped query binds `app.tenant_id`), `third_party/platform-events` (SQS consumer framework). These mirror the org's real private modules and are vendored as stand-ins for local development and CI.
+Real private `github.com/BCBP-SOLUTIONS-FZC-LLC` Go modules: `platform-gincommon` (tenant identity/RBAC — `pkg/gincommon`), `platform-pgcommon` (`RunInTx`/`WithGUCSet` — the only way any tenant-scoped query binds `app.tenant_id`, wrapped by `internal/adapter/outbound/postgres.withTenantTx`), `platform-events` (SQS consumer framework — `pkg/events`). `go mod download` needs read access to that private org (see `.github/dependabot.yml` and the Dockerfile's `go_private_token` build secret).
 
 ## Local development
 
@@ -187,7 +187,7 @@ See [`.env.example`](.env.example) for the full, current list with local-dev def
 - **`member` cannot be assigned via a group mapping** — enforced at the domain layer before any DB call, so it can't be bypassed by a repository bug.
 - **GM-I1 is mTLS-only** — no RBAC check in-process; the network boundary (service mesh / mTLS) is the control.
 - **Docs surface** carries CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` on every response, and is off by default in production.
-- **Dependency scanning**: `govulncheck` (`make vuln-check`), Trivy CVE scan in CI, Dependabot on the root module and every `third_party/platform-*` module independently.
+- **Dependency scanning**: `govulncheck` (`make vuln-check`), Trivy CVE scan in CI, Dependabot on the root module (including the private `platform-*` modules, via the `github-bcbp` registry credential).
 
 ## CI
 
@@ -235,4 +235,4 @@ make compose-down    # stop and remove containers + volumes
 
 ## License / ownership
 
-Internal BCBP Solutions IAM microservice. Owned by `@bcbp/iam-team` — see [`.github/CODEOWNERS`](.github/CODEOWNERS) for area-specific ownership (event contract, migrations, `third_party/`, `deploy/`).
+Internal BCBP Solutions IAM microservice. Owned by `@bcbp/iam-team` — see [`.github/CODEOWNERS`](.github/CODEOWNERS) for area-specific ownership (event contract, migrations, `deploy/`).

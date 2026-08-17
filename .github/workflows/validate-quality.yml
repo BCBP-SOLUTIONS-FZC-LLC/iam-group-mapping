@@ -40,15 +40,19 @@ jobs:
           cache-dependency-path: |
             go.sum
             go.mod
-            third_party/platform-gincommon/go.sum
-            third_party/platform-pgcommon/go.sum
-            third_party/platform-events/go.sum
 
-      # No private-registry credentials needed: platform-gincommon,
-      # platform-pgcommon, and platform-events are vendored locally under
-      # third_party/ (each its own go.mod, wired via a `replace` directive
-      # in the root go.mod), not fetched from a private module registry.
+      # Store credentials so go mod download can fetch the private BCBP
+      # platform-events/platform-gincommon/platform-pgcommon modules.
+      - name: Configure private module access
+        run: |
+          git config --global credential.helper store
+          echo "https://x-access-token:${{ secrets.GO_PRIVATE_TOKEN }}@github.com" > ~/.git-credentials
+          chmod 600 ~/.git-credentials
+
       - name: Download modules
+        env:
+          GOPRIVATE: github.com/BCBP-SOLUTIONS-FZC-LLC/*
+          GONOSUMDB: github.com/BCBP-SOLUTIONS-FZC-LLC/*
         run: go mod download
 
       - name: Verify modules
@@ -64,7 +68,9 @@ jobs:
 
       # RLS-6 style CI gate: reject any non-LOCAL/non-transaction-scoped
       # write to app.tenant_id in Go/SQL source. The only legitimate way to
-      # bind the GUC is via pgcommon.WithTenantTx, which issues
+      # bind the GUC is via internal/adapter/outbound/postgres.withTenantTx,
+      # which wraps platform-pgcommon's RunInTx + WithGUCSet (PGBouncerMode:
+      # true, see cmd/group-mapping/main.go) — issuing
       # "SELECT set_config('app.tenant_id', $1, true)" — transaction-local
       # (is_local=true) — inside a transaction. A session-scoped SET would
       # persist across pooled backends and leak across tenants under
@@ -76,7 +82,7 @@ jobs:
                    --include='*.go' --include='*.sql' \
                    cmd/ internal/ migrations/ | grep -v 'SET LOCAL' | grep -v 'set_config' || true)
           if [ -n "$hits" ]; then
-            echo "::error::Non-transaction-local SET app.tenant_id detected. Use pgcommon.WithTenantTx, which emits SELECT set_config('app.tenant_id', \$1, true) inside a transaction."
+            echo "::error::Non-transaction-local SET app.tenant_id detected. Use withTenantTx (internal/adapter/outbound/postgres/tenanttx.go), which binds the GUC transaction-locally via platform-pgcommon."
             echo "$hits"
             exit 1
           fi
@@ -84,7 +90,7 @@ jobs:
 
       - name: Format check
         run: |
-          unformatted=$(gofmt -l cmd/ internal/ test/ third_party/)
+          unformatted=$(gofmt -l cmd/ internal/ test/)
           if [ -n "${unformatted}" ]; then
             echo "${unformatted}" | while IFS= read -r f; do
               echo "::error file=${f},title=Format check::Not formatted — run 'make fmt'"

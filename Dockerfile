@@ -22,17 +22,25 @@ ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}
 
 WORKDIR /src
 
+# hadolint ignore=DL3064
+ENV GOPRIVATE="github.com/BCBP-SOLUTIONS-FZC-LLC/*"
+# hadolint ignore=DL3064
+ENV GONOSUMDB="github.com/BCBP-SOLUTIONS-FZC-LLC/*"
+
 # Copy go.mod/go.sum first so dependency resolution is cached independently
 # of application source changes.
 COPY go.mod go.sum ./
 
-# The module's go.mod contains `replace` directives pointing at ./third_party/*
-# (platform-gincommon, platform-pgcommon, platform-events). These are local
-# modules, not fetched from a module proxy, so they must be present in the
-# build context before `go mod download` / `go build` can resolve them.
-COPY third_party/ ./third_party/
-
-RUN go mod download
+# platform-events/platform-gincommon/platform-pgcommon are private
+# github.com/BCBP-SOLUTIONS-FZC-LLC modules — go mod download needs a PAT
+# with read access, passed as a build secret (never baked into a layer):
+#   docker build --secret id=go_private_token,src=<token-file> .
+RUN --mount=type=secret,id=go_private_token \
+    TOKEN=$(cat /run/secrets/go_private_token 2>/dev/null || true) && \
+    if [ -z "$TOKEN" ]; then echo "ERROR: go_private_token secret is missing or empty — pass --secret id=go_private_token,src=<token-file>"; exit 1; fi && \
+    git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/" && \
+    go mod download && \
+    git config --global --unset url."https://x-access-token:${TOKEN}@github.com/".insteadOf
 
 # Now copy the remainder of the source tree.
 COPY . .

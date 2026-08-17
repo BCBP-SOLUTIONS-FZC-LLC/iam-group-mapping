@@ -48,11 +48,19 @@ jobs:
           cache-dependency-path: |
             go.sum
             go.mod
-            third_party/platform-gincommon/go.sum
-            third_party/platform-pgcommon/go.sum
-            third_party/platform-events/go.sum
+
+      # Store credentials so go mod download can fetch the private BCBP
+      # platform-events/platform-gincommon/platform-pgcommon modules.
+      - name: Configure private module access
+        run: |
+          git config --global credential.helper store
+          echo "https://x-access-token:${{ secrets.GO_PRIVATE_TOKEN }}@github.com" > ~/.git-credentials
+          chmod 600 ~/.git-credentials
 
       - name: Download modules
+        env:
+          GOPRIVATE: github.com/BCBP-SOLUTIONS-FZC-LLC/*
+          GONOSUMDB: github.com/BCBP-SOLUTIONS-FZC-LLC/*
         run: go mod download
 
       - name: Verify modules

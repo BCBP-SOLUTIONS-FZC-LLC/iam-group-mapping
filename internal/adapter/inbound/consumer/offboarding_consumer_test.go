@@ -12,8 +12,8 @@ import (
 	"github.com/google/uuid"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 
+	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/consumer"
-	events "github.com/bcbp/platform-events"
 )
 
 // fakeOffboardingService records how many times it was invoked, and for
@@ -62,19 +62,16 @@ func newTestConsumer(svc *fakeOffboardingService, store *fakeIdempotencyStore) *
 	return consumer.NewOffboardingConsumer(svc, store, logger, tracer)
 }
 
-func mustMarshal(t *testing.T, v any) string {
-	b, err := json.Marshal(v)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
+// envelope builds a platform-events Envelope carrying only the fields
+// OffboardingConsumer.Handle actually reads (ID/Type/TenantID) — TenantOffboarded
+// has no additional payload fields (see offboarding_consumer.go).
+func envelope(eventID, eventType, tenantID string) events.Envelope[json.RawMessage] {
+	return events.Envelope[json.RawMessage]{
+		ID:        eventID,
+		Type:      eventType,
+		TenantID:  tenantID,
+		Timestamp: time.Now().UTC(),
 	}
-	return string(b)
-}
-
-type payload struct {
-	EventID    string    `json:"event_id"`
-	EventType  string    `json:"event_type"`
-	TenantID   string    `json:"tenant_id"`
-	OccurredAt time.Time `json:"occurred_at"`
 }
 
 func TestHandle_ProcessesNewEvent(t *testing.T) {
@@ -84,9 +81,8 @@ func TestHandle_ProcessesNewEvent(t *testing.T) {
 
 	eventID := uuid.New()
 	tenantID := uuid.New()
-	body := mustMarshal(t, payload{EventID: eventID.String(), EventType: "TenantOffboarded", TenantID: tenantID.String(), OccurredAt: time.Now()})
 
-	err := c.Handle(context.Background(), events.Message{MessageID: "m1", Body: body, ReceiveCount: 1})
+	err := c.Handle(context.Background(), envelope(eventID.String(), "TenantOffboarded", tenantID.String()))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -105,16 +101,16 @@ func TestHandle_DuplicateEvent_SkipsCascade(t *testing.T) {
 
 	eventID := uuid.New()
 	tenantID := uuid.New()
-	body := mustMarshal(t, payload{EventID: eventID.String(), EventType: "TenantOffboarded", TenantID: tenantID.String(), OccurredAt: time.Now()})
+	env := envelope(eventID.String(), "TenantOffboarded", tenantID.String())
 
 	// First delivery: processes normally.
-	if err := c.Handle(context.Background(), events.Message{MessageID: "m1", Body: body, ReceiveCount: 1}); err != nil {
+	if err := c.Handle(context.Background(), env); err != nil {
 		t.Fatalf("unexpected error on first delivery: %v", err)
 	}
-	// Second delivery of the SAME event_id (e.g. SQS at-least-once
+	// Second delivery of the SAME event id (e.g. SQS at-least-once
 	// redelivery after a successful-but-unacked processing): must not
 	// re-run the cascade.
-	if err := c.Handle(context.Background(), events.Message{MessageID: "m2", Body: body, ReceiveCount: 2}); err != nil {
+	if err := c.Handle(context.Background(), env); err != nil {
 		t.Fatalf("unexpected error on duplicate delivery: %v", err)
 	}
 
@@ -131,9 +127,9 @@ func TestHandle_CascadeFailure_DoesNotMarkProcessed_AllowsRetry(t *testing.T) {
 
 	eventID := uuid.New()
 	tenantID := uuid.New()
-	body := mustMarshal(t, payload{EventID: eventID.String(), EventType: "TenantOffboarded", TenantID: tenantID.String(), OccurredAt: time.Now()})
+	env := envelope(eventID.String(), "TenantOffboarded", tenantID.String())
 
-	err := c.Handle(context.Background(), events.Message{MessageID: "m1", Body: body, ReceiveCount: 1})
+	err := c.Handle(context.Background(), env)
 	if err == nil {
 		t.Fatal("expected error to propagate so the message is left for redelivery")
 	}
@@ -144,7 +140,7 @@ func TestHandle_CascadeFailure_DoesNotMarkProcessed_AllowsRetry(t *testing.T) {
 	// Simulate redelivery (message left on queue since Handle returned an
 	// error): this time the downstream dependency recovers.
 	svc.err = nil
-	err = c.Handle(context.Background(), events.Message{MessageID: "m1", Body: body, ReceiveCount: 2})
+	err = c.Handle(context.Background(), env)
 	if err != nil {
 		t.Fatalf("unexpected error on retry: %v", err)
 	}
@@ -156,29 +152,26 @@ func TestHandle_CascadeFailure_DoesNotMarkProcessed_AllowsRetry(t *testing.T) {
 	}
 }
 
-func TestHandle_MalformedPayload_ReturnsError(t *testing.T) {
+func TestHandle_InvalidEventID_ReturnsError(t *testing.T) {
 	c := newTestConsumer(&fakeOffboardingService{}, newFakeIdempotencyStore())
 
-	err := c.Handle(context.Background(), events.Message{MessageID: "m1", Body: "not json", ReceiveCount: 1})
+	err := c.Handle(context.Background(), envelope("not-a-uuid", "TenantOffboarded", uuid.New().String()))
 	if err == nil {
-		t.Fatal("expected error for malformed message body")
+		t.Fatal("expected error for a malformed envelope id")
 	}
 }
 
 func TestHandle_MissingIdentifiers_ReturnsError(t *testing.T) {
 	c := newTestConsumer(&fakeOffboardingService{}, newFakeIdempotencyStore())
 
-	// An empty string doesn't even parse as a uuid.UUID, so it would be
-	// caught by the JSON-unmarshal-error branch above rather than the
-	// missing-identifiers check this test targets. Use the literal nil
-	// UUID instead: it unmarshals successfully but is still uuid.Nil.
-	body := mustMarshal(t, payload{
-		EventID: "00000000-0000-0000-0000-000000000000", EventType: "TenantOffboarded",
-		TenantID: uuid.New().String(), OccurredAt: time.Now(),
-	})
-	err := c.Handle(context.Background(), events.Message{MessageID: "m1", Body: body, ReceiveCount: 1})
+	// The literal nil UUID parses successfully via uuid.Parse but is still
+	// uuid.Nil, so this exercises the explicit nil check rather than the
+	// parse-error branch covered by TestHandle_InvalidEventID_ReturnsError.
+	err := c.Handle(context.Background(), envelope(
+		"00000000-0000-0000-0000-000000000000", "TenantOffboarded", uuid.New().String(),
+	))
 	if err == nil {
-		t.Fatal("expected error for a nil event_id")
+		t.Fatal("expected error for a nil event id")
 	}
 }
 
@@ -188,8 +181,8 @@ func TestHandle_IsProcessedError_ReturnsError(t *testing.T) {
 	store.isProcessErr = errors.New("idempotency store unavailable")
 	c := newTestConsumer(svc, store)
 
-	body := mustMarshal(t, payload{EventID: uuid.New().String(), EventType: "TenantOffboarded", TenantID: uuid.New().String(), OccurredAt: time.Now()})
-	err := c.Handle(context.Background(), events.Message{MessageID: "m1", Body: body, ReceiveCount: 1})
+	env := envelope(uuid.New().String(), "TenantOffboarded", uuid.New().String())
+	err := c.Handle(context.Background(), env)
 	if err == nil {
 		t.Fatal("expected the IsProcessed error to propagate")
 	}
@@ -205,8 +198,8 @@ func TestHandle_MarkProcessedError_ReturnsError(t *testing.T) {
 	c := newTestConsumer(svc, store)
 
 	eventID := uuid.New()
-	body := mustMarshal(t, payload{EventID: eventID.String(), EventType: "TenantOffboarded", TenantID: uuid.New().String(), OccurredAt: time.Now()})
-	err := c.Handle(context.Background(), events.Message{MessageID: "m1", Body: body, ReceiveCount: 1})
+	env := envelope(eventID.String(), "TenantOffboarded", uuid.New().String())
+	err := c.Handle(context.Background(), env)
 	if err == nil {
 		t.Fatal("expected the MarkProcessed error to propagate so the message is redelivered")
 	}
@@ -222,8 +215,8 @@ func TestHandle_UnknownEventType_Ignored(t *testing.T) {
 	svc := &fakeOffboardingService{}
 	c := newTestConsumer(svc, newFakeIdempotencyStore())
 
-	body := mustMarshal(t, payload{EventID: uuid.New().String(), EventType: "SomethingElse", TenantID: uuid.New().String(), OccurredAt: time.Now()})
-	if err := c.Handle(context.Background(), events.Message{MessageID: "m1", Body: body, ReceiveCount: 1}); err != nil {
+	env := envelope(uuid.New().String(), "SomethingElse", uuid.New().String())
+	if err := c.Handle(context.Background(), env); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(svc.calls) != 0 {

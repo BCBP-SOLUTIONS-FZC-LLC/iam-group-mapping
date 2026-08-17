@@ -2,9 +2,9 @@
 // (internal/core/port.Group*Repository, IdempotencyStore) against
 // PostgreSQL via pgx/v5 and platform-pgcommon's tenant-scoped transaction
 // helper. Every statement runs inside a transaction opened by
-// pgcommon.WithTenantTx, which binds app.tenant_id for that transaction
-// only, so Row-Level Security is enforced on every access path with no
-// exceptions.
+// withTenantTx (see tenanttx.go), which binds app.tenant_id for that
+// transaction only, so Row-Level Security is enforced on every access path
+// with no exceptions.
 package postgres
 
 import (
@@ -15,9 +15,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
-	pgcommon "github.com/bcbp/platform-pgcommon"
 )
 
 // GroupDeptRoleRepository implements port.GroupDeptRoleRepository against
@@ -68,7 +68,7 @@ func deptRoleKey(m domain.GroupDeptRoleMapping) string {
 // GetMappings implements GM-1.
 func (r *GroupDeptRoleRepository) GetMappings(ctx context.Context, tenantID uuid.UUID) ([]domain.GroupDeptRoleMapping, error) {
 	var result []domain.GroupDeptRoleMapping
-	err := pgcommon.WithTenantTx(ctx, r.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, selectDeptRoleMappingsSQL+` WHERE tenant_id = $1 ORDER BY keycloak_group_name`, tenantID)
 		if err != nil {
 			return fmt.Errorf("query group_dept_role_mappings: %w", err)
@@ -85,7 +85,7 @@ func (r *GroupDeptRoleRepository) GetMappings(ctx context.Context, tenantID uuid
 func (r *GroupDeptRoleRepository) ResolveGroups(ctx context.Context, tenantID uuid.UUID, groupNames []string) ([]domain.GroupDeptRoleMapping, error) {
 	lowered := lowerTrim(groupNames)
 	var result []domain.GroupDeptRoleMapping
-	err := pgcommon.WithTenantTx(ctx, r.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, selectDeptRoleMappingsSQL+`
 			WHERE tenant_id = $1 AND lower(keycloak_group_name) = ANY($2)
 			ORDER BY keycloak_group_name`, tenantID, lowered)
@@ -103,7 +103,7 @@ func (r *GroupDeptRoleRepository) ResolveGroups(ctx context.Context, tenantID uu
 // and idempotently, within a single tenant-scoped transaction.
 func (r *GroupDeptRoleRepository) ReplaceMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupDeptRoleMapping) ([]domain.GroupDeptRoleMapping, error) {
 	var result []domain.GroupDeptRoleMapping
-	err := pgcommon.WithTenantTx(ctx, r.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
 		lockRows, err := tx.Query(ctx, selectDeptRoleMappingsSQL+` WHERE tenant_id = $1 FOR UPDATE`, tenantID)
 		if err != nil {
 			return fmt.Errorf("lock current group_dept_role_mappings: %w", err)
@@ -117,11 +117,13 @@ func (r *GroupDeptRoleRepository) ReplaceMappings(ctx context.Context, tenantID 
 		toInsert, toDelete := domain.Reconcile(current, desired, deptRoleKey)
 
 		if len(toDelete) > 0 {
-			ids := make([]uuid.UUID, len(toDelete))
+			// []string + an explicit ::uuid[] cast, not []uuid.UUID: see
+			// group_dept_repository.go's ReplaceMappings for why.
+			ids := make([]string, len(toDelete))
 			for i, m := range toDelete {
-				ids[i] = m.ID
+				ids[i] = m.ID.String()
 			}
-			if _, execErr := tx.Exec(ctx, `DELETE FROM group_dept_role_mappings WHERE id = ANY($1)`, ids); execErr != nil {
+			if _, execErr := tx.Exec(ctx, `DELETE FROM group_dept_role_mappings WHERE id = ANY($1::uuid[])`, ids); execErr != nil {
 				return fmt.Errorf("delete stale group_dept_role_mappings: %w", execErr)
 			}
 		}
@@ -151,7 +153,7 @@ func (r *GroupDeptRoleRepository) ReplaceMappings(ctx context.Context, tenantID 
 // group_dept_role_mappings.
 func (r *GroupDeptRoleRepository) DeleteTenantMappings(ctx context.Context, tenantID uuid.UUID) (int64, error) {
 	var deleted int64
-	err := pgcommon.WithTenantTx(ctx, r.pool, tenantID.String(), func(ctx context.Context, tx pgx.Tx) error {
+	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `DELETE FROM group_dept_role_mappings WHERE tenant_id = $1`, tenantID)
 		if err != nil {
 			return fmt.Errorf("delete group_dept_role_mappings for tenant: %w", err)

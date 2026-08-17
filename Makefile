@@ -162,7 +162,7 @@ fmt:
 	gofmt -s -w .
 
 fmt-check:
-	@unformatted=$$(gofmt -l cmd/ internal/ test/ third_party/ 2>/dev/null); \
+	@unformatted=$$(gofmt -l cmd/ internal/ test/ 2>/dev/null); \
 	if [ -n "$$unformatted" ]; then \
 		echo "FAIL: unformatted files:"; \
 		echo "$$unformatted"; \

@@ -92,9 +92,14 @@ func doRequest(t *testing.T, handler http.Handler, method, path string, body any
 	}
 	req := httptest.NewRequest(method, path, reader)
 	req.Header.Set("Content-Type", "application/json")
+	// gincommon.ProtectedMiddlewares (applied only to the public tenant-admin
+	// group, see router.go) requires both x-user-id and x-tenant-id to be
+	// present even for an authenticated-but-roleless caller (the 403 case);
+	// only doUnauthenticatedRequest below omits every identity header.
+	req.Header.Set("X-User-Id", uuid.NewString())
 	req.Header.Set("X-Tenant-Id", tenantID.String())
 	if roles != "" {
-		req.Header.Set("X-User-Roles", roles)
+		req.Header.Set("X-Tenant-Roles", roles)
 	}
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -437,8 +442,9 @@ func TestParseTenantID_InvalidUUID(t *testing.T) {
 	tenantID := uuid.New()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/not-a-uuid/group-mappings/department-roles", http.NoBody)
+	req.Header.Set("X-User-Id", uuid.NewString())
 	req.Header.Set("X-Tenant-Id", tenantID.String())
-	req.Header.Set("X-User-Roles", "tenant_admin")
+	req.Header.Set("X-Tenant-Roles", "tenant_admin")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
@@ -459,8 +465,9 @@ func TestPutDeptRoleMappings_MalformedJSONBody(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", bytes.NewReader([]byte("{not valid json")))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-User-Id", uuid.NewString())
 	req.Header.Set("X-Tenant-Id", tenantID.String())
-	req.Header.Set("X-User-Roles", "tenant_admin")
+	req.Header.Set("X-Tenant-Roles", "tenant_admin")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
@@ -714,8 +721,9 @@ func TestPutDeptMappings_MalformedJSONBody(t *testing.T) {
 	handler := newTestRouter(t, &fakeService{})
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/departments", bytes.NewReader([]byte("{not valid")))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-User-Id", uuid.NewString())
 	req.Header.Set("X-Tenant-Id", tenantID.String())
-	req.Header.Set("X-User-Roles", "tenant_admin")
+	req.Header.Set("X-Tenant-Roles", "tenant_admin")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
@@ -728,8 +736,9 @@ func TestPutTenantRoleMappings_MalformedJSONBody(t *testing.T) {
 	handler := newTestRouter(t, &fakeService{})
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/tenant-roles", bytes.NewReader([]byte("{not valid")))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-User-Id", uuid.NewString())
 	req.Header.Set("X-Tenant-Id", tenantID.String())
-	req.Header.Set("X-User-Roles", "tenant_admin")
+	req.Header.Set("X-Tenant-Roles", "tenant_admin")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {

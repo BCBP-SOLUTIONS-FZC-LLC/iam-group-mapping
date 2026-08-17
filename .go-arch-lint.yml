@@ -9,14 +9,11 @@ allow:
   # in main.go — keep import-level checks only.
   deepScan: false
 
-# Tests, dev scripts, deploy manifests, and the vendored platform-* stand-ins
-# are not part of the runtime architecture. third_party holds separate Go
-# modules (their own go.mod) consumed only via "replace" — excluding them
-# keeps the linter focused on this module's own layering.
+# Tests, dev scripts, and deploy manifests are not part of the runtime
+# architecture.
 exclude:
   - test
   - scripts
-  - third_party
   - deploy
 
 excludeFiles:

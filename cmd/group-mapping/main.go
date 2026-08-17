@@ -17,8 +17,8 @@ import (
 	"syscall"
 	"time"
 
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/sqs"
+	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"golang.org/x/sync/errgroup"
 
@@ -30,8 +30,6 @@ import (
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/valkey"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/service"
 	"github.com/bcbp/group-mapping-jit-config/internal/observability"
-	events "github.com/bcbp/platform-events"
-	pgcommon "github.com/bcbp/platform-pgcommon"
 )
 
 // buildVersion is stamped at build time via
@@ -67,7 +65,18 @@ func run() error {
 		tel.Shutdown(shutdownCtx)
 	}()
 
-	pgPool, err := pgcommon.NewPool(baseCtx, pgcommon.Config{DSN: cfg.DatabaseURL})
+	// PGBouncerMode:true forces platform-pgcommon to bind RLS GUCs
+	// transaction-locally (set_config(..., true)) rather than session-wide on
+	// every connection acquire — the invariant this service's RLS test suite
+	// (TestRLS_NoGUCLeakageAcrossPooledConnection) depends on, matching the
+	// migrations' own transaction-local set_config calls. GUCProvider reads
+	// the domain.GUCSet bound per tenant-scoped repository call via
+	// withTenantTx (see internal/adapter/outbound/postgres/tenanttx.go).
+	pgPool, err := pgcommon.NewPool(baseCtx, pgcommon.Config{
+		DSN:           cfg.DatabaseURL,
+		GUCProvider:   pgcommon.GUCSetFromContext,
+		PGBouncerMode: true,
+	})
 	if err != nil {
 		return fmt.Errorf("connect to postgres: %w", err)
 	}
@@ -91,7 +100,7 @@ func run() error {
 	deptRoleRepo := postgres.NewGroupDeptRoleRepository(pgPool)
 	tenantRoleRepo := postgres.NewGroupTenantRoleRepository(pgPool)
 	deptRepo := postgres.NewGroupDeptRepository(pgPool)
-	processedEvents := postgres.NewProcessedEventsRepository(pgPool.Raw())
+	processedEvents := postgres.NewProcessedEventsRepository(pgPool)
 
 	groupMappingService := service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, catalogClient, metrics, logger, tel.Tracer)
 	offboardingService := service.NewOffboardingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, metrics, logger, tel.Tracer)
@@ -115,16 +124,17 @@ func run() error {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	awsCfg, err := awsconfig.LoadDefaultConfig(baseCtx, awsconfig.WithRegion(cfg.AWSRegion))
-	if err != nil {
-		return fmt.Errorf("load aws config: %w", err)
-	}
-	sqsClient := sqs.NewFromConfig(awsCfg)
-	queueClient := events.NewSQSQueueClient(sqsClient, cfg.SQSQueueURL)
 	offboardingConsumer := consumeradapter.NewOffboardingConsumer(offboardingService, processedEvents, logger, tel.Tracer)
-	eventsConsumer := events.NewConsumer(queueClient, offboardingConsumer, events.ConsumerConfig{
-		Concurrency: getEnvInt("CONSUMER_CONCURRENCY", 4),
-	}, logger)
+	eventsConsumer, err := events.NewSQSConsumer(events.SQSConfig{
+		QueueURL:    cfg.SQSQueueURL,
+		Region:      cfg.AWSRegion,
+		MaxMessages: 10,
+		WaitSeconds: 20,
+		Logger:      slogEventsLogger{logger},
+	}, offboardingConsumer.Handle, events.WithConcurrency(getEnvInt("CONSUMER_CONCURRENCY", 4)))
+	if err != nil {
+		return fmt.Errorf("create events consumer: %w", err)
+	}
 
 	group, gctx := errgroup.WithContext(baseCtx)
 
@@ -145,7 +155,10 @@ func run() error {
 	})
 
 	group.Go(func() error {
-		return eventsConsumer.Run(gctx)
+		if err := eventsConsumer.Start(gctx); err != nil && !errors.Is(err, context.Canceled) {
+			return fmt.Errorf("events consumer: %w", err)
+		}
+		return nil
 	})
 
 	group.Go(func() error {
@@ -167,11 +180,41 @@ func run() error {
 		if err := metricsServer.Shutdown(shutdownCtx); err != nil { //nolint:contextcheck // see above
 			logger.Error("metrics server shutdown failed", slog.String("error", err.Error()))
 		}
+		if err := eventsConsumer.Stop(); err != nil {
+			logger.Error("events consumer stop failed", slog.String("error", err.Error()))
+		}
 		return nil
 	})
 
 	logger.Info("group-mapping started", slog.String("environment", cfg.Environment), slog.String("build_version", buildVersion))
 	return group.Wait()
+}
+
+// slogEventsLogger adapts *slog.Logger to platform-events' internal
+// port.Logger interface (Debug/Info/Warn/Error(msg string, fields
+// map[string]any)), which uses only exported/built-in types so it's
+// satisfiable from outside the module despite living under internal/.
+type slogEventsLogger struct{ logger *slog.Logger }
+
+func (l slogEventsLogger) log(level slog.Level, msg string, fields map[string]any) {
+	attrs := make([]slog.Attr, 0, len(fields))
+	for k, v := range fields {
+		attrs = append(attrs, slog.Any(k, v))
+	}
+	l.logger.LogAttrs(context.Background(), level, msg, attrs...)
+}
+
+func (l slogEventsLogger) Debug(msg string, fields map[string]any) {
+	l.log(slog.LevelDebug, msg, fields)
+}
+func (l slogEventsLogger) Info(msg string, fields map[string]any) {
+	l.log(slog.LevelInfo, msg, fields)
+}
+func (l slogEventsLogger) Warn(msg string, fields map[string]any) {
+	l.log(slog.LevelWarn, msg, fields)
+}
+func (l slogEventsLogger) Error(msg string, fields map[string]any) {
+	l.log(slog.LevelError, msg, fields)
 }
 
 func newLogger(cfg config) *slog.Logger {

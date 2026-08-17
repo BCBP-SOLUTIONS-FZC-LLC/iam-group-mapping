@@ -16,8 +16,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 	"github.com/bcbp/group-mapping-jit-config/test/testutil"
-	pgcommon "github.com/bcbp/platform-pgcommon"
 )
 
 var (
@@ -48,7 +48,11 @@ func runTestMain(m *testing.M) int {
 	}
 	defer valkeyTeardown()
 
-	pool, err := pgcommon.NewPool(ctx, pgcommon.Config{DSN: pg.AppDSN})
+	pool, err := pgcommon.NewPool(ctx, pgcommon.Config{
+		DSN:           pg.AppDSN,
+		GUCProvider:   pgcommon.GUCSetFromContext,
+		PGBouncerMode: true,
+	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "connect app pool:", err)
 		return 1
