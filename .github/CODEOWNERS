@@ -10,9 +10,6 @@
 # change to the payload shape affects the producer too.
 api/asyncapi.yaml @bcbp/iam-team @bcbp/platform-team
 
-# Public HTTP API contract.
-api/openapi.yaml @bcbp/iam-team
-
 # Generated Swagger docs — output of `make swag` (swaggo/swag), driven by
 # the `// @…` annotations on handlers and this file's general API info
 # block. Reviewers should check `make swag-check` passed rather than

@@ -58,8 +58,7 @@ Base path for tenant-admin endpoints: `/api/v1/tenants/{id}/group-mappings`. `{i
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/`, `/docs` | Landing page linking every doc surface below |
-| `GET` | `/swagger/*any` | Interactive Swagger UI (BCBP dark theme), generated from handler annotations via `make swag` |
-| `GET` | `/openapi.yaml` | Hand-maintained OpenAPI 3.1 spec — source of truth for the REST contract |
+| `GET` | `/swagger/*any` | Interactive Swagger UI (BCBP dark theme), generated from handler annotations via `make swag` — the only REST API doc surface |
 | `GET` | `/asyncapi` | Browsable AsyncAPI event catalog (same theme) — the one event this service consumes |
 | `GET` | `/asyncapi.yaml` | Raw AsyncAPI 3.0 spec |
 

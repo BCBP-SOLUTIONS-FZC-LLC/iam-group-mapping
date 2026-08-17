@@ -512,9 +512,9 @@ The actual concurrency control is the `SELECT ... FOR UPDATE` row lock taken ins
 
 ## Developer tools
 
-- **Swagger UI** at `/swagger/index.html` — BCBP-themed (dark, purple/magenta gradient), generated from handler annotations via `make swag`.
+- **Swagger UI** at `/swagger/index.html` — BCBP-themed (dark, purple/magenta gradient), generated from handler annotations via `make swag`; the only REST API doc surface (no hand-maintained OpenAPI spec).
 - **AsyncAPI event catalog** at `/asyncapi` — same theme, renders the embedded `api/asyncapi.yaml` (the one consumed event, `TenantOffboarded`).
-- **Landing page** at `/` — links to both UIs and the raw specs (`/openapi.yaml`, `/asyncapi.yaml`).
+- **Landing page** at `/` — links to both UIs and the raw AsyncAPI spec (`/asyncapi.yaml`).
 - **`make docs-serve`** — runs the service and prints every doc URL.
 
 ## Documentation assets
@@ -526,4 +526,4 @@ The actual concurrency control is the `SELECT ... FOR UPDATE` row lock taken ins
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Development setup, extending the service, testing, PR process |
 | [CHANGELOG.md](CHANGELOG.md) | Keep a Changelog — required entry under `[Unreleased]` for any change touching `cmd/`, `internal/`, `api/`, or `deploy/` |
 | [docs/architecture/README.md](docs/architecture/README.md) | Index of the Mermaid source files embedded above |
-| [api/openapi.yaml](api/openapi.yaml) / [api/asyncapi.yaml](api/asyncapi.yaml) | Hand-maintained source-of-truth specs, embedded into the binary and served at `/openapi.yaml` / `/asyncapi.yaml` |
+| [api/asyncapi.yaml](api/asyncapi.yaml) | Hand-maintained source-of-truth spec, embedded into the binary and served at `/asyncapi.yaml` — the REST contract has no equivalent; `docs/swagger/` (generated) is the only REST API doc surface |

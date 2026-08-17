@@ -526,8 +526,8 @@ tags:
 securityDefinitions:
   BearerAuth:
     description: JWT bearer token, already validated by the upstream API gateway.
-      The gateway forwards the caller's tenant ID, user ID, and roles via X-Tenant-Id/X-User-Id/X-User-Roles;
-      RequireRoles enforces tenant_admin or owner on every GM-1..GM-6 route.
+      The gateway forwards the caller's tenant ID, user ID, and roles via x-tenant-id/x-user-id/x-tenant-roles;
+      requireRoles enforces tenant_admin or owner on every GM-1..GM-6 route.
     in: header
     name: Authorization
     type: apiKey

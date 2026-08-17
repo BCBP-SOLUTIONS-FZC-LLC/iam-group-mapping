@@ -37,10 +37,9 @@ Provide a clear description of the changes.
 - [ ] No secrets or DSNs hardcoded
 
 ### API Contract
-- [ ] `api/openapi.yaml` updated if a GM-1..GM-6 or GM-I1 request/response shape changed
 - [ ] `api/asyncapi.yaml` updated if the consumed `TenantOffboarded` payload changed
-- [ ] Swagger docs regenerated if handler annotations changed (`make swag` — `docs/swagger/` committed)
-- [ ] `make docs-sync` run if `api/openapi.yaml` or `api/asyncapi.yaml` changed (keeps the embedded copies under `internal/adapter/inbound/http/` current)
+- [ ] Swagger docs regenerated if a GM-1..GM-6/GM-I1 request/response shape or handler annotation changed (`make swag` — `docs/swagger/` committed; this is the only REST API doc surface)
+- [ ] `make docs-sync` run if `api/asyncapi.yaml` changed (keeps the embedded copy under `internal/adapter/inbound/http/` current)
 
 ### Database / Migrations
 - [ ] New migrations have matching `.up.sql` and `.down.sql`

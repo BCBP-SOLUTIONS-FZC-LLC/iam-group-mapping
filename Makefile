@@ -145,7 +145,7 @@ help:
 	@echo "  make docs-sync       - re-copy api/*.yaml into internal/adapter/inbound/http/ for //go:embed"
 	@echo "  make swag            - regenerate docs/swagger/ from handler annotations"
 	@echo "  make swag-check      - fail if Swagger regeneration would change docs/swagger/ (CI drift gate)"
-	@echo "  make docs-serve      - run the service and print the doc URLs (/, /swagger, /openapi.yaml, /asyncapi.yaml)"
+	@echo "  make docs-serve      - run the service and print the doc URLs (/, /swagger, /asyncapi.yaml)"
 	@echo "  make godoc           - serve local godoc/pkgsite at http://localhost:8080"
 	@echo "  make pin-base-images - fetch + pin SHA digests for Dockerfile base images"
 	@echo "  make generate        - run any go:generate directives (currently none)"
@@ -308,28 +308,25 @@ migrate-create:
 # -----------------------------
 # DOCS
 # -----------------------------
-# Both OpenAPI and AsyncAPI specs are hand-maintained under api/. The service
-# binary embeds them via //go:embed (internal/adapter/inbound/http/{openapi,
-# asyncapi}.yaml — copies of the source-of-truth files under api/) and serves:
+# The AsyncAPI spec is hand-maintained under api/. The service binary
+# embeds it via //go:embed (internal/adapter/inbound/http/asyncapi.yaml — a
+# copy of the source-of-truth file under api/) and serves:
 #   /              landing page (linking every doc surface)
 #   /docs          same landing page
-#   /swagger       Swagger UI rendering handler-annotation-generated docs (REST — Try it out enabled)
-#   /openapi.yaml  raw hand-maintained OpenAPI 3.1 spec
+#   /swagger       Swagger UI rendering handler-annotation-generated docs (REST — Try it out enabled; the only REST API doc surface)
 #   /asyncapi.yaml raw hand-maintained AsyncAPI 3.0 spec (receive-only — TenantOffboarded)
 #
-# `make docs-sync` re-copies api/*.yaml into internal/adapter/inbound/http/ so
-# the embed stays current after editing api/openapi.yaml or api/asyncapi.yaml.
+# `make docs-sync` re-copies api/asyncapi.yaml into internal/adapter/inbound/http/
+# so the embed stays current after editing it.
 docs-sync:
-	@echo "Syncing api/*.yaml → internal/adapter/inbound/http/ (for //go:embed)"
-	@cp api/openapi.yaml internal/adapter/inbound/http/openapi.yaml
+	@echo "Syncing api/asyncapi.yaml → internal/adapter/inbound/http/ (for //go:embed)"
 	@cp api/asyncapi.yaml internal/adapter/inbound/http/asyncapi.yaml
 	@echo "Done."
 
 # swag: generate the Swagger 2.0 spec from // @… annotations on handlers
 # under cmd/group-mapping and internal/adapter/inbound/http, served
-# interactively at /swagger via gin-swagger. This is layered on top of —
-# not a replacement for — the hand-maintained OpenAPI 3.1 spec at
-# api/openapi.yaml, which stays the source of truth for the REST contract.
+# interactively at /swagger via gin-swagger — the only REST API doc surface
+# this service exposes (there is no hand-maintained OpenAPI spec).
 # The output under docs/swagger/ is checked into the repo; CI's swag-check
 # target fails a PR whose annotations drift from what's on disk.
 swag:
@@ -349,8 +346,7 @@ swag-check:
 docs-serve: run
 	@echo "Docs will be available at:"
 	@echo "  http://localhost:$${HTTP_PORT:-8080}/            — landing page"
-	@echo "  http://localhost:$${HTTP_PORT:-8080}/swagger      — Swagger UI (REST API)"
-	@echo "  http://localhost:$${HTTP_PORT:-8080}/openapi.yaml — raw OpenAPI 3.1 spec"
+	@echo "  http://localhost:$${HTTP_PORT:-8080}/swagger      — Swagger UI (REST API, the only REST doc surface)"
 	@echo "  http://localhost:$${HTTP_PORT:-8080}/asyncapi.yaml — raw AsyncAPI 3.0 spec"
 
 # -----------------------------

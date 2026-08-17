@@ -4,11 +4,11 @@
 // tag descriptions. Per-handler `// @…` annotations live next to each
 // handler function under internal/adapter/inbound/http/.
 //
-// This is a generated-docs surface layered on top of the hand-maintained
-// api/openapi.yaml (OpenAPI 3.1) and api/asyncapi.yaml — those two remain
-// the source of truth for the contract; this Swagger 2.0 spec exists so
-// /swagger serves an interactive, "Try it out"-capable UI without vendoring
-// swagger-ui assets by hand. Regenerate with:
+// This Swagger 2.0 spec is the only generated/served REST API doc surface
+// (api/asyncapi.yaml remains hand-maintained and is the source of truth for
+// the one event this service consumes); /swagger serves an interactive,
+// "Try it out"-capable UI without vendoring swagger-ui assets by hand.
+// Regenerate with:
 //
 //	make swag
 //
@@ -36,7 +36,7 @@
 // @securityDefinitions.apikey BearerAuth
 // @in                         header
 // @name                       Authorization
-// @description                JWT bearer token, already validated by the upstream API gateway. The gateway forwards the caller's tenant ID, user ID, and roles via X-Tenant-Id/X-User-Id/X-User-Roles; RequireRoles enforces tenant_admin or owner on every GM-1..GM-6 route.
+// @description                JWT bearer token, already validated by the upstream API gateway. The gateway forwards the caller's tenant ID, user ID, and roles via x-tenant-id/x-user-id/x-tenant-roles; requireRoles enforces tenant_admin or owner on every GM-1..GM-6 route.
 //
 // @tag.name         department-roles
 // @tag.description  GM-1/GM-2 — group→role_code mappings (department-scoped roles)

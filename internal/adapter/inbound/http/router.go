@@ -186,13 +186,13 @@ func NewRouter(
 	engine.GET("/healthz", hc.healthz)
 	engine.GET("/readyz", hc.readyz)
 
-	// Docs surface: a landing page linking both spec formats, the raw
-	// hand-maintained specs, and an interactive Swagger UI (custom BCBP
-	// theme) generated from handler annotations (see
-	// cmd/group-mapping/swagger_info.go, `make swag`). None of it carries
-	// RBAC — it's documentation, not data — but in production it's off by
-	// default (DocsConfig.Enabled) and, if DOCS_AUTH_TOKEN is set, gated
-	// behind a bearer token so it isn't exposed to the open internet.
+	// Docs surface: a landing page linking an interactive Swagger UI
+	// (custom BCBP theme) generated from handler annotations (see
+	// cmd/group-mapping/swagger_info.go, `make swag`) — the only REST API
+	// doc surface — plus the hand-maintained raw AsyncAPI spec. None of it
+	// carries RBAC — it's documentation, not data — but in production it's
+	// off by default (DocsConfig.Enabled) and, if DOCS_AUTH_TOKEN is set,
+	// gated behind a bearer token so it isn't exposed to the open internet.
 	if docs.active() {
 		secHeaders := func(c *gin.Context) {
 			c.Header("X-Frame-Options", "DENY")
@@ -223,7 +223,6 @@ func NewRouter(
 		asyncCatalog := &asyncAPICatalogHandler{environment: docs.Environment}
 		engine.GET("/", secHeaders, authMiddleware, serveDocsLandingPage)
 		engine.GET("/docs", secHeaders, authMiddleware, serveDocsLandingPage)
-		engine.GET("/openapi.yaml", secHeaders, authMiddleware, serveOpenAPISpec)
 		engine.GET("/asyncapi", secHeaders, authMiddleware, asyncCatalog.handle)
 		engine.GET("/asyncapi.yaml", secHeaders, authMiddleware, serveAsyncAPISpec)
 		engine.GET("/swagger/*any", secHeaders, authMiddleware, func(c *gin.Context) {

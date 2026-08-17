@@ -27,9 +27,10 @@ matching `## [X.Y.Z]` section before a version tag can be released.
 
 ### Added
 - Interactive API docs: a landing page (`/`, `/docs`), Swagger UI at
-  `/swagger` generated from handler annotations via `swag`, and raw spec
-  endpoints `/openapi.yaml` / `/asyncapi.yaml` serving the hand-maintained
-  specs under `api/`.
+  `/swagger` generated from handler annotations via `swag` (the only REST
+  API doc surface — there is no hand-maintained OpenAPI spec), and a raw
+  spec endpoint at `/asyncapi.yaml` serving the hand-maintained AsyncAPI
+  spec under `api/`.
 - `make swag` / `make swag-check` / `make docs-sync` targets; CI now
   regenerates and drift-checks `docs/swagger/` on every PR.
 - Browsable AsyncAPI event catalog at `/asyncapi` — same BCBP dark theme,

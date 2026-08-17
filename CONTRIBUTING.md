@@ -43,15 +43,13 @@ internal/
     http/             ← Gin handlers, router, docs surface (Swagger theme, AsyncAPI catalog, landing page)
     consumer/         ← OffboardingConsumer — the service's ONLY event-driven behavior
   adapter/outbound/
-    postgres/         ← Repository implementations, all through pgcommon.WithTenantTx
+    postgres/         ← Repository implementations, all through withTenantTx (platform-pgcommon's RunInTx + WithGUCSet)
     valkey/           ← Cache adapter (go-redis/v9) — gm:departments, gm:mappings:{tenant}:local
     catalogclient/    ← Catalog Service HTTP client (GM-4 department validation)
 internal/observability/ ← OTel metrics + shared slog field-name constants
-api/openapi.yaml       ← OpenAPI 3.1 REST contract (hand-maintained, source of truth)
-api/asyncapi.yaml       ← AsyncAPI 3.0 events contract (the one consumed event)
-docs/swagger/           ← Auto-generated Swagger 2.0 spec (make swag)
+api/asyncapi.yaml       ← AsyncAPI 3.0 events contract (the one consumed event; hand-maintained, source of truth)
+docs/swagger/           ← Auto-generated Swagger 2.0 spec (make swag) — the only REST API doc surface
 migrations/             ← golang-migrate SQL, monotonically numbered
-third_party/            ← Vendored stand-ins for platform-gincommon / platform-pgcommon / platform-events
 test/                   ← All tests live here, not beside production code, except unit tests
 ```
 
@@ -152,7 +150,7 @@ When your change touches a public contract or internal data flow, update the fol
 | Changed request/write flow | `ARCHITECTURE.md` sequence diagram + the matching `docs/architecture/mermaid/*.mmd` source |
 | New or renamed package | `ARCHITECTURE.md` layer model + `docs/architecture/mermaid/layer-model.mmd` |
 | Changed event contract | `api/asyncapi.yaml` · run `make docs-sync` · confirm the AsyncAPI catalog renders correctly (`make run`, open `http://localhost:8080/asyncapi`) |
-| Changed REST contract | `api/openapi.yaml` · run `make docs-sync` |
+| Changed REST contract | Update the handler's Swaggo annotation · run `make swag` (there is no hand-maintained OpenAPI spec) |
 | New environment variable | `.env.example` (inline comment) · `README.md` Environment variables table · `config.go` |
 | New repository migration | `CHANGELOG.md` `[Unreleased]` with a short schema-change description |
 
@@ -174,7 +172,7 @@ Base new branches off the latest `main`.
 - [ ] New exported symbols have godoc comments
 - [ ] New behavior is covered by tests in the appropriate layer
 - [ ] `make swag-check` passes (or `make swag` run and `docs/swagger/` committed) if any handler annotation changed
-- [ ] `make docs-sync` run if `api/openapi.yaml` or `api/asyncapi.yaml` changed
+- [ ] `make docs-sync` run if `api/asyncapi.yaml` changed
 - [ ] `CHANGELOG.md` `[Unreleased]` section updated
 - [ ] Documentation update checklist above reviewed
 - [ ] No new cross-tenant data paths — RLS policy tests added or updated in `test/rls/` if applicable

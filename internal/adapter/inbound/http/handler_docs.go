@@ -7,26 +7,17 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// openapi.yaml and asyncapi.yaml here are copies of the hand-maintained
-// source-of-truth files under api/, kept in sync by `make docs-sync`. They
-// are embedded (rather than read from disk at startup) so the served spec
-// always matches exactly what was compiled into the running binary — no
-// risk of a stale file on a mounted volume drifting from the image.
+// asyncapi.yaml here is a copy of the hand-maintained source-of-truth file
+// under api/, kept in sync by `make docs-sync`. It is embedded (rather than
+// read from disk at startup) so the served spec always matches exactly what
+// was compiled into the running binary — no risk of a stale file on a
+// mounted volume drifting from the image. The REST contract has no
+// equivalent hand-maintained spec — the generated Swagger 2.0 spec served
+// interactively at /swagger (see cmd/group-mapping/swagger_info.go) is the
+// only REST API doc surface.
 //
-//go:embed openapi.yaml
-var openapiSpec []byte
-
 //go:embed asyncapi.yaml
 var asyncapiSpec []byte
-
-// serveOpenAPISpec returns the raw, hand-maintained OpenAPI 3.1 spec —
-// the source of truth for the public/internal REST contract. This is a
-// richer document than the Swagger 2.0 spec swag generates from handler
-// annotations (served interactively at /swagger); this endpoint exists for
-// tooling that wants the full OpenAPI 3.1 description directly.
-func serveOpenAPISpec(c *gin.Context) {
-	c.Data(http.StatusOK, "application/yaml; charset=utf-8", openapiSpec)
-}
 
 // serveAsyncAPISpec returns the raw AsyncAPI 3.0 spec documenting the one
 // event this service ever consumes (TenantOffboarded). This service
@@ -56,8 +47,7 @@ const docsLandingPageHTML = `<!doctype html>
   <h1>group-mapping-jit-config</h1>
   <p class="lead">System of record for group_dept_role_mappings, group_tenant_role_mappings, and group_dept_mappings. Stores no memberships, makes no authorization decisions, publishes zero events.</p>
   <ul>
-    <li><a href="/swagger/index.html">Swagger UI</a><span class="tag">REST — try it out</span><br>Interactive docs for GM-1..GM-6 and GM-I1, generated from handler annotations.</li>
-    <li><a href="/openapi.yaml">/openapi.yaml</a><span class="tag">REST — raw spec</span><br>Hand-maintained OpenAPI 3.1 spec — the source of truth for the REST contract.</li>
+    <li><a href="/swagger/index.html">Swagger UI</a><span class="tag">REST — try it out</span><br>Interactive docs for GM-1..GM-6 and GM-I1, generated from handler annotations — the only REST API doc surface.</li>
     <li><a href="/asyncapi">Event catalog</a><span class="tag">Events — browsable</span><br>Interactive catalog of the one event this service ever consumes (<code>TenantOffboarded</code>). This service publishes nothing.</li>
     <li><a href="/asyncapi.yaml">/asyncapi.yaml</a><span class="tag">Events — raw spec</span><br>The underlying AsyncAPI 3.0 spec, as YAML.</li>
   </ul>

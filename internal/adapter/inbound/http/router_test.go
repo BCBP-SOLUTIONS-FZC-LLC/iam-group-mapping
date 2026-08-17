@@ -492,7 +492,7 @@ func TestDocsSurface_DisabledInProductionByDefault(t *testing.T) {
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
 	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, metrics, logger, tracer, httpadapter.DocsConfig{Environment: "production"})
 
-	for _, path := range []string{"/", "/docs", "/openapi.yaml", "/asyncapi", "/asyncapi.yaml", "/swagger/index.html"} {
+	for _, path := range []string{"/", "/docs", "/asyncapi", "/asyncapi.yaml", "/swagger/index.html"} {
 		rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, path)
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("expected %s to be unregistered (404) when docs are disabled in production, got %d", path, rec.Code)
@@ -556,14 +556,16 @@ func TestDocsLandingPage(t *testing.T) {
 func TestRawSpecs_ServedVerbatim(t *testing.T) {
 	handler := newTestRouter(t, &fakeService{})
 
-	rec := doUnauthenticatedRequest(handler, http.MethodGet, "/openapi.yaml")
-	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("openapi:")) {
-		t.Fatalf("expected the raw OpenAPI spec, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	rec = doUnauthenticatedRequest(handler, http.MethodGet, "/asyncapi.yaml")
+	rec := doUnauthenticatedRequest(handler, http.MethodGet, "/asyncapi.yaml")
 	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("asyncapi:")) {
 		t.Fatalf("expected the raw AsyncAPI spec, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// The REST contract has no hand-maintained raw spec anymore — the
+	// generated Swagger UI at /swagger is the only REST API doc surface.
+	rec = doUnauthenticatedRequest(handler, http.MethodGet, "/openapi.yaml")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected /openapi.yaml to be unregistered, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
