@@ -503,6 +503,7 @@ The actual concurrency control is the `SELECT ... FOR UPDATE` row lock taken ins
 | Threat | Mitigation |
 |---|---|
 | Cross-tenant data read/write via a bug that forgets a `WHERE tenant_id = ?` clause | PostgreSQL RLS with `FORCE ROW LEVEL SECURITY`, fail-closed GUC binding — the database enforces isolation independent of application code |
+| An authenticated `tenant_admin`/`owner` for tenant A reading or writing tenant B's mappings by naming tenant B in the `:id` path parameter | `requireOwnTenant` middleware (`router.go`) rejects with `403 forbidden` unless `rc.TenantID` (gateway-verified) equals `:id`, before RLS ever binds a GUC — RLS enforces whatever tenant id it's given, so this check has to happen first (LLD GM-D9, §5.2/§10.1/§10.4) |
 | A pooled connection (PgBouncer) leaking one tenant's GUC into the next tenant's transaction | `SELECT set_config(..., true)` binds the GUC as transaction-local, not session-local; verified by `TestRLS_NoGUCLeakageAcrossPooledConnection` |
 | Privilege escalation via the runtime DB role | `group_mapping_app` created `NOBYPASSRLS`; PR checklist requires confirming no migration widens this |
 | Escalating a group mapping to grant membership | `role_code = "member"` is rejected at the domain-validation layer, before any DB call |

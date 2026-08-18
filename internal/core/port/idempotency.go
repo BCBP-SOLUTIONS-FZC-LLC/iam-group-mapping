@@ -2,7 +2,6 @@ package port
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
 )
@@ -21,13 +20,17 @@ import (
 // would be silently skipped on redelivery. Checking first and marking last
 // avoids that: a crash mid-cascade simply leaves the event unmarked, so
 // redelivery reruns the (idempotent) cascade to completion.
+//
+// The underlying table's retention window (8 days) is enforced by a
+// separate, periodic CleanupExpired call (see
+// postgres.ProcessedEventsRepository), not a parameter here — this port
+// only covers the per-event read/write path a consumer needs.
 type IdempotencyStore interface {
 	// IsProcessed reports whether eventID has already been recorded as
 	// successfully processed.
 	IsProcessed(ctx context.Context, eventID uuid.UUID) (bool, error)
 
-	// MarkProcessed records eventID as successfully processed. retention
-	// controls how long the record is kept before it becomes eligible for
-	// cleanup. Safe to call more than once for the same eventID.
-	MarkProcessed(ctx context.Context, eventID uuid.UUID, eventType string, retention time.Duration) error
+	// MarkProcessed records eventID as successfully processed. Safe to
+	// call more than once for the same eventID.
+	MarkProcessed(ctx context.Context, eventID uuid.UUID) error
 }

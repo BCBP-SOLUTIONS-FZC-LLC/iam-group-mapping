@@ -8,12 +8,14 @@ CREATE TABLE group_dept_mappings (
     tenant_id           uuid NOT NULL,
     keycloak_group_name text NOT NULL CHECK (keycloak_group_name <> ''),
     department_id       uuid NOT NULL,
-    record_version      integer NOT NULL DEFAULT 1,
+    record_version      bigint NOT NULL DEFAULT 1,
     created_at          timestamptz NOT NULL DEFAULT now(),
     updated_at          timestamptz NOT NULL DEFAULT now(),
 
     CONSTRAINT uq_group_dept_mapping
-        UNIQUE (tenant_id, keycloak_group_name, department_id)
+        UNIQUE (tenant_id, keycloak_group_name, department_id),
+    CONSTRAINT group_dept_mappings_record_version_positive
+        CHECK (record_version > 0)
 );
 
 CREATE INDEX idx_gdm_tenant ON group_dept_mappings (tenant_id);

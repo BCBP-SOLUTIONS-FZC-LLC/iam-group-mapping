@@ -10,6 +10,28 @@ matching `## [X.Y.Z]` section before a version tag can be released.
 
 ## [Unreleased]
 
+### Added
+- `requireJSONContentType` middleware on GM-2/GM-4/GM-5/GM-I1: rejects
+  POST/PUT/PATCH requests carrying a body whose `Content-Type` isn't
+  `application/json` with `415 unsupported_media_type`, matching the
+  sibling `iam-user-profile` service's `RequireJSONContentType`. Gin's own
+  `ShouldBindJSON` never checks `Content-Type` — it will happily decode a
+  JSON body sent as e.g. `text/plain` — so this closes a real (if minor)
+  input-validation gap found during a production-readiness review.
+
+### Fixed
+- Synced `deploy/helm/group-mapping/templates/prometheusrule.yaml` with
+  `deploy/monitoring/app-alerts.yml`, its documented source of truth —
+  the two had drifted: the deployed PrometheusRule was missing
+  `GroupMappingCriticalLatency` (p99 > 10s) and
+  `GroupMappingOffboardingDLQGrowing` (SQS DLQ depth > 0) entirely, meaning
+  a growing dead-letter queue had no cluster-native alert; every
+  `runbook:` annotation was also missing; and severity/label taxonomy had
+  diverged (e.g. `GroupMappingOffboardingCascadeFailing` was
+  `severity: page` / `service: group-mapping-jit-config` in the flat file
+  but `severity: critical` / `team: platform` in the Helm template for the
+  identical alert). All three now match exactly.
+
 ### Testing
 - Statement coverage raised from ~56% to 97.8% across every package:
   new unit tests for the AsyncAPI catalog renderer, the full docs/RBAC
@@ -54,7 +76,78 @@ matching `## [X.Y.Z]` section before a version tag can be released.
   tooling-free note for the consumer side only. See ARCHITECTURE.md
   § Event consumer flow → Schema dependency on the producer.
 
+### Changed
+- Tracing bootstrap now delegates to `platform-gincommon`'s `InitTracing`
+  (OTLP/gRPC) instead of a hand-rolled `sdktrace.TracerProvider` +
+  `otlptracehttp` setup in `cmd/group-mapping/telemetry.go` — matching the
+  sibling `iam-user-profile` service's own `gincommon.InitTracingFromEnv()`
+  call. As a side effect this also fixes a latent bug: nothing previously
+  called `otel.SetTextMapPropagator`, so the global propagator was the
+  OTel default no-op — meaning incoming trace context via `otelgin` and the
+  outbound `traceparent` injection just added to `catalogclient` were both
+  silently inert. Gincommon's bootstrap installs a real W3C
+  traceparent/baggage propagator, fixing both. Metrics are unaffected —
+  gincommon has no OTel `MeterProvider`/Prometheus bootstrap of its own, so
+  this service still builds its own for `/metrics`.
+  - `OTEL_EXPORTER_OTLP_ENDPOINT` changes from an HTTP URL on port 4318 to
+    a bare `host:port` on port 4317 (gRPC) — `otlptracegrpc.WithEndpoint`
+    rejects a `http://` scheme prefix. Updated in `values.yaml`,
+    `.env.example`, `docker-compose.yml`, and the egress `NetworkPolicy`.
+  - Added `OTEL_EXPORTER_OTLP_INSECURE=true` and
+    `OTEL_TRACES_SAMPLER_RATIO=1` everywhere the endpoint is set, to
+    preserve this service's previous plaintext/always-sample behavior —
+    gincommon's own defaults are TLS and 10%-sampled outside
+    `APP_ENV=dev`, which would otherwise silently drop 90% of traces and
+    fail every export against the in-cluster collector's plaintext
+    listener.
+  - This also fixed a previously-dead config value: `cfg.OTELExporterOTLPEndpoint`
+    was loaded but never read (the old exporter picked up
+    `OTEL_EXPORTER_OTLP_ENDPOINT` from the process environment directly);
+    it's now passed explicitly into `gincommon.InitTracing`.
+
 ### Fixed
+- Removed a second leftover `SQS_DLQ_URL` reference in `docker-compose.yml`
+  (the config field itself was already removed from `config.go` earlier;
+  this dev-stack env var was simply never read).
+- Closed three shared-library usage gaps found during an audit of how this
+  service consumes `platform-pgcommon`, `platform-gincommon`, and
+  `platform-events`:
+  - `pgcommon.Config` now sets `Tracer` (an `otelPgcommonTracer` adapter
+    wrapping `tel.Tracer`, see `cmd/group-mapping/main.go`), activating
+    pgcommon's own per-query `db.query` OTel spans and
+    `pgcommon_query_total`/`pgcommon_query_duration_seconds` Prometheus
+    metrics — previously every Postgres call was invisible to both. Setting
+    `Config.Logger` for pgcommon's built-in slow-query log is not possible
+    from outside the module: v1.1.2's `port.Logger` takes an unexported
+    `port.Field` in its method signature, so no external package can
+    construct a conforming value (confirmed by inspecting the module; the
+    only real implementation is a test-only mock). This is a
+    `platform-pgcommon` API gap, not something fixable here.
+  - Added `gincommon.TimeoutMiddleware(15s)` to both the public GM-1..GM-6
+    and internal GM-I1 route groups (`internal/adapter/inbound/http/router.go`),
+    so a slow Postgres/Valkey/Catalog Service call is cancelled and answered
+    with an explicit 503 well under the HTTP server's 30s `WriteTimeout`,
+    instead of running for the server's whole write budget.
+  - `catalogclient.Client` now injects the W3C `traceparent` header (and
+    baggage) into its outbound Catalog Service requests
+    (`injectTraceContext`, `internal/adapter/outbound/catalogclient/client.go`)
+    — previously the client-side span it started never linked to the
+    Catalog Service's own server-side trace, producing two disconnected
+    traces for every department-validation call.
+- **Security:** closed a cross-tenant authorization gap in GM-1..GM-6
+  (LLD amendment GM-D9, §5.2/§10.1/§10.4): an authenticated `tenant_admin`
+  or `owner` for one tenant could read or overwrite *another* tenant's
+  group mappings by naming that tenant's UUID in the `:id` path parameter
+  — the handler layer checked the caller's role but never checked that
+  the caller's own tenant (`rc.TenantID`, from the gateway-verified
+  `x-tenant-id`) matched the tenant being acted on. RLS enforces isolation
+  against whatever GUC it's given; it has no way to detect that the given
+  tenant id came from an untrusted URL segment rather than the caller's
+  identity. Fixed with a new `requireOwnTenant` middleware, layered after
+  the existing role check, returning the same `403 forbidden` a role
+  mismatch would (so the response never discloses which check failed).
+  Deliberately not applied to GM-I1 (mesh-only, no per-caller tenant
+  concept). Found by a post-implementation production-readiness audit.
 - Brought the GM-1..GM-6 request/response DTOs, the
   `group_dept_role_mappings` / `group_tenant_role_mappings` /
   `group_dept_mappings` schema, and the Catalog Service integration into
@@ -75,6 +168,45 @@ matching `## [X.Y.Z]` section before a version tag can be released.
   was a real interoperability blocker, since sibling services (e.g.
   `iam-org-membership`) built their clients against the approved LLD
   rather than this drifted implementation.
+- Aligned several remaining implementation details with sibling-service
+  precedent (`iam-catalog-admin`, `iam-org-membership`, `iam-tender-acl`)
+  found during a follow-up production-readiness pass:
+  - `record_version` is now `bigint` with a `CHECK (record_version > 0)`
+    constraint on all three mapping tables, matching `iam-catalog-admin`'s
+    `departments`/`plans` tables and the LLD's literal DDL (was `integer`,
+    no check — functionally inert but a real deviation).
+  - `PGBouncerMode` is now driven by `PG_BOUNCER_MODE` (default `true`,
+    matching this service's existing safe default — see
+    `cmd/group-mapping/config.go` for why that default deliberately
+    differs from `platform-pgcommon`'s own library default of `false`),
+    rather than hardcoded, matching the `PG_BOUNCER_MODE` pattern in
+    `iam-catalog-admin`.
+  - `processed_events` now uses a composite `(event_id, consumer)` primary
+    key, matching `iam-org-membership`'s real schema, so a second consumer
+    of the same queue (if one is ever added) cannot collide on another
+    consumer's dedup entries. Retention moved from a per-row `expires_at`
+    to batched-delete pruning against `processed_at`
+    (`ProcessedEventsRepository.CleanupExpired`, now parameterized by
+    retention duration); `IdempotencyStore.MarkProcessed` no longer takes
+    `eventType`/`retention` params, since both are now handled elsewhere.
+  - The SQS consumer now sets `events.WithMaxReceiveCount(5)` and a
+    `WithDeadLetterHandler` that only logs (matching `iam-tender-acl`'s
+    consumer options) — deliberately always returns an error rather than
+    `nil`, so it stays observability-only and never deletes a poison
+    message itself, leaving SQS's own redrive-to-DLQ policy as the sole
+    mechanism that moves messages to the DLQ. `WithVisibilityTimeout` was
+    considered but not added: no sibling service sets it and no reviewed
+    value exists, so the library default stands.
+  - Removed the dead `SQS_DLQ_URL` config value (loaded, never used — the
+    DLQ is configured entirely via the source queue's SQS redrive policy).
+  - Added a `preStop` lifecycle hook (`preStopSleepSeconds`, default 5s)
+    to `deployment.yaml`, closing a small window during rolling updates
+    where a pod could receive SIGTERM and start draining before the
+    Service's endpoint list finished propagating its removal.
+    `terminationGracePeriodSeconds` raised 75s → 80s to keep covering the
+    full shutdown chain with the new sleep included. Neither
+    `iam-catalog-admin` nor `iam-org-membership` has this hook yet; this
+    is a new pattern, not a ported one.
 
 ### Documentation
 - `ARCHITECTURE.md`, matching the sibling `iam-user-profile` service's

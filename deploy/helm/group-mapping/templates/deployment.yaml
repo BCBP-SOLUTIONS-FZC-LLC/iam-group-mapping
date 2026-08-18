@@ -56,6 +56,17 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
+          lifecycle:
+            preStop:
+              exec:
+                # Kubernetes removes a terminating pod from the Service's
+                # endpoint list asynchronously with sending SIGTERM — this
+                # sleep buys that propagation time before the app's own
+                # graceful-shutdown sequence (cmd/group-mapping/main.go)
+                # starts, so in-flight traffic has a much smaller window to
+                # land on a pod that's already draining. Runs before
+                # SIGTERM and counts against terminationGracePeriodSeconds.
+                command: ["sleep", {{ .Values.preStopSleepSeconds | default 5 | quote }}]
           ports:
             - name: http
               containerPort: {{ .Values.service.httpPort }}

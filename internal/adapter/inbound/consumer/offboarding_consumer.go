@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"time"
 
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/trace"
@@ -25,12 +24,13 @@ import (
 // (group_mapping_tenant_offboarding_cascade_total) are recorded by
 // internal/core/service.OffboardingService, not here — this adapter only
 // dedups and delegates.
-
-// ProcessedEventRetention is how long a processed_events row is kept
-// before it becomes eligible for cleanup (see LLD EVENTS section: 8 days),
-// matching the SQS DLQ's own message retention so a dedup record never
-// expires while a redelivery could still plausibly arrive.
-const ProcessedEventRetention = 8 * 24 * time.Hour
+//
+// processed_events' 8-day retention (LLD EVENTS section, matching the SQS
+// DLQ's own message retention so a dedup record never expires while a
+// redelivery could still plausibly arrive) is enforced by a periodic
+// batched-delete sweep against processed_at, not a per-row expiry — see
+// the processedEventRetention constant and CleanupExpired call in
+// cmd/group-mapping/main.go, not here at MarkProcessed time.
 
 const tenantOffboardedEventType = "TenantOffboarded"
 
@@ -108,7 +108,7 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 		return fmt.Errorf("offboardingconsumer: handle tenant offboarded for tenant %s: %w", tenantID, err)
 	}
 
-	if err := c.idempotency.MarkProcessed(ctx, eventID, tenantOffboardedEventType, ProcessedEventRetention); err != nil {
+	if err := c.idempotency.MarkProcessed(ctx, eventID); err != nil {
 		return fmt.Errorf("offboardingconsumer: mark event %s processed: %w", eventID, err)
 	}
 

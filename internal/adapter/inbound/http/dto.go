@@ -21,7 +21,7 @@ type DeptRoleMappingDTO struct {
 	TenantID          string    `json:"tenant_id"`
 	KeycloakGroupName string    `json:"keycloak_group_name"`
 	RoleCode          string    `json:"role_code"`
-	RecordVersion     int       `json:"record_version"`
+	RecordVersion     int64     `json:"record_version"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
 }
@@ -49,7 +49,7 @@ type DeptMappingDTO struct {
 	TenantID          string    `json:"tenant_id"`
 	KeycloakGroupName string    `json:"keycloak_group_name"`
 	DepartmentID      string    `json:"department_id"`
-	RecordVersion     int       `json:"record_version"`
+	RecordVersion     int64     `json:"record_version"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
 }
@@ -80,7 +80,7 @@ type TenantRoleMappingDTO struct {
 	TenantID          string    `json:"tenant_id"`
 	KeycloakGroupName string    `json:"keycloak_group_name"`
 	RoleCode          string    `json:"role_code"`
-	RecordVersion     int       `json:"record_version"`
+	RecordVersion     int64     `json:"record_version"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
 }

@@ -3,13 +3,15 @@ CREATE TABLE group_tenant_role_mappings (
     tenant_id           uuid NOT NULL,
     keycloak_group_name text NOT NULL CHECK (keycloak_group_name <> ''),
     role_code           tenant_role NOT NULL,
-    record_version      integer NOT NULL DEFAULT 1,
+    record_version      bigint NOT NULL DEFAULT 1,
     created_at          timestamptz NOT NULL DEFAULT now(),
     updated_at          timestamptz NOT NULL DEFAULT now(),
 
     CONSTRAINT uq_group_tenant_role_mapping
         UNIQUE (tenant_id, keycloak_group_name),
-    CONSTRAINT chk_gtrm_no_member CHECK (role_code <> 'member')
+    CONSTRAINT chk_gtrm_no_member CHECK (role_code <> 'member'),
+    CONSTRAINT group_tenant_role_mappings_record_version_positive
+        CHECK (record_version > 0)
 );
 
 CREATE INDEX idx_gtrm_tenant ON group_tenant_role_mappings (tenant_id);

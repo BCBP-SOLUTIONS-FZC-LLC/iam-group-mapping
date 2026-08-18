@@ -147,7 +147,7 @@ curl -X PUT -H "X-Tenant-Id: <tenant-uuid>" -H "X-User-Id: <user-uuid>" -H "X-Ro
 | Integration | `test/integration/` | Yes | Cross-layer (Postgres + Valkey via testcontainers) |
 | E2E | `test/e2e/` | Yes | Full HTTP-stack request flows |
 
-CI enforces a statement-coverage gate of **≥ 70%** on the merged `coverage.out` (`.github/scripts/coverage-gate.sh`) — a starting baseline, not an aspiration; ratchet it up over time, never down.
+CI enforces a statement-coverage gate of **≥ 95%** on the merged `coverage.out` (`.github/scripts/coverage-gate.sh`, matching the sibling `iam-org-membership` service's convention) — actual merged coverage is 97.5%; ratchet the gate up over time, never down.
 
 ```bash
 make race         # unit + integration + rls with -race, in parallel
@@ -165,13 +165,15 @@ make cover-func    # per-function coverage summary
 | `VALKEY_ADDR` | No | `localhost:6379` | Valkey/Redis address |
 | `VALKEY_PASSWORD` | No | — | Valkey auth |
 | `CATALOG_SERVICE_BASE_URL` | Yes | — | Catalog Service base URL (GM-4 department validation) |
+| `PG_BOUNCER_MODE` | No | `true` | Transaction-local vs. session-scoped RLS GUC binding — see `cmd/group-mapping/config.go` |
 | `SQS_QUEUE_URL` | Yes | — | `tenant-lifecycle-groupmap-q` URL |
-| `SQS_DLQ_URL` | No | — | Companion DLQ URL |
 | `AWS_REGION` | No | `us-east-1` | AWS region for the SQS client |
 | `AWS_ENDPOINT_URL` | No | — | Override for LocalStack in local dev |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | No | — | Static creds for LocalStack; production uses IRSA (see `deploy/iam/`) |
 | `CONSUMER_CONCURRENCY` | No | `4` | SQS consumer goroutine concurrency |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | — | OTLP/gRPC trace+metric export target |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | — | OTLP/gRPC trace export target (bare `host:port`, no scheme); metrics are scraped via Prometheus, not exported here |
+| `OTEL_EXPORTER_OTLP_INSECURE` | No | `false` outside `APP_ENV=dev` | Set `true` for a plaintext (non-TLS) collector |
+| `OTEL_TRACES_SAMPLER_RATIO` | No | `0.1` outside `APP_ENV=dev` | Trace sampling ratio in `[0,1]`; this service sets `1` to preserve always-sample |
 | `LOG_LEVEL` | No | `info` | slog level |
 | `ENVIRONMENT` | No | `production` | Gates the docs surface: anything other than `production` always enables it |
 | `DOCS_ENABLED` | No | `false` | Force-enable the docs surface in production |

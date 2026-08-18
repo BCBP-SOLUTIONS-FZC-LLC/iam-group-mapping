@@ -89,10 +89,10 @@ spec:
         - port: 8080
           protocol: TCP
 
-    # Allow OTel OTLP/HTTP to the collector (otlptracehttp; note this is
-    # 4318, not the gRPC default of 4317).
+    # Allow OTel OTLP/gRPC to the collector (platform-gincommon's InitTracing
+    # uses otlptracegrpc; note this is 4317, not the HTTP default of 4318).
     - ports:
-        - port: 4318
+        - port: 4317
           protocol: TCP
 
     {{- with .Values.networkPolicy.additionalEgressRules }}

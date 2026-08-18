@@ -160,6 +160,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
                     },
+                    "415": {
+                        "description": "unsupported_media_type — Content-Type must be application/json",
+                        "schema": {
+                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -282,6 +288,12 @@ const docTemplate = `{
                     },
                     "403": {
                         "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                        }
+                    },
+                    "415": {
+                        "description": "unsupported_media_type — Content-Type must be application/json",
                         "schema": {
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
@@ -424,6 +436,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
                     },
+                    "415": {
+                        "description": "unsupported_media_type — Content-Type must be application/json",
+                        "schema": {
+                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                        }
+                    },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
@@ -496,6 +514,12 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                        }
+                    },
+                    "415": {
+                        "description": "unsupported_media_type — Content-Type must be application/json",
                         "schema": {
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }

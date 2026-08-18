@@ -107,7 +107,9 @@ services:
       # by aws-sdk-go-v2's default config loader (config package >= v1.32.23);
       # no code change is needed to redirect SQS calls here instead of real AWS.
       SQS_QUEUE_URL: http://localstack:4566/000000000000/tenant-lifecycle-groupmap-q
-      SQS_DLQ_URL: http://localstack:4566/000000000000/tenant-lifecycle-groupmap-q-dlq
+      # The DLQ (tenant-lifecycle-groupmap-q-dlq) is configured entirely via
+      # the source queue's own SQS redrive policy — no SQS_DLQ_URL setting
+      # is read by the app (see cmd/group-mapping/config.go).
       AWS_REGION: us-east-1
       AWS_ENDPOINT_URL: http://localstack:4566
       # Dummy static credentials — required so the SDK's credential chain
@@ -117,9 +119,11 @@ services:
       # "no EC2 IMDS role found ... host is down".
       AWS_ACCESS_KEY_ID: localstack
       AWS_SECRET_ACCESS_KEY: localstack
-      # otlptracehttp (HTTP, not gRPC) — the collector's default port is
-      # 4318, not the gRPC default of 4317.
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      # Tracing bootstrap is platform-gincommon's InitTracing (otlptracegrpc)
+      # — bare host:port, no scheme, hence the gRPC port 4317, not 4318.
+      OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
+      OTEL_EXPORTER_OTLP_INSECURE: "true"
+      OTEL_TRACES_SAMPLER_RATIO: "1"
       LOG_LEVEL: debug
       ENVIRONMENT: development
     restart: unless-stopped

@@ -24,6 +24,7 @@ spec:
             description: >-
               No group-mapping pods have been scraped as healthy for 2 minutes.
               Check pod readiness: kubectl get pods -l app.kubernetes.io/name=group-mapping
+            runbook: "group-mapping-jit-config/service-down"
 
         - alert: GroupMappingReplicasMissing
           expr: |
@@ -91,6 +92,7 @@ spec:
               GM-4 department-mapping writes are failing because the Catalog
               Service is unreachable and the local gm:departments cache is
               cold. Check Catalog Service health and network connectivity.
+            runbook: "group-mapping-jit-config/catalog-unavailable"
 
     - name: group_mapping_latency
       rules:
@@ -117,6 +119,7 @@ spec:
               {{ "{{ $value | humanizeDuration }}" }}, exceeding the 100ms target.
               Check group_mapping_cache_hit_ratio and Postgres query latency
               across the three mapping tables.
+            runbook: "group-mapping-jit-config/gm-i1-latency"
 
         - alert: GroupMappingHighLatency
           expr: |
@@ -135,6 +138,24 @@ spec:
               The p99 request duration is {{ "{{ $value | humanizeDuration }}" }},
               exceeding the 2s threshold. Check Postgres slow queries and
               Valkey/Catalog Service response times.
+
+        - alert: GroupMappingCriticalLatency
+          expr: |
+            histogram_quantile(0.99,
+              sum by (le) (
+                rate(group_mapping_request_duration_seconds_bucket{job={{ include "group-mapping.fullname" . | quote }}}[5m])
+              )
+            ) > 10.0
+          for: 5m
+          labels:
+            severity: critical
+            team: platform
+          annotations:
+            summary: group-mapping p99 latency above 10s
+            description: >-
+              The p99 request duration is {{ "{{ $value | humanizeDuration }}" }}. Requests
+              are likely timing out for a significant fraction of callers.
+              Immediate investigation required.
 
     - name: group_mapping_cache
       rules:
@@ -155,8 +176,10 @@ spec:
               group_mapping_cache_hit_ratio has been {{ "{{ $value | humanizePercentage }}" }}
               for 30 minutes. Check Valkey connectivity (readyz) and whether
               GM-2/GM-4/GM-5 writes are unusually frequent for the affected tenants.
+            runbook: "group-mapping-jit-config/cache-hit-ratio-low"
 
     - name: group_mapping_offboarding
+      interval: 30s
       rules:
         - alert: GroupMappingOffboardingCascadeFailing
           # The offboarding cascade is idempotent and safe to retry (see
@@ -166,10 +189,10 @@ spec:
             increase(group_mapping_tenant_offboarding_cascade_total{job={{ include "group-mapping.fullname" . | quote }}, result="error"}[30m]) > 0
           for: 5m
           labels:
-            severity: critical
-            team: platform
+            severity: page
+            service: group-mapping-jit-config
           annotations:
-            summary: group-mapping tenant offboarding cascade is failing
+            summary: "group-mapping tenant offboarding cascade is failing"
             description: >-
               One or more TenantOffboarded deliveries failed to complete the
               cascade delete. Since the idempotency record is only written
@@ -177,4 +200,24 @@ spec:
               for redelivery — check consumer logs for the underlying Postgres
               error, and watch for messages approaching maxReceiveCount=5
               (which routes to tenant-lifecycle-groupmap-q-dlq).
+            runbook: "group-mapping-jit-config/offboarding-cascade-failing"
+
+        - alert: GroupMappingOffboardingDLQGrowing
+          # Requires the sqs_exporter (or CloudWatch exporter) series
+          # aws_sqs_approximate_number_of_messages_visible; not emitted by
+          # this application itself.
+          expr: |
+            aws_sqs_approximate_number_of_messages_visible{queue_name="tenant-lifecycle-groupmap-q-dlq"} > 0
+          for: 5m
+          labels:
+            severity: ticket
+            service: group-mapping-jit-config
+          annotations:
+            summary: "tenant-lifecycle-groupmap-q-dlq has messages"
+            description: >-
+              {{ "{{ $value }}" }} message(s) on the dead-letter queue. Each one is a
+              TenantOffboarded delivery that failed 5 consecutive processing
+              attempts. Inspect the DLQ payloads and, once the underlying
+              issue is fixed, redrive them back to tenant-lifecycle-groupmap-q.
+            runbook: "group-mapping-jit-config/offboarding-dlq-growing"
 {{- end }}

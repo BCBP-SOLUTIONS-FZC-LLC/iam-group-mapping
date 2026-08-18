@@ -149,6 +149,145 @@ func TestGetDeptRoleMappings_RequiresTenantIdentity(t *testing.T) {
 	}
 }
 
+// TestGetDeptRoleMappings_RejectsCrossTenantAccess proves the fix for the
+// cross-tenant authorization gap: an authenticated tenant_admin for one
+// tenant must not be able to read another tenant's mappings just by
+// putting a different tenant id in the URL. RLS alone can't catch this —
+// it faithfully scopes to whatever tenant id it's given; the application
+// layer (requireOwnTenant) has to be the one that refuses to hand it the
+// wrong one.
+func TestGetDeptRoleMappings_RejectsCrossTenantAccess(t *testing.T) {
+	handler := newTestRouter(t, &fakeService{})
+	callerTenantID := uuid.New()
+	targetTenantID := uuid.New() // deliberately different from the caller's own tenant
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/"+targetTenantID.String()+"/group-mappings/department-roles", http.NoBody)
+	req.Header.Set("X-User-Id", uuid.NewString())
+	req.Header.Set("X-Tenant-Id", callerTenantID.String())
+	req.Header.Set("X-Tenant-Roles", "tenant_admin")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when the caller's own tenant does not match the path tenant, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestPutDeptRoleMappings_RejectsCrossTenantWrite is the write-path sibling
+// of the read-path test above — the more consequential half of the
+// original gap, since it let a tenant_admin overwrite another tenant's
+// mappings outright.
+func TestPutDeptRoleMappings_RejectsCrossTenantWrite(t *testing.T) {
+	handler := newTestRouter(t, &fakeService{})
+	callerTenantID := uuid.New()
+	targetTenantID := uuid.New()
+
+	body, err := json.Marshal(httpadapter.DeptRoleMappingListRequest{
+		Mappings: []httpadapter.DeptRoleMappingInput{{KeycloakGroupName: "attacker-group", RoleCode: "approver"}},
+	})
+	if err != nil {
+		t.Fatalf("marshal body: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/"+targetTenantID.String()+"/group-mappings/department-roles", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-User-Id", uuid.NewString())
+	req.Header.Set("X-Tenant-Id", callerTenantID.String())
+	req.Header.Set("X-Tenant-Roles", "tenant_admin")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when writing to a tenant other than the caller's own, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestPutDeptRoleMappings_RejectsNonJSONContentType covers
+// requireJSONContentType: gin's own ShouldBindJSON never checks
+// Content-Type, so without this middleware a text/plain-declared body
+// would still bind successfully as long as it happened to parse as JSON.
+func TestPutDeptRoleMappings_RejectsNonJSONContentType(t *testing.T) {
+	handler := newTestRouter(t, &fakeService{})
+	tenantID := uuid.New()
+
+	body, err := json.Marshal(httpadapter.DeptRoleMappingListRequest{
+		Mappings: []httpadapter.DeptRoleMappingInput{{KeycloakGroupName: "reviewers", RoleCode: "approver"}},
+	})
+	if err != nil {
+		t.Fatalf("marshal body: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "text/plain")
+	req.Header.Set("X-User-Id", uuid.NewString())
+	req.Header.Set("X-Tenant-Id", tenantID.String())
+	req.Header.Set("X-Tenant-Roles", "tenant_admin")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for a non-application/json Content-Type, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestResolveGroups_RejectsNonJSONContentType covers the same
+// requireJSONContentType check on GM-I1, which has no identity headers
+// at all (mesh-only) but still declares a JSON body.
+func TestResolveGroups_RejectsNonJSONContentType(t *testing.T) {
+	handler := newTestRouter(t, &fakeService{})
+	tenantID := uuid.New()
+
+	body, err := json.Marshal(httpadapter.GroupResolutionRequest{Groups: []string{"reviewers"}})
+	if err != nil {
+		t.Fatalf("marshal body: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/internal/tenants/"+tenantID.String()+"/group-resolution", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "text/plain")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for a non-application/json Content-Type, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestGetDeptRoleMappings_AllowsMissingContentTypeOnGET confirms
+// requireJSONContentType only gates POST/PUT/PATCH — a GET with no body
+// and no Content-Type must never be rejected.
+func TestGetDeptRoleMappings_AllowsMissingContentTypeOnGET(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", http.NoBody)
+	req.Header.Set("X-User-Id", uuid.NewString())
+	req.Header.Set("X-Tenant-Id", tenantID.String())
+	req.Header.Set("X-Tenant-Roles", "tenant_admin")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for a GET with no Content-Type, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestGetDeptRoleMappings_RejectsMalformedTenantIdentity covers the
+// defensive branch in requireOwnTenant: a gateway that forwards a
+// non-UUID x-tenant-id is a misconfiguration, not a client error, and
+// must be denied rather than guessed at.
+func TestGetDeptRoleMappings_RejectsMalformedTenantIdentity(t *testing.T) {
+	handler := newTestRouter(t, &fakeService{})
+	targetTenantID := uuid.New()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/"+targetTenantID.String()+"/group-mappings/department-roles", http.NoBody)
+	req.Header.Set("X-User-Id", uuid.NewString())
+	req.Header.Set("X-Tenant-Id", "not-a-uuid")
+	req.Header.Set("X-Tenant-Roles", "tenant_admin")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for a non-UUID x-tenant-id, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestGetDeptRoleMappings_Success(t *testing.T) {
 	tenantID := uuid.New()
 	handler := newTestRouter(t, &fakeService{

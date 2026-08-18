@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
@@ -69,6 +71,17 @@ func setInternalHeaders(req *http.Request) {
 	req.Header.Set("X-User-Roles", "iam-system")
 }
 
+// injectTraceContext writes the W3C traceparent (and baggage, if any) from
+// ctx onto req's headers, so the client-side span started by fetchDepartments
+// actually links to the Catalog Service's own server-side span instead of
+// producing two disconnected traces. httpClient has no otelhttp.Transport, so
+// this has to be done explicitly — the same mechanism
+// platform-gincommon's PropagateHeaders uses, adapted here since this call
+// site has no *gin.Context to read identity headers back from.
+func injectTraceContext(ctx context.Context, req *http.Request) {
+	otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(req.Header))
+}
+
 type departmentDTO struct {
 	ID       uuid.UUID `json:"id"`
 	Code     string    `json:"code"`
@@ -92,6 +105,7 @@ func (c *Client) fetchDepartments(ctx context.Context) ([]domain.DepartmentValid
 		return nil, fmt.Errorf("catalogclient: build request: %w", err)
 	}
 	setInternalHeaders(req)
+	injectTraceContext(ctx, req)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -173,6 +187,7 @@ func (c *Client) Ping(ctx context.Context) error {
 		return fmt.Errorf("catalogclient: build ping request: %w", err)
 	}
 	setInternalHeaders(req)
+	injectTraceContext(ctx, req)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
