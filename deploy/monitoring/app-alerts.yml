@@ -1,11 +1,13 @@
 # Prometheus alerting rules for the group-mapping-jit-config application.
 #
-# All group_mapping_* metrics are registered in internal/observability
-# and served on the dedicated :9090/metrics port (separate from the API
-# port), so scraping never touches the API surface. See
-# internal/adapter/inbound/http/router.go's metricsMiddleware for the
-# request-path instrumentation, and internal/core/service for the
-# write/resolution/cache/offboarding counters.
+# Generic HTTP metrics (http_requests_total, http_request_duration_seconds,
+# http_request_timeout_total) are platform-gincommon's own instruments,
+# registered by gincommon.ObservabilityMiddlewares — see
+# internal/adapter/inbound/http/router.go. Business-level metrics
+# (group_mapping_writes_total, _resolution_calls_total,
+# _tenant_offboarding_cascade_total, _cache_hit_ratio) are registered in
+# internal/observability and served on the dedicated :9090/metrics port
+# (separate from the API port), so scraping never touches the API surface.
 #
 # Deploy via PrometheusRule CRD (kube-prometheus-stack) or include in a
 # Prometheus --rule-files directory. The Helm chart renders an equivalent
@@ -13,10 +15,11 @@
 # — this file is the source-of-truth "flat" version used by non-kube-
 # prometheus setups.
 #
-# Labels on HTTP metrics:
-#   method — HTTP method
-#   path   — matched route template (e.g. /api/v1/tenants/:id/group-mappings/departments)
-#   status — HTTP status code
+# Labels on gincommon's HTTP metrics:
+#   method       — HTTP method
+#   route        — matched route template (e.g. /api/v1/tenants/:id/group-mappings/departments)
+#   status_class — "2xx" | "4xx" | "5xx" (3xx counts as 2xx) — NOT the raw status code
+#   error_class  — "success" | "client_error" | "server_error"
 #
 # Every alert carries:
 #   severity: page | ticket | warning | critical | info — routes to
@@ -62,9 +65,9 @@ groups:
 
       - alert: GroupMappingHighErrorRate
         expr: |
-          sum(rate(group_mapping_requests_total{job="group-mapping", status=~"5.."}[5m]))
+          sum(rate(http_requests_total{job="group-mapping", status_class="5xx"}[5m]))
             /
-          sum(rate(group_mapping_requests_total{job="group-mapping"}[5m]))
+          sum(rate(http_requests_total{job="group-mapping"}[5m]))
           > 0.05
         for: 5m
         labels:
@@ -79,9 +82,9 @@ groups:
 
       - alert: GroupMappingCriticalErrorRate
         expr: |
-          sum(rate(group_mapping_requests_total{job="group-mapping", status=~"5.."}[5m]))
+          sum(rate(http_requests_total{job="group-mapping", status_class="5xx"}[5m]))
             /
-          sum(rate(group_mapping_requests_total{job="group-mapping"}[5m]))
+          sum(rate(http_requests_total{job="group-mapping"}[5m]))
           > 0.20
         for: 2m
         labels:
@@ -96,20 +99,47 @@ groups:
 
       - alert: GroupMappingCatalogServiceUnavailable
         # domain.ErrCatalogUnavailable (GM-4) surfaces as HTTP 503 on the
-        # department-mapping PUT route.
+        # department-mapping PUT route. gincommon's http_requests_total only
+        # carries status_class ("5xx"), not the raw status code, so this can
+        # no longer isolate 503 specifically from other 5xx on this exact
+        # route+method — scoped to method+route instead, which in practice
+        # is almost always this exact dependency failure on this route.
         expr: |
-          sum(rate(group_mapping_requests_total{job="group-mapping", status="503"}[5m])) > 0
+          sum(rate(http_requests_total{
+            job="group-mapping",
+            method="PUT",
+            route="/api/v1/tenants/:id/group-mappings/departments",
+            status_class="5xx"
+          }[5m])) > 0
         for: 5m
         labels:
           severity: warning
           team: platform
         annotations:
-          summary: group-mapping is returning 503 catalog_service_unavailable
+          summary: group-mapping GM-4 department-mapping writes are failing
           description: >-
-            GM-4 department-mapping writes are failing because the Catalog
-            Service is unreachable and the local gm:departments cache is
-            cold. Check Catalog Service health and network connectivity.
+            GM-4 department-mapping writes are returning 5xx — most likely
+            catalog_service_unavailable because the Catalog Service is
+            unreachable and the local gm:departments cache is cold. Check
+            Catalog Service health and network connectivity.
           runbook: "group-mapping-jit-config/catalog-unavailable"
+
+      - alert: GroupMappingRequestTimeouts
+        # http_request_timeout_total fires when gincommon.TimeoutMiddleware
+        # (router.go's requestTimeout, 15s) cancels a request before the
+        # handler responds.
+        expr: |
+          sum(rate(http_request_timeout_total{job="group-mapping"}[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: group-mapping requests are hitting the 15s handler timeout
+          description: >-
+            One or more routes are exceeding requestTimeout before responding.
+            Check Postgres/Valkey/Catalog Service latency — a request stuck
+            past 15s is almost certainly blocked on one of those dependencies.
 
   # ── HTTP latency ─────────────────────────────────────────────────────────
   - name: group_mapping_latency
@@ -121,9 +151,9 @@ groups:
         expr: |
           histogram_quantile(0.95,
             sum by (le) (
-              rate(group_mapping_request_duration_seconds_bucket{
+              rate(http_request_duration_seconds_bucket{
                 job="group-mapping",
-                path="/internal/tenants/:id/group-resolution"
+                route="/internal/tenants/:id/group-resolution"
               }[5m])
             )
           ) > 0.100
@@ -144,7 +174,7 @@ groups:
         expr: |
           histogram_quantile(0.99,
             sum by (le) (
-              rate(group_mapping_request_duration_seconds_bucket{job="group-mapping"}[5m])
+              rate(http_request_duration_seconds_bucket{job="group-mapping"}[5m])
             )
           ) > 2.0
         for: 10m
@@ -162,7 +192,7 @@ groups:
         expr: |
           histogram_quantile(0.99,
             sum by (le) (
-              rate(group_mapping_request_duration_seconds_bucket{job="group-mapping"}[5m])
+              rate(http_request_duration_seconds_bucket{job="group-mapping"}[5m])
             )
           ) > 10.0
         for: 5m

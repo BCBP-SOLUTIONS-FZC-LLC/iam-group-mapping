@@ -14,7 +14,7 @@ import (
 type Base struct {
 	ID            uuid.UUID
 	TenantID      uuid.UUID
-	RecordVersion int
+	RecordVersion int64
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
 }

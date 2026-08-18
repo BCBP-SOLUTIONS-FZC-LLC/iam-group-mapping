@@ -51,6 +51,7 @@ func (h *handlers) getDeptMappings(c *gin.Context) {
 // @Failure      400  {object}  gincommon.ErrorResponse
 // @Failure      401  {object}  gincommon.ErrorResponse
 // @Failure      403  {object}  gincommon.ErrorResponse
+// @Failure      415  {object}  gincommon.ErrorResponse  "unsupported_media_type — Content-Type must be application/json"
 // @Failure      422  {object}  gincommon.ErrorResponse  "department_not_in_catalog — the department does not exist or is inactive"
 // @Failure      503  {object}  gincommon.ErrorResponse  "catalog_service_unavailable — Catalog Service unreachable and the local cache is cold"
 // @Failure      500  {object}  gincommon.ErrorResponse

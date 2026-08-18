@@ -47,7 +47,7 @@ func (f *fakeIdempotencyStore) IsProcessed(_ context.Context, eventID uuid.UUID)
 	return f.processed[eventID], nil
 }
 
-func (f *fakeIdempotencyStore) MarkProcessed(_ context.Context, eventID uuid.UUID, _ string, _ time.Duration) error {
+func (f *fakeIdempotencyStore) MarkProcessed(_ context.Context, eventID uuid.UUID) error {
 	f.markCalls++
 	if f.markErr != nil {
 		return f.markErr

@@ -12,12 +12,10 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	noopmetric "go.opentelemetry.io/otel/metric/noop"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 
 	httpadapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/http"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
-	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
 
 // fakeService is an in-memory port.GroupMappingService stand-in used only
@@ -66,13 +64,10 @@ type fakePinger struct{ err error }
 func (p fakePinger) Ping(context.Context) error { return p.err }
 
 func newTestRouter(t *testing.T, svc *fakeService) http.Handler {
-	metrics, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("test"))
-	if err != nil {
-		t.Fatalf("failed to build metrics: %v", err)
-	}
+	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(svc, fakePinger{}, fakePinger{}, fakePinger{}, metrics, logger, tracer, httpadapter.DocsConfig{Environment: "test"})
+	router := httpadapter.NewRouter(svc, fakePinger{}, fakePinger{}, fakePinger{}, logger, tracer, "test-version", httpadapter.DocsConfig{Environment: "test"})
 	return router.Handler()
 }
 
@@ -146,6 +141,145 @@ func TestGetDeptRoleMappings_RequiresTenantIdentity(t *testing.T) {
 	rec := doUnauthenticatedRequest(handler, http.MethodGet, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles")
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 with no gateway identity headers at all, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestGetDeptRoleMappings_RejectsCrossTenantAccess proves the fix for the
+// cross-tenant authorization gap: an authenticated tenant_admin for one
+// tenant must not be able to read another tenant's mappings just by
+// putting a different tenant id in the URL. RLS alone can't catch this —
+// it faithfully scopes to whatever tenant id it's given; the application
+// layer (requireOwnTenant) has to be the one that refuses to hand it the
+// wrong one.
+func TestGetDeptRoleMappings_RejectsCrossTenantAccess(t *testing.T) {
+	handler := newTestRouter(t, &fakeService{})
+	callerTenantID := uuid.New()
+	targetTenantID := uuid.New() // deliberately different from the caller's own tenant
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/"+targetTenantID.String()+"/group-mappings/department-roles", http.NoBody)
+	req.Header.Set("X-User-Id", uuid.NewString())
+	req.Header.Set("X-Tenant-Id", callerTenantID.String())
+	req.Header.Set("X-Tenant-Roles", "tenant_admin")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when the caller's own tenant does not match the path tenant, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestPutDeptRoleMappings_RejectsCrossTenantWrite is the write-path sibling
+// of the read-path test above — the more consequential half of the
+// original gap, since it let a tenant_admin overwrite another tenant's
+// mappings outright.
+func TestPutDeptRoleMappings_RejectsCrossTenantWrite(t *testing.T) {
+	handler := newTestRouter(t, &fakeService{})
+	callerTenantID := uuid.New()
+	targetTenantID := uuid.New()
+
+	body, err := json.Marshal(httpadapter.DeptRoleMappingListRequest{
+		Mappings: []httpadapter.DeptRoleMappingInput{{KeycloakGroupName: "attacker-group", RoleCode: "approver"}},
+	})
+	if err != nil {
+		t.Fatalf("marshal body: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/"+targetTenantID.String()+"/group-mappings/department-roles", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-User-Id", uuid.NewString())
+	req.Header.Set("X-Tenant-Id", callerTenantID.String())
+	req.Header.Set("X-Tenant-Roles", "tenant_admin")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when writing to a tenant other than the caller's own, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestPutDeptRoleMappings_RejectsNonJSONContentType covers
+// requireJSONContentType: gin's own ShouldBindJSON never checks
+// Content-Type, so without this middleware a text/plain-declared body
+// would still bind successfully as long as it happened to parse as JSON.
+func TestPutDeptRoleMappings_RejectsNonJSONContentType(t *testing.T) {
+	handler := newTestRouter(t, &fakeService{})
+	tenantID := uuid.New()
+
+	body, err := json.Marshal(httpadapter.DeptRoleMappingListRequest{
+		Mappings: []httpadapter.DeptRoleMappingInput{{KeycloakGroupName: "reviewers", RoleCode: "approver"}},
+	})
+	if err != nil {
+		t.Fatalf("marshal body: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "text/plain")
+	req.Header.Set("X-User-Id", uuid.NewString())
+	req.Header.Set("X-Tenant-Id", tenantID.String())
+	req.Header.Set("X-Tenant-Roles", "tenant_admin")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for a non-application/json Content-Type, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestResolveGroups_RejectsNonJSONContentType covers the same
+// requireJSONContentType check on GM-I1, which has no identity headers
+// at all (mesh-only) but still declares a JSON body.
+func TestResolveGroups_RejectsNonJSONContentType(t *testing.T) {
+	handler := newTestRouter(t, &fakeService{})
+	tenantID := uuid.New()
+
+	body, err := json.Marshal(httpadapter.GroupResolutionRequest{Groups: []string{"reviewers"}})
+	if err != nil {
+		t.Fatalf("marshal body: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/internal/tenants/"+tenantID.String()+"/group-resolution", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "text/plain")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for a non-application/json Content-Type, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestGetDeptRoleMappings_AllowsMissingContentTypeOnGET confirms
+// requireJSONContentType only gates POST/PUT/PATCH — a GET with no body
+// and no Content-Type must never be rejected.
+func TestGetDeptRoleMappings_AllowsMissingContentTypeOnGET(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", http.NoBody)
+	req.Header.Set("X-User-Id", uuid.NewString())
+	req.Header.Set("X-Tenant-Id", tenantID.String())
+	req.Header.Set("X-Tenant-Roles", "tenant_admin")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for a GET with no Content-Type, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestGetDeptRoleMappings_RejectsMalformedTenantIdentity covers the
+// defensive branch in requireOwnTenant: a gateway that forwards a
+// non-UUID x-tenant-id is a misconfiguration, not a client error, and
+// must be denied rather than guessed at.
+func TestGetDeptRoleMappings_RejectsMalformedTenantIdentity(t *testing.T) {
+	handler := newTestRouter(t, &fakeService{})
+	targetTenantID := uuid.New()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/"+targetTenantID.String()+"/group-mappings/department-roles", http.NoBody)
+	req.Header.Set("X-User-Id", uuid.NewString())
+	req.Header.Set("X-Tenant-Id", "not-a-uuid")
+	req.Header.Set("X-Tenant-Roles", "tenant_admin")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for a non-UUID x-tenant-id, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -263,26 +397,19 @@ func TestResolveGroups_NoRoleRequired(t *testing.T) {
 }
 
 func newRouterWithPingers(t *testing.T, postgres, cache, catalog Pinger) http.Handler {
-	metrics, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("test"))
-	if err != nil {
-		t.Fatalf("failed to build metrics: %v", err)
-	}
+	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, postgres, cache, catalog, metrics, logger, tracer, httpadapter.DocsConfig{Environment: "test"})
+	router := httpadapter.NewRouter(&fakeService{}, postgres, cache, catalog, logger, tracer, "test-version", httpadapter.DocsConfig{Environment: "test"})
 	return router.Handler()
 }
 
 type Pinger = httpadapter.Pinger
 
 func TestReadyz_ReportsFailureWhenDependencyDown(t *testing.T) {
-	metrics, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("test"))
-	if err != nil {
-		t.Fatalf("failed to build metrics: %v", err)
-	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{err: context.DeadlineExceeded}, fakePinger{}, metrics, logger, tracer, httpadapter.DocsConfig{Environment: "test"})
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{err: context.DeadlineExceeded}, fakePinger{}, logger, tracer, "test-version", httpadapter.DocsConfig{Environment: "test"})
 
 	rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, "/readyz")
 	if rec.Code != http.StatusServiceUnavailable {
@@ -484,13 +611,9 @@ func TestUnmatchedRoute_Returns404(t *testing.T) {
 }
 
 func TestDocsSurface_DisabledInProductionByDefault(t *testing.T) {
-	metrics, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("test"))
-	if err != nil {
-		t.Fatalf("failed to build metrics: %v", err)
-	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, metrics, logger, tracer, httpadapter.DocsConfig{Environment: "production"})
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, logger, tracer, "test-version", httpadapter.DocsConfig{Environment: "production"})
 
 	for _, path := range []string{"/", "/docs", "/asyncapi", "/asyncapi.yaml", "/swagger/index.html"} {
 		rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, path)
@@ -501,13 +624,9 @@ func TestDocsSurface_DisabledInProductionByDefault(t *testing.T) {
 }
 
 func TestDocsSurface_EnabledInProductionViaFlag(t *testing.T) {
-	metrics, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("test"))
-	if err != nil {
-		t.Fatalf("failed to build metrics: %v", err)
-	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, metrics, logger, tracer, httpadapter.DocsConfig{Environment: "production", Enabled: true})
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, logger, tracer, "test-version", httpadapter.DocsConfig{Environment: "production", Enabled: true})
 
 	rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, "/")
 	if rec.Code != http.StatusOK {
@@ -516,13 +635,9 @@ func TestDocsSurface_EnabledInProductionViaFlag(t *testing.T) {
 }
 
 func TestDocsSurface_AuthTokenRequiredInProduction(t *testing.T) {
-	metrics, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("test"))
-	if err != nil {
-		t.Fatalf("failed to build metrics: %v", err)
-	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, metrics, logger, tracer, httpadapter.DocsConfig{
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, logger, tracer, "test-version", httpadapter.DocsConfig{
 		Environment: "production", Enabled: true, AuthToken: "s3cr3t",
 	})
 

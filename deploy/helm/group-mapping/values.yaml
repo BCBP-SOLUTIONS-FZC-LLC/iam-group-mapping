@@ -65,16 +65,35 @@ env:
   # Catalog Service (GM-4 department validation).
   CATALOG_SERVICE_BASE_URL: "http://catalog-service.catalog.svc.cluster.local:8080"
 
+  # Forces platform-pgcommon to bind RLS GUCs transaction-locally — required
+  # (not merely recommended) whenever Postgres sits behind PgBouncer/RDS
+  # Proxy in transaction-pooling mode, which is the case for this platform's
+  # shared RDS instance. See cmd/group-mapping/config.go for why this
+  # service's own default (true) differs from pgcommon's library default.
+  PG_BOUNCER_MODE: "true"
+
   # AWS SQS — TenantOffboarded consumer (receive-only; this service
-  # publishes zero events, so there is no SNS topic to configure).
+  # publishes zero events, so there is no SNS topic to configure). The DLQ
+  # (tenant-lifecycle-groupmap-q-dlq) is configured entirely via the source
+  # queue's SQS redrive policy — no SQS_DLQ_URL setting is needed here.
   SQS_QUEUE_URL: ""
-  SQS_DLQ_URL: ""
   AWS_REGION: "us-east-1"
   CONSUMER_CONCURRENCY: "4"
 
-  # OpenTelemetry. otlptracehttp — HTTP, not gRPC — so the collector
-  # endpoint's default port is 4318, not 4317.
-  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.observability.svc.cluster.local:4318"
+  # OpenTelemetry — tracing is bootstrapped by platform-gincommon's
+  # InitTracing (otlptracegrpc), matching every sibling service. Endpoint
+  # must be a bare host:port — otlptracegrpc.WithEndpoint rejects a
+  # "http://" scheme prefix — so this is port 4317 (gRPC), not 4318 (HTTP).
+  OTEL_EXPORTER_OTLP_ENDPOINT: "otel-collector.observability.svc.cluster.local:4317"
+  # The in-cluster collector has no TLS listener on 4317; without this,
+  # gincommon's exporter defaults to secure (TLS) outside APP_ENV=dev and
+  # every export would fail the handshake.
+  OTEL_EXPORTER_OTLP_INSECURE: "true"
+  # Preserves this service's previous always-sample behavior. gincommon's
+  # own default is 10% sampling in production (APP_ENV unset/non-dev) —
+  # deliberately not adopted here to avoid a silent observability
+  # regression as a side effect of this migration; revisit independently.
+  OTEL_TRACES_SAMPLER_RATIO: "1"
 
 # Env vars whose value comes from a Kubernetes Secret. Keys must be present
 # in either .Values.existingSecret or .Values.secretValues.
@@ -108,10 +127,22 @@ secretValues:
   DATABASE_URL: ""
   VALKEY_PASSWORD: ""
 
-# 30s HTTP+metrics server graceful shutdown budget (cmd/group-mapping/main.go
-# gives httpServer.Shutdown/metricsServer.Shutdown a 10s context each,
-# sequentially) + buffer for the SQS consumer to finish in-flight messages.
-terminationGracePeriodSeconds: 30
+# preStopSleepSeconds runs before SIGTERM (see templates/deployment.yaml's
+# lifecycle.preStop) so the pod stays in the Service's endpoint list a
+# little longer while its removal propagates, catching in-flight traffic
+# that would otherwise land on an already-terminating pod. Counts against
+# terminationGracePeriodSeconds below, not in addition to it.
+preStopSleepSeconds: 5
+
+# Worst-case graceful shutdown budget (cmd/group-mapping/main.go): the 5s
+# preStop sleep above, then 10s shared httpServer.Shutdown/
+# metricsServer.Shutdown context, then up to 30s for the SQS consumer's
+# in-flight-message drain (platform-events' default WithDrainTimeout), then
+# a 10s Postgres pool DrainAndClose and a 5s OTel tel.Shutdown as deferred
+# cleanup — ~60s worst case. 80s leaves a safety margin so Kubernetes never
+# SIGKILLs mid-drain (mirrors the sibling iam-org-membership service's own
+# 75s budget, adjusted up for the preStop sleep it doesn't have).
+terminationGracePeriodSeconds: 80
 
 # podDisruptionBudget — ensures at least 1 pod survives voluntary
 # disruptions (node drains, cluster upgrades). With minReplicas: 2 we keep
@@ -243,7 +274,7 @@ ingress:
         - Content-Type
         - X-Tenant-Id
         - X-User-Id
-        - X-User-Roles
+        - X-Tenant-Roles
       maxAge: "86400"
     rateLimit:
       enabled: false

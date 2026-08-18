@@ -113,7 +113,7 @@ func runTestMain(m *testing.M) int {
 
 	groupMappingService := service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, catalogClient, metrics, logger, tracer)
 
-	router := httpadapter.NewRouter(groupMappingService, pgPool, cache, catalogClient, metrics, logger, tracer, httpadapter.DocsConfig{Environment: "test"})
+	router := httpadapter.NewRouter(groupMappingService, pgPool, cache, catalogClient, logger, tracer, "e2e-test", httpadapter.DocsConfig{Environment: "test"})
 	handler = router.Handler()
 
 	return m.Run()

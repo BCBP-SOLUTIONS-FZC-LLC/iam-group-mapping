@@ -635,11 +635,12 @@ func TestProcessedEventsRepository_IdempotencyLifecycle(t *testing.T) {
 		t.Fatal("expected new event to be unprocessed")
 	}
 
-	if markErr := repo.MarkProcessed(ctx, eventID, "TenantOffboarded", 24*time.Hour); markErr != nil {
+	if markErr := repo.MarkProcessed(ctx, eventID); markErr != nil {
 		t.Fatalf("mark processed: %v", markErr)
 	}
-	// Marking twice must not error (ON CONFLICT DO NOTHING).
-	if markErr := repo.MarkProcessed(ctx, eventID, "TenantOffboarded", 24*time.Hour); markErr != nil {
+	// Marking twice must not error (ON CONFLICT DO NOTHING against the
+	// (event_id, consumer) primary key).
+	if markErr := repo.MarkProcessed(ctx, eventID); markErr != nil {
 		t.Fatalf("mark processed twice: %v", markErr)
 	}
 
@@ -666,7 +667,7 @@ func TestProcessedEventsRepository_IsProcessed_PermissionDeniedError(t *testing.
 func TestProcessedEventsRepository_MarkProcessed_PermissionDeniedError(t *testing.T) {
 	repo := postgres.NewProcessedEventsRepository(pgPool)
 	withRevokedPrivilege(t, "processed_events", "INSERT", func() {
-		if err := repo.MarkProcessed(context.Background(), uuid.New(), "TenantOffboarded", time.Hour); err == nil {
+		if err := repo.MarkProcessed(context.Background(), uuid.New()); err == nil {
 			t.Fatal("expected a permission-denied error")
 		}
 	})
@@ -675,7 +676,7 @@ func TestProcessedEventsRepository_MarkProcessed_PermissionDeniedError(t *testin
 func TestProcessedEventsRepository_CleanupExpired_PermissionDeniedError(t *testing.T) {
 	repo := postgres.NewProcessedEventsRepository(pgPool)
 	withRevokedPrivilege(t, "processed_events", "DELETE", func() {
-		if _, err := repo.CleanupExpired(context.Background()); err == nil {
+		if _, err := repo.CleanupExpired(context.Background(), 24*time.Hour); err == nil {
 			t.Fatal("expected a permission-denied error")
 		}
 	})
@@ -685,19 +686,25 @@ func TestProcessedEventsRepository_CleanupExpired(t *testing.T) {
 	repo := postgres.NewProcessedEventsRepository(pgPool)
 	ctx := context.Background()
 
+	// CleanupExpired now prunes by batched-delete against processed_at (no
+	// per-row expires_at anymore — MarkProcessed always stamps now()), so
+	// to exercise "already past retention" without waiting out a real TTL,
+	// backdate the row directly as the admin role (RLS-exempt, and this
+	// table carries no RLS policy anyway — see migrations/0006).
 	expired := uuid.New()
-	// A negative retention puts expires_at in the past immediately, so
-	// this row is eligible for cleanup without waiting out a real TTL.
-	if err := repo.MarkProcessed(ctx, expired, "TenantOffboarded", -time.Hour); err != nil {
+	if err := repo.MarkProcessed(ctx, expired); err != nil {
 		t.Fatalf("mark expired: %v", err)
+	}
+	if _, err := adminDB.Exec(ctx, `UPDATE processed_events SET processed_at = now() - interval '2 days' WHERE event_id = $1`, expired); err != nil {
+		t.Fatalf("backdate expired row: %v", err)
 	}
 
 	notExpired := uuid.New()
-	if err := repo.MarkProcessed(ctx, notExpired, "TenantOffboarded", 24*time.Hour); err != nil {
+	if err := repo.MarkProcessed(ctx, notExpired); err != nil {
 		t.Fatalf("mark not-yet-expired: %v", err)
 	}
 
-	deleted, err := repo.CleanupExpired(ctx)
+	deleted, err := repo.CleanupExpired(ctx, 24*time.Hour)
 	if err != nil {
 		t.Fatalf("cleanup: %v", err)
 	}

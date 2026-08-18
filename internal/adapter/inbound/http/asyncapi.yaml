@@ -18,7 +18,7 @@ info:
       1. Deletes all rows scoped to the event's `tenant_id` from
          `group_dept_role_mappings`, `group_tenant_role_mappings`, and
          `group_dept_mappings`.
-      2. Records the event's `event_id` in a `processed_events` table
+      2. Records the event's `id` in a `processed_events` table
          (8-day retention) to guarantee idempotent, dedup-safe processing
          if the same event is redelivered.
 
@@ -31,7 +31,7 @@ info:
         - "Delete all rows scoped to tenant_id from group_dept_role_mappings"
         - "Delete all rows scoped to tenant_id from group_tenant_role_mappings"
         - "Delete all rows scoped to tenant_id from group_dept_mappings"
-        - "Record event_id in processed_events (8-day retention) for idempotency/dedup"
+        - "Record id in processed_events (8-day retention) for idempotency/dedup"
       publishes_events: false
       note: >-
         This is the ONLY event-driven behavior in the service. The service
@@ -87,11 +87,11 @@ operations:
     summary: Consume a TenantOffboarded event and purge the tenant's group mappings.
     description: >-
       Receives a `TenantOffboarded` event from
-      `tenant-lifecycle-groupmap-q` and, if `event_id` has not already
+      `tenant-lifecycle-groupmap-q` and, if `id` has not already
       been recorded in `processed_events`, deletes every row scoped to the
       event's `tenant_id` from `group_dept_role_mappings`,
       `group_tenant_role_mappings`, and `group_dept_mappings`, then
-      records the `event_id` in `processed_events` for idempotency.
+      records the `id` in `processed_events` for idempotency.
     messages:
       - $ref: "#/channels/tenant-lifecycle-groupmap-q/messages/TenantOffboarded"
 
@@ -108,23 +108,27 @@ components:
         - name: TenantOffboardedExample
           summary: A typical TenantOffboarded event payload.
           payload:
-            event_id: "d290f1ee-6c54-4b01-90e6-d701748f0851"
-            event_type: "TenantOffboarded"
+            id: "018f4c3e-a1b2-7000-9d3e-4f8c1a2b3d4e"
+            type: "TenantOffboarded"
+            source: "iam-realm-provisioner"
+            specversion: "1"
             tenant_id: "a0f2a3c4-1111-4a2b-9c3d-000000000000"
-            occurred_at: "2026-08-14T03:15:00Z"
+            time: "2026-08-14T03:15:00Z"
+            data: null
       x-consumer-schema-dependency:
         # This service is a pure CONSUMER of TenantOffboarded — it does not
         # own, version, or register this schema. There is no Glue Schema
         # Registry integration here (no platform-schemagov, no GlueCodec):
         # SQS delivers plain JSON and offboarding_consumer.go decodes it
-        # directly. This block exists only to make our dependency on the
-        # PRODUCER's schema shape explicit, since we have no tooling that
-        # would otherwise catch a breaking upstream change.
+        # directly via the real platform-events events.Envelope[T] shape.
+        # This block exists only to make our dependency on the PRODUCER's
+        # schema shape explicit, since we have no tooling that would
+        # otherwise catch a breaking upstream change.
         depends-on-shape:
-          event_id: uuid
-          event_type: "TenantOffboarded (const)"
+          id: uuid
+          type: "TenantOffboarded (const)"
           tenant_id: uuid
-          occurred_at: date-time
+          time: date-time
         producer-lifecycle-status: unknown
         # We don't control the producer's x-lifecycle state and have no
         # automated visibility into it. If the producer ever deprecates
@@ -138,23 +142,32 @@ components:
   schemas:
     TenantOffboardedPayload:
       type: object
-      description: Payload of the TenantOffboarded event.
+      description: >-
+        The canonical platform-events (CloudEvents-style) envelope, as
+        decoded by events.Envelope[json.RawMessage] and consumed field-by-
+        field in offboarding_consumer.go. Only id/type/tenant_id/time are
+        read by this service — TenantOffboarded carries no `data` payload
+        fields (mirrors iam-org-membership's identical handling of the
+        same event type). additionalProperties is intentionally true: this
+        is an extensible envelope, and a producer adding a new optional
+        field (subject, actor, etc.) must never be a breaking change for a
+        consumer that only reads the fields it needs.
       required:
-        - event_id
-        - event_type
+        - id
+        - type
         - tenant_id
-        - occurred_at
+        - time
       properties:
-        event_id:
+        id:
           type: string
           format: uuid
           description: >-
-            Unique identifier of this event occurrence. Used as the
-            idempotency/dedup key against the `processed_events` table
-            (8-day retention); redelivery of an event with an already-seen
-            `event_id` is a no-op.
-          examples: ["d290f1ee-6c54-4b01-90e6-d701748f0851"]
-        event_type:
+            RFC 4122 UUID (v7 at the producer) uniquely identifying this
+            event occurrence. Used as the idempotency/dedup key against
+            the `processed_events` table (8-day retention); redelivery of
+            an event with an already-seen `id` is a no-op.
+          examples: ["018f4c3e-a1b2-7000-9d3e-4f8c1a2b3d4e"]
+        type:
           type: string
           const: TenantOffboarded
           description: Discriminator identifying this event type.
@@ -167,9 +180,39 @@ components:
             group_tenant_role_mappings, and group_dept_mappings are
             deleted on receipt of this event.
           examples: ["a0f2a3c4-1111-4a2b-9c3d-000000000000"]
-        occurred_at:
+        time:
           type: string
           format: date-time
-          description: Timestamp at which the offboarding occurred, as recorded by the publishing service.
+          description: >-
+            UTC time the envelope was created at the producer (not
+            necessarily the moment offboarding was triggered). Set by
+            platform-events' NewEnvelope; this service does not use it for
+            any ordering/recency decision — it just logs it.
           examples: ["2026-08-14T03:15:00Z"]
-      additionalProperties: false
+        source:
+          type: string
+          description: Publishing-service identifier.
+        specversion:
+          type: string
+          description: Envelope format semantic version.
+        trace_id:
+          type: string
+          description: OTel W3C trace ID, when the producer had one to propagate.
+        correlation_id:
+          type: string
+          description: OTel W3C span ID of the producing span, when available.
+        subject:
+          type: string
+          description: Canonical entity identifier the event is about (the tenant id, for this event type).
+        actor:
+          type: string
+          description: Principal that triggered the offboarding, or "iam-system" for a background job.
+        dataschema:
+          type: string
+          description: Producer schema-registry identifier, if the producer uses one.
+        data:
+          description: >-
+            Unused for TenantOffboarded — always null/empty. Present only
+            because the envelope's `data` field is not omitempty on the
+            wire.
+      additionalProperties: true

@@ -9,15 +9,15 @@ sequenceDiagram
 
     Client ->>+ GW: HTTP request (JWT already validated upstream)
     GW ->>+ MW: inject X-Tenant-Id / X-User-Id / X-Roles headers
-    Note over MW: otelgin.Middleware — OTel span<br/>RequestContextMiddleware — parse headers into RequestContext<br/>Recovery — panic -> 500 JSON, never crashes the process<br/>Logger — structured request log<br/>metricsMiddleware — group_mapping_requests_total / _duration_seconds
+    Note over MW: gincommon.ObservabilityMiddlewares — panic recovery, request-id,<br/>OTel HTTP server span (extracts incoming traceparent), correlation<br/>response headers, http_requests_total / _duration_seconds,<br/>structured http_request log
 
     alt tenant-admin config endpoint (GM-1..GM-6)
         MW ->>+ RBAC: c.Next()
-        Note over RBAC: 403 unless caller has tenant_admin or owner role
+        Note over RBAC: gincommon.ProtectedMiddlewares parses X-Tenant-Id/X-User-Id/X-Roles<br/>into RequestContext, then requireRoles: 403 unless tenant_admin/owner,<br/>then requireOwnTenant: 403 unless rc.TenantID == :id (GM-D9)
         RBAC ->>+ H: c.Next()
     else internal JIT resolution (GM-I1)
         MW ->>+ H: c.Next()
-        Note over H: no RBAC — mTLS-only network path,<br/>tenant isolation still enforced by RLS alone
+        Note over H: no RBAC, no ProtectedMiddlewares — mTLS-only network path,<br/>tenant isolation still enforced by RLS alone
     end
 
     Note over H: path param :id parsed as tenant UUID (uuid.Parse)<br/>request body bound + domain-level Validate() called
@@ -34,7 +34,7 @@ sequenceDiagram
 
     H -->>- MW: response (200/201/4xx/5xx)
     MW -->>- GW: return
-    Note over MW: group_mapping_requests_total / _duration_seconds recorded<br/>OTel span ended · structured log line written
+    Note over MW: http_requests_total / _duration_seconds recorded (gincommon)<br/>OTel span ended · structured http_request log written
     GW -->>- Client: HTTP response
 
     Note over Client,DB: GM-1/GM-3/GM-6 GET endpoints are cache-aside via gm:mappings:{tenant}:local (see cache-strategy.mmd).<br/>PUT endpoints follow the reconcile write flow (see reconcile-write-flow.mmd).<br/>GM-I1 resolution always reads straight through to Postgres — never cached (GM-D3, see cache-strategy.mmd).
