@@ -1,6 +1,7 @@
 package http
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -10,12 +11,10 @@ import (
 	"github.com/google/uuid"
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
-	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
 	"go.opentelemetry.io/otel/trace"
 
 	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
-	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 
 	// Blank import for its init()-time swag.Register call, which is what
 	// gin-swagger's WrapHandler below actually serves at /swagger/index.html.
@@ -24,77 +23,35 @@ import (
 	_ "github.com/bcbp/group-mapping-jit-config/docs/swagger"
 )
 
-// requestIDContextKey is the gin.Context key requestIDMiddleware stores the
-// per-request correlation id under; respondError (errors.go) reads it back.
-const requestIDContextKey = "requestID"
+// serviceName is the OTel tracer scope and Prometheus "service" const label
+// gincommon.ObservabilityMiddlewares registers everything under.
+const serviceName = "group-mapping-jit-config"
 
-// requestIDMiddleware assigns (or echoes) a per-request correlation id,
-// independent of platform-gincommon: real gincommon only exposes request-id
-// tracking bundled inside its own ObservabilityMiddlewares, which this
-// service deliberately does not adopt (see recoveryMiddleware's doc comment)
-// so this stays a small local concern.
-func requestIDMiddleware() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		requestID := c.GetHeader("X-Request-Id")
-		if requestID == "" {
-			requestID = uuid.NewString()
-		}
-		c.Set(requestIDContextKey, requestID)
-		c.Header("X-Request-Id", requestID)
-		c.Next()
+// gincommonLogger adapts *slog.Logger to platform-gincommon's internal
+// port.Logger interface (Debug/Info/Warn/Error(msg string, fields
+// map[string]any)), which uses only exported/built-in types so
+// it's satisfiable from outside the module despite living under internal/.
+type gincommonLogger struct{ logger *slog.Logger }
+
+func (l gincommonLogger) log(level slog.Level, msg string, fields map[string]any) {
+	attrs := make([]slog.Attr, 0, len(fields))
+	for k, v := range fields {
+		attrs = append(attrs, slog.Any(k, v))
 	}
+	l.logger.LogAttrs(context.Background(), level, msg, attrs...)
 }
 
-// recoveryMiddleware recovers from panics in downstream handlers, logs them
-// with request correlation, and responds with the standard
-// internal_server_error envelope instead of crashing the process.
-//
-// This — like loggingMiddleware and requestIDMiddleware — is deliberately
-// NOT sourced from platform-gincommon: the real library only bundles
-// recovery/logging/tracing/metrics together inside ObservabilityMiddlewares,
-// which also registers its own Prometheus HTTP metrics under different
-// names than this service's group_mapping_requests_total /
-// group_mapping_request_duration_seconds — names the production
-// PrometheusRule alerts (deploy/helm/group-mapping/templates/prometheusrule.yaml)
-// depend on verbatim. Adopting the bundle would silently break alerting, so
-// this service keeps its own otelgin + metricsMiddleware + these three small
-// middlewares instead of the bundle, using real gincommon only for tenant
-// identity/RBAC (ProtectedMiddlewares, RequestContext) below.
-func recoveryMiddleware(logger *slog.Logger) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		defer func() {
-			if rec := recover(); rec != nil {
-				logger.ErrorContext(c.Request.Context(), "panic_recovered",
-					slog.Any("panic", rec),
-					slog.String("request_id", c.GetString(requestIDContextKey)),
-				)
-				respondError(c, http.StatusInternalServerError, "internal_server_error")
-			}
-		}()
-		c.Next()
-	}
+func (l gincommonLogger) Debug(msg string, fields map[string]any) {
+	l.log(slog.LevelDebug, msg, fields)
 }
-
-// loggingMiddleware emits one structured slog record per request, tagged
-// with trace_id (from the OTel span otelgin already started) and request_id.
-func loggingMiddleware(logger *slog.Logger) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		start := time.Now()
-		c.Next()
-
-		traceID := ""
-		if span := trace.SpanContextFromContext(c.Request.Context()); span.HasTraceID() {
-			traceID = span.TraceID().String()
-		}
-		logger.LogAttrs(c.Request.Context(), slog.LevelInfo, "http_request",
-			slog.String("trace_id", traceID),
-			slog.String("request_id", c.GetString(requestIDContextKey)),
-			slog.String("method", c.Request.Method),
-			slog.String("path", c.Request.URL.Path),
-			slog.Int("status", c.Writer.Status()),
-			slog.Duration("latency", time.Since(start)),
-		)
-	}
+func (l gincommonLogger) Info(msg string, fields map[string]any) {
+	l.log(slog.LevelInfo, msg, fields)
+}
+func (l gincommonLogger) Warn(msg string, fields map[string]any) {
+	l.log(slog.LevelWarn, msg, fields)
+}
+func (l gincommonLogger) Error(msg string, fields map[string]any) {
+	l.log(slog.LevelError, msg, fields)
 }
 
 // requireRoles rejects the request with 403 unless the caller's real
@@ -238,18 +195,30 @@ func NewRouter(
 	postgres Pinger,
 	cache Pinger,
 	catalog Pinger,
-	metrics *observability.Metrics,
 	logger *slog.Logger,
 	tracer trace.Tracer,
+	buildVersion string,
 	docs DocsConfig,
 ) *Router {
 	gin.SetMode(gin.ReleaseMode)
 	engine := gin.New()
-	engine.Use(otelgin.Middleware("group-mapping-jit-config"))
-	engine.Use(requestIDMiddleware())
-	engine.Use(recoveryMiddleware(logger))
-	engine.Use(loggingMiddleware(logger))
-	engine.Use(metricsMiddleware(metrics))
+	// Panic recovery, request-id, OTel HTTP server span (extracts the
+	// incoming W3C traceparent, replacing otelgin), correlation response
+	// headers, Prometheus http_* metrics, and structured http_request
+	// logging — all six as platform-gincommon's own bundle. Every sibling
+	// service uses this identically; this service only diverged from it
+	// historically because adopting the bundle changes the emitted
+	// Prometheus metric names from group_mapping_requests_total /
+	// group_mapping_request_duration_seconds to gincommon's own
+	// http_requests_total / http_request_duration_seconds — the
+	// PrometheusRule alerts have been rewritten to match (see
+	// deploy/helm/group-mapping/templates/prometheusrule.yaml and
+	// deploy/monitoring/app-alerts.yml).
+	engine.Use(gincommon.ObservabilityMiddlewares(gincommon.Config{
+		Logger:       gincommonLogger{logger},
+		ServiceName:  serviceName,
+		BuildVersion: buildVersion,
+	})...)
 
 	h := &handlers{svc: svc, logger: logger, tracer: tracer}
 	hc := &healthHandlers{postgres: postgres, cache: cache, catalog: catalog}
@@ -333,22 +302,3 @@ func NewRouter(
 
 // Handler returns the http.Handler to serve.
 func (r *Router) Handler() http.Handler { return r.engine }
-
-// metricsMiddleware records group_mapping_requests_total and
-// group_mapping_request_duration_seconds, tagged by the matched route
-// template (never the raw path, to keep label cardinality bounded
-// regardless of how many distinct tenant ids are requested).
-func metricsMiddleware(metrics *observability.Metrics) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		start := time.Now()
-		c.Next()
-
-		route := c.FullPath()
-		if route == "" {
-			route = "unmatched"
-		}
-		ctx := c.Request.Context()
-		metrics.RecordRequest(ctx, c.Request.Method, route, c.Writer.Status())
-		metrics.RecordRequestDuration(ctx, c.Request.Method, route, time.Since(start).Seconds())
-	}
-}

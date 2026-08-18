@@ -46,8 +46,6 @@ func (m failingMeter) Float64ObservableGauge(name string, _ ...metric.Float64Obs
 
 func TestNewMetrics_PropagatesEachInstrumentError(t *testing.T) {
 	names := []string{
-		"group_mapping_requests_total",
-		"group_mapping_request_duration_seconds",
 		"group_mapping_writes_total",
 		"group_mapping_resolution_calls_total",
 		"group_mapping_tenant_offboarding_cascade_total",
@@ -69,8 +67,6 @@ func TestNewMetrics_Success(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	ctx := context.Background()
-	m.RecordRequest(ctx, "GET", "/healthz", 200)
-	m.RecordRequestDuration(ctx, "GET", "/healthz", 0.01)
 	m.RecordWrite(ctx, "dept_role", "success")
 	m.RecordResolutionCall(ctx, "success")
 	m.RecordOffboardingCascade(ctx, "success")

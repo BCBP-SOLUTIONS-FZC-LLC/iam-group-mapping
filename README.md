@@ -90,7 +90,7 @@ Full design — request/write/event-consumer flows, RLS + GUC injection, cache s
 
 ### Shared library dependencies
 
-Real private `github.com/BCBP-SOLUTIONS-FZC-LLC` Go modules: `platform-gincommon` (tenant identity/RBAC — `pkg/gincommon`), `platform-pgcommon` (`RunInTx`/`WithGUCSet` — the only way any tenant-scoped query binds `app.tenant_id`, wrapped by `internal/adapter/outbound/postgres.withTenantTx`), `platform-events` (SQS consumer framework — `pkg/events`). `go mod download` needs read access to that private org (see `.github/dependabot.yml` and the Dockerfile's `go_private_token` build secret).
+Real private `github.com/BCBP-SOLUTIONS-FZC-LLC` Go modules: `platform-gincommon` (tenant identity/RBAC, plus the full HTTP observability bundle — panic recovery, request-id, OTel tracing, Prometheus `http_*` metrics, structured request logging — via `gincommon.ObservabilityMiddlewares`, and tracing SDK bootstrap via `gincommon.InitTracing`), `platform-pgcommon` (`RunInTx`/`WithGUCSet` — the only way any tenant-scoped query binds `app.tenant_id`, wrapped by `internal/adapter/outbound/postgres.withTenantTx` — plus per-query OTel spans/metrics via `Config.Tracer`), `platform-events` (SQS consumer framework — `pkg/events`). `go mod download` needs read access to that private org (see `.github/dependabot.yml` and the Dockerfile's `go_private_token` build secret).
 
 ## Local development
 

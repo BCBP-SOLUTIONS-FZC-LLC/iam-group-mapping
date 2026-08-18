@@ -156,15 +156,15 @@ sequenceDiagram
 
     Client ->>+ GW: HTTP request (JWT already validated upstream)
     GW ->>+ MW: inject X-Tenant-Id / X-User-Id / X-Roles headers
-    Note over MW: otelgin.Middleware — OTel span<br/>RequestContextMiddleware — parse headers into RequestContext<br/>Recovery — panic -> 500 JSON, never crashes the process<br/>Logger — structured request log<br/>metricsMiddleware — group_mapping_requests_total / _duration_seconds
+    Note over MW: gincommon.ObservabilityMiddlewares — panic recovery, request-id,<br/>OTel HTTP server span (extracts incoming traceparent), correlation<br/>response headers, http_requests_total / _duration_seconds,<br/>structured http_request log
 
     alt tenant-admin config endpoint (GM-1..GM-6)
         MW ->>+ RBAC: c.Next()
-        Note over RBAC: 403 unless caller has tenant_admin or owner role
+        Note over RBAC: gincommon.ProtectedMiddlewares parses X-Tenant-Id/X-User-Id/X-Roles<br/>into RequestContext, then requireRoles: 403 unless tenant_admin/owner,<br/>then requireOwnTenant: 403 unless rc.TenantID == :id (GM-D9)
         RBAC ->>+ H: c.Next()
     else internal JIT resolution (GM-I1)
         MW ->>+ H: c.Next()
-        Note over H: no RBAC — mTLS-only network path,<br/>tenant isolation still enforced by RLS alone
+        Note over H: no RBAC, no ProtectedMiddlewares — mTLS-only network path,<br/>tenant isolation still enforced by RLS alone
     end
 
     Note over H: path param :id parsed as tenant UUID (uuid.Parse)<br/>request body bound + domain-level Validate() called
@@ -181,7 +181,7 @@ sequenceDiagram
 
     H -->>- MW: response (200/201/4xx/5xx)
     MW -->>- GW: return
-    Note over MW: group_mapping_requests_total / _duration_seconds recorded<br/>OTel span ended · structured log line written
+    Note over MW: http_requests_total / _duration_seconds recorded (gincommon)<br/>OTel span ended · structured http_request log written
     GW -->>- Client: HTTP response
 
     Note over Client,DB: GM-1/GM-3/GM-6 GET endpoints are cache-aside via gm:mappings:{tenant}:local (see cache-strategy.mmd).<br/>PUT endpoints follow the reconcile write flow (see reconcile-write-flow.mmd).<br/>GM-I1 resolution always reads straight through to Postgres — never cached (GM-D3, see cache-strategy.mmd).
@@ -426,16 +426,14 @@ All three mapping tables have both `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LE
 ```mermaid
 graph LR
     subgraph request["Per-request middleware chain (router.go)"]
-        otel_mw["otelgin.Middleware\n· start HTTP server span\n· scope: group-mapping-jit-config"]
-        reqctx["RequestContextMiddleware (gincommon)\n· parse X-Tenant-Id / X-User-Id / X-Roles\n· store RequestContext in Gin context"]
-        recovery["Recovery (gincommon)\n· defer recover()\n· log panic + stack\n· return 500 JSON, never crashes the process"]
-        logger_mw["Logger (gincommon)\n· structured http_request log per request"]
-        metrics_mw["metricsMiddleware\n· route = c.FullPath() (never the raw path,\n  keeps label cardinality bounded)"]
+        obs_mw["gincommon.ObservabilityMiddlewares\n· panic recovery — defer recover(), log panic + stack, 500 JSON\n· request-id — read/generate X-Request-Id\n· OTel HTTP server span — extracts incoming traceparent\n· correlation response headers — X-Trace-Id / X-Request-Id\n· http_* Prometheus metrics\n· structured http_request log"]
+        reqctx["gincommon.ProtectedMiddlewares (GM-1..GM-6 only)\n· parse X-Tenant-Id / X-User-Id / X-Roles\n· store RequestContext in Gin context"]
     end
 
     subgraph prom["Prometheus metrics  →  GET /metrics (separate port, METRICS_PORT)"]
-        p1["group_mapping_requests_total\n{method, path, status}"]
-        p2["group_mapping_request_duration_seconds\n{method, path}"]
+        p1["http_requests_total\n{method, route, status_class, error_class}\n(gincommon)"]
+        p2["http_request_duration_seconds\n{method, route, status_class, error_class}\n(gincommon)"]
+        p2b["http_request_timeout_total\n{method, route} — fires on gincommon.TimeoutMiddleware\n(router.go's requestTimeout, 15s)"]
         p3["group_mapping_writes_total\n{mapping_type, result}\nmapping_type ∈ {dept_role, tenant_role, dept}"]
         p4["group_mapping_resolution_calls_total\n{result}  — GM-I1 calls"]
         p5["group_mapping_tenant_offboarding_cascade_total\n{result}  — offboarding consumer"]
@@ -443,31 +441,32 @@ graph LR
     end
 
     subgraph otel["OpenTelemetry Traces"]
-        ot1["HTTP server span per request\n(otelgin) + child spans per service method\n(tracer.Start in GroupMappingService /\nOffboardingService / OffboardingConsumer)"]
-        ot2["OTLP/gRPC export\n→ OTEL_EXPORTER_OTLP_ENDPOINT"]
+        ot1["HTTP server span per request\n(gincommon.TracingMiddleware) + child spans per\nservice method (tracer.Start in GroupMappingService /\nOffboardingService / OffboardingConsumer) + pgcommon's\nown db.query spans (Config.Tracer)"]
+        ot2["OTLP/gRPC export\n→ OTEL_EXPORTER_OTLP_ENDPOINT\n(bootstrapped by gincommon.InitTracing, cmd/group-mapping/telemetry.go)"]
     end
 
     subgraph logs["Structured Logs  (slog, JSON handler)"]
-        l1["http_request log\n· fields: trace_id, request_id, tenant_id, user_id\n(observability.LogField* constants — shared across\nHTTP handlers, service layer, and the consumer)"]
-        l2["panic recovered log\n· level: Error · fields: error, stack, route"]
-        l3["events: receive failed / duplicate delivery / cascade\ncomplete log lines (consumer + OffboardingService)"]
+        l1["http_request log (gincommon)\n· fields: trace_id, request_id, tenant_id, user_id, method,\n  route, status, duration_ms"]
+        l2["panic recovered log (gincommon)\n· level: Error · fields: error_category, panic, stack, route"]
+        l3["events: receive failed / duplicate delivery / cascade\ncomplete log lines (consumer + OffboardingService,\nobservability.LogField* constants)"]
     end
 
     subgraph db_obs["Database"]
-        db1["pgx pool (platform-pgcommon)\n· WithTenantTx wraps every tenant-scoped query\n· connection pooling safe under PgBouncer\n  transaction-pooling mode"]
+        db1["pgx pool (platform-pgcommon)\n· WithTenantTx wraps every tenant-scoped query\n· connection pooling safe under PgBouncer\n  transaction-pooling mode\n· Config.Tracer emits db.query spans +\n  pgcommon_query_total/_duration_seconds"]
     end
 
     subgraph bg["Background goroutine (cmd/group-mapping/main.go)"]
-        cleanup["runProcessedEventsCleanup\n· DELETE FROM processed_events WHERE expires_at < now()\n· runs hourly (ProcessedEventsCleanupInterval)\n· keeps the idempotency table from growing unbounded"]
+        cleanup["runProcessedEventsCleanup\n· DELETE FROM processed_events WHERE processed_at < now() - retention\n· runs hourly (ProcessedEventsCleanupInterval), 8-day retention\n· keeps the idempotency table from growing unbounded"]
     end
 
-    otel_mw --> ot1
+    obs_mw --> ot1
     ot1 --> ot2
+    obs_mw --> p1
+    obs_mw --> p2
+    obs_mw --> p2b
+    obs_mw --> l1
+    obs_mw --> l2
     reqctx --> logs
-    recovery --> l2
-    metrics_mw --> p1
-    metrics_mw --> p2
-    logger_mw --> l1
 ```
 
 > Source: [`docs/architecture/mermaid/observability-stack.mmd`](docs/architecture/mermaid/observability-stack.mmd)

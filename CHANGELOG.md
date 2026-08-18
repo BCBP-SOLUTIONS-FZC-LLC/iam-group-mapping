@@ -10,6 +10,45 @@ matching `## [X.Y.Z]` section before a version tag can be released.
 
 ## [Unreleased]
 
+### Changed
+- **Observability (LLD amendment GM-D10, revision 2.2):** `router.go` now
+  routes every HTTP-layer log, metric, and trace through
+  `platform-gincommon`'s `ObservabilityMiddlewares` bundle (panic recovery,
+  request-id, OTel HTTP server span, correlation headers,
+  `http_requests_total`/`http_request_duration_seconds`/`http_request_timeout_total`,
+  structured `http_request` logging), replacing the hand-rolled
+  `otelgin.Middleware` + local request-id/recovery/logging/metrics
+  middleware this service had kept since its first cut specifically to
+  avoid renaming the Prometheus metrics its own alerts depended on. That
+  trade-off is resolved by rewriting every `PrometheusRule`/
+  `app-alerts.yml` alert to gincommon's metric names and `status_class`/
+  `route` label scheme; one precision loss survives — the
+  `GroupMappingCatalogServiceUnavailable` alert can no longer key on the
+  literal 503 (gincommon only exposes bucketed `status_class`), so it's
+  scoped to method+route instead. A new alert,
+  `GroupMappingRequestTimeouts`, comes free from gincommon's
+  `http_request_timeout_total`. Business-level metrics
+  (`group_mapping_writes_total`, `_resolution_calls_total`,
+  `_tenant_offboarding_cascade_total`, `_cache_hit_ratio`) are untouched.
+  `respondError` now sources `trace_id`/`request_id` via
+  `gincommon.TraceIDFromContext`/`RequestIDFromContext` instead of a local
+  context key. As a side effect this also fixes a latent bug: nothing
+  previously called `otel.SetTextMapPropagator`, so the global W3C
+  propagator was OTel's no-op default — incoming trace context via the
+  old `otelgin.Middleware` and the outbound `traceparent` injection added
+  to `catalogclient` were both silently inert. Gincommon's tracing
+  bootstrap installs a real propagator, fixing both.
+- Also fixes a gap in the pgcommon `Config.Tracer` wiring added earlier:
+  `pgmetrics.Init(serviceName, buildVersion)` is now called at startup
+  (`cmd/group-mapping/main.go`) — without it, pgcommon's own
+  `pgcommon_query_total`/`pgcommon_query_duration_seconds` Prometheus
+  collectors stay unregistered (nil package-level vars silently no-op)
+  even with `Config.Tracer` set; only the `db.query` OTel spans were
+  actually active before this. Verified end-to-end against a running
+  instance — confirmed no sibling service (`iam-org-membership`,
+  `iam-catalog-admin`) calls this either, despite their own LLDs
+  documenting it.
+
 ### Added
 - `requireJSONContentType` middleware on GM-2/GM-4/GM-5/GM-I1: rejects
   POST/PUT/PATCH requests carrying a body whose `Content-Type` isn't

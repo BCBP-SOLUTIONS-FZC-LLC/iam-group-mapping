@@ -20,6 +20,7 @@ import (
 
 	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
 	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
+	pgmetrics "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgmetrics"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/errgroup"
@@ -67,6 +68,18 @@ func run() error {
 		tel.Shutdown(shutdownCtx)
 	}()
 
+	// pgmetrics.Init registers pgcommon's own pgcommon_query_total /
+	// pgcommon_query_duration_seconds (and pool-acquire/retry) Prometheus
+	// collectors — internal/adapter/outbound/metrics' package-level vars
+	// inside pgcommon stay nil, and every metrics.X != nil guard in
+	// pool.go/retry.go silently no-ops, until this is called. Setting
+	// Config.Tracer below only activates the db.query OTel spans; the
+	// metrics half of that same tracer needs this separate call. No
+	// sibling service actually calls this today (confirmed by grepping
+	// iam-org-membership/iam-catalog-admin) despite their own LLDs
+	// documenting it — this service does, so its query metrics are real.
+	pgmetrics.Init(serviceName, buildVersion)
+
 	// PGBouncerMode (env: PG_BOUNCER_MODE, default true — see config.go)
 	// forces platform-pgcommon to bind RLS GUCs transaction-locally
 	// (set_config(..., true)) rather than session-wide on every connection
@@ -80,11 +93,12 @@ func run() error {
 		GUCProvider:   pgcommon.GUCSetFromContext,
 		PGBouncerMode: cfg.PGBouncerMode,
 		// Tracer activates pgcommon's own per-query OTel spans (db.query)
-		// and pgcommon_query_total/pgcommon_query_duration_seconds Prometheus
-		// metrics (see pgcommon/pool.go's otelQueryTracer) — otherwise every
-		// Postgres call is invisible in traces and unmeasured, despite every
-		// other component in this service (catalogClient, the services,
-		// router, consumer) already receiving tel.Tracer.
+		// and, now that pgmetrics.Init has run above, its
+		// pgcommon_query_total/pgcommon_query_duration_seconds Prometheus
+		// metrics (see pgcommon/pool.go's otelQueryTracer) — otherwise
+		// every Postgres call is invisible in traces and unmeasured,
+		// despite every other component in this service (catalogClient,
+		// the services, router, consumer) already receiving tel.Tracer.
 		//
 		// Logger is deliberately NOT set here: pgcommon.Config.Logger is
 		// typed port.Logger, an unexported interface from
@@ -95,8 +109,8 @@ func run() error {
 		// spelled outside the module). Confirmed by grepping the v1.1.2
 		// module tree: the only real implementation is a Mock in
 		// test/fixtures, not suitable for production. This disables
-		// pgcommon's built-in slow-query WARN log only — the OTel/metrics
-		// path above is unaffected, since it's gated solely on Tracer.
+		// pgcommon's built-in slow-query WARN log only — the OTel span and
+		// Prometheus metrics paths above are unaffected.
 		Tracer: otelPgcommonTracer{tracer: tel.Tracer},
 	})
 	if err != nil {
@@ -137,7 +151,7 @@ func run() error {
 	groupMappingService := service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, catalogClient, metrics, logger, tel.Tracer)
 	offboardingService := service.NewOffboardingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, metrics, logger, tel.Tracer)
 
-	router := httpadapter.NewRouter(groupMappingService, pgPool, cache, catalogClient, metrics, logger, tel.Tracer, httpadapter.DocsConfig{
+	router := httpadapter.NewRouter(groupMappingService, pgPool, cache, catalogClient, logger, tel.Tracer, buildVersion, httpadapter.DocsConfig{
 		Environment: cfg.Environment,
 		Enabled:     cfg.DocsEnabled,
 		AuthToken:   cfg.DocsAuthToken,

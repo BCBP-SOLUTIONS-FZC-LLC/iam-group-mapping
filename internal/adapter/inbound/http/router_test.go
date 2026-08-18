@@ -12,12 +12,10 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	noopmetric "go.opentelemetry.io/otel/metric/noop"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 
 	httpadapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/http"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
-	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
 
 // fakeService is an in-memory port.GroupMappingService stand-in used only
@@ -66,13 +64,10 @@ type fakePinger struct{ err error }
 func (p fakePinger) Ping(context.Context) error { return p.err }
 
 func newTestRouter(t *testing.T, svc *fakeService) http.Handler {
-	metrics, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("test"))
-	if err != nil {
-		t.Fatalf("failed to build metrics: %v", err)
-	}
+	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(svc, fakePinger{}, fakePinger{}, fakePinger{}, metrics, logger, tracer, httpadapter.DocsConfig{Environment: "test"})
+	router := httpadapter.NewRouter(svc, fakePinger{}, fakePinger{}, fakePinger{}, logger, tracer, "test-version", httpadapter.DocsConfig{Environment: "test"})
 	return router.Handler()
 }
 
@@ -402,26 +397,19 @@ func TestResolveGroups_NoRoleRequired(t *testing.T) {
 }
 
 func newRouterWithPingers(t *testing.T, postgres, cache, catalog Pinger) http.Handler {
-	metrics, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("test"))
-	if err != nil {
-		t.Fatalf("failed to build metrics: %v", err)
-	}
+	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, postgres, cache, catalog, metrics, logger, tracer, httpadapter.DocsConfig{Environment: "test"})
+	router := httpadapter.NewRouter(&fakeService{}, postgres, cache, catalog, logger, tracer, "test-version", httpadapter.DocsConfig{Environment: "test"})
 	return router.Handler()
 }
 
 type Pinger = httpadapter.Pinger
 
 func TestReadyz_ReportsFailureWhenDependencyDown(t *testing.T) {
-	metrics, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("test"))
-	if err != nil {
-		t.Fatalf("failed to build metrics: %v", err)
-	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{err: context.DeadlineExceeded}, fakePinger{}, metrics, logger, tracer, httpadapter.DocsConfig{Environment: "test"})
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{err: context.DeadlineExceeded}, fakePinger{}, logger, tracer, "test-version", httpadapter.DocsConfig{Environment: "test"})
 
 	rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, "/readyz")
 	if rec.Code != http.StatusServiceUnavailable {
@@ -623,13 +611,9 @@ func TestUnmatchedRoute_Returns404(t *testing.T) {
 }
 
 func TestDocsSurface_DisabledInProductionByDefault(t *testing.T) {
-	metrics, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("test"))
-	if err != nil {
-		t.Fatalf("failed to build metrics: %v", err)
-	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, metrics, logger, tracer, httpadapter.DocsConfig{Environment: "production"})
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, logger, tracer, "test-version", httpadapter.DocsConfig{Environment: "production"})
 
 	for _, path := range []string{"/", "/docs", "/asyncapi", "/asyncapi.yaml", "/swagger/index.html"} {
 		rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, path)
@@ -640,13 +624,9 @@ func TestDocsSurface_DisabledInProductionByDefault(t *testing.T) {
 }
 
 func TestDocsSurface_EnabledInProductionViaFlag(t *testing.T) {
-	metrics, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("test"))
-	if err != nil {
-		t.Fatalf("failed to build metrics: %v", err)
-	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, metrics, logger, tracer, httpadapter.DocsConfig{Environment: "production", Enabled: true})
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, logger, tracer, "test-version", httpadapter.DocsConfig{Environment: "production", Enabled: true})
 
 	rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, "/")
 	if rec.Code != http.StatusOK {
@@ -655,13 +635,9 @@ func TestDocsSurface_EnabledInProductionViaFlag(t *testing.T) {
 }
 
 func TestDocsSurface_AuthTokenRequiredInProduction(t *testing.T) {
-	metrics, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("test"))
-	if err != nil {
-		t.Fatalf("failed to build metrics: %v", err)
-	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, metrics, logger, tracer, httpadapter.DocsConfig{
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, logger, tracer, "test-version", httpadapter.DocsConfig{
 		Environment: "production", Enabled: true, AuthToken: "s3cr3t",
 	})
 

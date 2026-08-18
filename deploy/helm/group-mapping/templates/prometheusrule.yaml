@@ -42,11 +42,17 @@ spec:
 
     - name: group_mapping_errors
       rules:
+        # http_requests_total / http_request_duration_seconds are
+        # platform-gincommon's own metrics (gincommon.ObservabilityMiddlewares,
+        # see router.go) — not this service's former hand-rolled
+        # group_mapping_requests_total / group_mapping_request_duration_seconds.
+        # gincommon buckets HTTP status into status_class ("2xx"/"4xx"/"5xx"),
+        # not the raw code, and labels the route "route" rather than "path".
         - alert: GroupMappingHighErrorRate
           expr: |
-            sum(rate(group_mapping_requests_total{job={{ include "group-mapping.fullname" . | quote }}, status=~"5.."}[5m]))
+            sum(rate(http_requests_total{job={{ include "group-mapping.fullname" . | quote }}, status_class="5xx"}[5m]))
               /
-            sum(rate(group_mapping_requests_total{job={{ include "group-mapping.fullname" . | quote }}}[5m]))
+            sum(rate(http_requests_total{job={{ include "group-mapping.fullname" . | quote }}}[5m]))
             > 0.05
           for: 5m
           labels:
@@ -61,9 +67,9 @@ spec:
 
         - alert: GroupMappingCriticalErrorRate
           expr: |
-            sum(rate(group_mapping_requests_total{job={{ include "group-mapping.fullname" . | quote }}, status=~"5.."}[5m]))
+            sum(rate(http_requests_total{job={{ include "group-mapping.fullname" . | quote }}, status_class="5xx"}[5m]))
               /
-            sum(rate(group_mapping_requests_total{job={{ include "group-mapping.fullname" . | quote }}}[5m]))
+            sum(rate(http_requests_total{job={{ include "group-mapping.fullname" . | quote }}}[5m]))
             > 0.20
           for: 2m
           labels:
@@ -78,21 +84,48 @@ spec:
 
         - alert: GroupMappingCatalogServiceUnavailable
           # domain.ErrCatalogUnavailable (GM-4) surfaces as HTTP 503 on the
-          # department-mapping PUT route — this fires specifically on that
-          # dependency, distinct from general 5xx noise.
+          # department-mapping PUT route. gincommon's http_requests_total only
+          # carries status_class ("5xx"), not the raw status code, so this can
+          # no longer isolate 503 specifically from other 5xx on this exact
+          # route+method — scoped to method+route instead, which in practice
+          # is almost always this exact dependency failure on this route.
           expr: |
-            sum(rate(group_mapping_requests_total{job={{ include "group-mapping.fullname" . | quote }}, status="503"}[5m])) > 0
+            sum(rate(http_requests_total{
+              job={{ include "group-mapping.fullname" . | quote }},
+              method="PUT",
+              route="/api/v1/tenants/:id/group-mappings/departments",
+              status_class="5xx"
+            }[5m])) > 0
           for: 5m
           labels:
             severity: warning
             team: platform
           annotations:
-            summary: group-mapping is returning 503 catalog_service_unavailable
+            summary: group-mapping GM-4 department-mapping writes are failing
             description: >-
-              GM-4 department-mapping writes are failing because the Catalog
-              Service is unreachable and the local gm:departments cache is
-              cold. Check Catalog Service health and network connectivity.
+              GM-4 department-mapping writes are returning 5xx — most likely
+              catalog_service_unavailable because the Catalog Service is
+              unreachable and the local gm:departments cache is cold. Check
+              Catalog Service health and network connectivity.
             runbook: "group-mapping-jit-config/catalog-unavailable"
+
+        - alert: GroupMappingRequestTimeouts
+          # http_request_timeout_total fires when gincommon.TimeoutMiddleware
+          # (router.go's requestTimeout, 15s) cancels a request before the
+          # handler responds — a new signal this service gets for free from
+          # the gincommon migration.
+          expr: |
+            sum(rate(http_request_timeout_total{job={{ include "group-mapping.fullname" . | quote }}}[5m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+            team: platform
+          annotations:
+            summary: group-mapping requests are hitting the 15s handler timeout
+            description: >-
+              One or more routes are exceeding requestTimeout before responding.
+              Check Postgres/Valkey/Catalog Service latency — a request stuck
+              past 15s is almost certainly blocked on one of those dependencies.
 
     - name: group_mapping_latency
       rules:
@@ -102,9 +135,9 @@ spec:
           expr: |
             histogram_quantile(0.95,
               sum by (le) (
-                rate(group_mapping_request_duration_seconds_bucket{
+                rate(http_request_duration_seconds_bucket{
                   job={{ include "group-mapping.fullname" . | quote }},
-                  path="/internal/tenants/:id/group-resolution"
+                  route="/internal/tenants/:id/group-resolution"
                 }[5m])
               )
             ) > 0.100
@@ -125,7 +158,7 @@ spec:
           expr: |
             histogram_quantile(0.99,
               sum by (le) (
-                rate(group_mapping_request_duration_seconds_bucket{job={{ include "group-mapping.fullname" . | quote }}}[5m])
+                rate(http_request_duration_seconds_bucket{job={{ include "group-mapping.fullname" . | quote }}}[5m])
               )
             ) > 2.0
           for: 10m
@@ -143,7 +176,7 @@ spec:
           expr: |
             histogram_quantile(0.99,
               sum by (le) (
-                rate(group_mapping_request_duration_seconds_bucket{job={{ include "group-mapping.fullname" . | quote }}}[5m])
+                rate(http_request_duration_seconds_bucket{job={{ include "group-mapping.fullname" . | quote }}}[5m])
               )
             ) > 10.0
           for: 5m

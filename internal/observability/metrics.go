@@ -22,9 +22,12 @@ const (
 )
 
 // Metrics holds every OpenTelemetry instrument this service emits.
+//
+// Generic HTTP request metrics (count, duration) are NOT here — those are
+// platform-gincommon's http_requests_total / http_request_duration_seconds,
+// registered by gincommon.ObservabilityMiddlewares (see router.go). This
+// type only holds business-level instruments gincommon has no API for.
 type Metrics struct {
-	requestsTotal      metric.Int64Counter
-	requestDuration    metric.Float64Histogram
 	writesTotal        metric.Int64Counter
 	resolutionCalls    metric.Int64Counter
 	offboardingCascade metric.Int64Counter
@@ -46,23 +49,6 @@ const (
 
 // NewMetrics registers every group_mapping_* instrument against meter.
 func NewMetrics(meter metric.Meter) (*Metrics, error) {
-	requestsTotal, err := meter.Int64Counter(
-		"group_mapping_requests_total",
-		metric.WithDescription("Total HTTP requests handled, by method/path/status"),
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	requestDuration, err := meter.Float64Histogram(
-		"group_mapping_request_duration_seconds",
-		metric.WithDescription("HTTP request duration in seconds, by method/path"),
-		metric.WithUnit("s"),
-	)
-	if err != nil {
-		return nil, err
-	}
-
 	writesTotal, err := meter.Int64Counter(
 		"group_mapping_writes_total",
 		metric.WithDescription("Total reconcile writes, by mapping type and result"),
@@ -88,8 +74,6 @@ func NewMetrics(meter metric.Meter) (*Metrics, error) {
 	}
 
 	m := &Metrics{
-		requestsTotal:      requestsTotal,
-		requestDuration:    requestDuration,
 		writesTotal:        writesTotal,
 		resolutionCalls:    resolutionCalls,
 		offboardingCascade: offboardingCascade,
@@ -119,24 +103,6 @@ func observeRatio(o metric.Float64Observer, key string, hits, misses int64) {
 		ratio = float64(hits) / float64(total)
 	}
 	o.Observe(ratio, metric.WithAttributes(attribute.String("key", key)))
-}
-
-// RecordRequest increments group_mapping_requests_total.
-func (m *Metrics) RecordRequest(ctx context.Context, method, route string, status int) {
-	m.requestsTotal.Add(ctx, 1, metric.WithAttributes(
-		attribute.String("method", method),
-		attribute.String("path", route),
-		attribute.Int("status", status),
-	))
-}
-
-// RecordRequestDuration records one observation of
-// group_mapping_request_duration_seconds.
-func (m *Metrics) RecordRequestDuration(ctx context.Context, method, route string, seconds float64) {
-	m.requestDuration.Record(ctx, seconds, metric.WithAttributes(
-		attribute.String("method", method),
-		attribute.String("path", route),
-	))
 }
 
 // RecordWrite increments group_mapping_writes_total for a reconcile write
