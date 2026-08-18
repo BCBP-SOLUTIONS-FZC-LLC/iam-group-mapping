@@ -156,6 +156,7 @@ sequenceDiagram
 
     Client ->>+ GW: HTTP request (JWT already validated upstream)
     GW ->>+ MW: inject X-Tenant-Id / X-User-Id / X-Roles headers
+    Note over MW: maxBodySize (1 MiB cap, POST/PUT/PATCH) — oversized bodies → 400<br/>HandleMethodNotAllowed=true — wrong verb on known path → 405
     Note over MW: gincommon.ObservabilityMiddlewares — panic recovery, request-id,<br/>OTel HTTP server span (extracts incoming traceparent), correlation<br/>response headers, http_requests_total / _duration_seconds,<br/>structured http_request log
 
     alt tenant-admin config endpoint (GM-1..GM-6)

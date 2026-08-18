@@ -9,7 +9,8 @@ sequenceDiagram
 
     Client ->>+ GW: HTTP request (JWT already validated upstream)
     GW ->>+ MW: inject X-Tenant-Id / X-User-Id / X-Roles headers
-    Note over MW: gincommon.ObservabilityMiddlewares — panic recovery, request-id,<br/>OTel HTTP server span (extracts incoming traceparent), correlation<br/>response headers, http_requests_total / _duration_seconds,<br/>structured http_request log
+    Note over MW: maxBodySize middleware (1 MiB cap, POST/PUT/PATCH only) — oversized<br/>bodies cause ShouldBindJSON to return an error → 400, preventing<br/>unbounded memory allocation from malicious clients
+    Note over MW: gincommon.ObservabilityMiddlewares — panic recovery, request-id,<br/>OTel HTTP server span (extracts incoming traceparent), correlation<br/>response headers, http_requests_total / _duration_seconds,<br/>structured http_request log<br/>HandleMethodNotAllowed=true — wrong HTTP verb on known path → 405
 
     alt tenant-admin config endpoint (GM-1..GM-6)
         MW ->>+ RBAC: c.Next()

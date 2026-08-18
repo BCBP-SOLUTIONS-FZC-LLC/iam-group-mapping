@@ -92,6 +92,10 @@ func run() error {
 		DSN:           cfg.DatabaseURL,
 		GUCProvider:   pgcommon.GUCSetFromContext,
 		PGBouncerMode: cfg.PGBouncerMode,
+		// MinConns: 0 (Go zero-value) and MaxConns: 10 are the values
+		// specified in LLD §3.3.2 — MaxConns is set explicitly rather than
+		// relying on pgcommon's library default, which may differ.
+		MaxConns: 10,
 		// Tracer activates pgcommon's own per-query OTel spans (db.query)
 		// and, now that pgmetrics.Init has run above, its
 		// pgcommon_query_total/pgcommon_query_duration_seconds Prometheus

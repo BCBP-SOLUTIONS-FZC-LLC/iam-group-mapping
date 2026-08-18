@@ -1,6 +1,7 @@
 graph LR
     subgraph request["Per-request middleware chain (router.go)"]
-        obs_mw["gincommon.ObservabilityMiddlewares\n· panic recovery — defer recover(), log panic + stack, 500 JSON\n· request-id — read/generate X-Request-Id\n· OTel HTTP server span — extracts incoming traceparent\n· correlation response headers — X-Trace-Id / X-Request-Id\n· http_* Prometheus metrics\n· structured http_request log"]
+        body_mw["maxBodySize (global, POST/PUT/PATCH)\n· http.MaxBytesReader — 1 MiB cap\n· oversized body → ShouldBindJSON error → 400\n· prevents unbounded memory allocation"]
+        obs_mw["gincommon.ObservabilityMiddlewares\n· panic recovery — defer recover(), log panic + stack, 500 JSON\n· request-id — read/generate X-Request-Id\n· OTel HTTP server span — extracts incoming traceparent\n· correlation response headers — X-Trace-Id / X-Request-Id\n· http_* Prometheus metrics\n· structured http_request log\n· HandleMethodNotAllowed=true → 405 on wrong verb"]
         reqctx["gincommon.ProtectedMiddlewares (GM-1..GM-6 only)\n· parse X-Tenant-Id / X-User-Id / X-Roles\n· store RequestContext in Gin context"]
     end
 

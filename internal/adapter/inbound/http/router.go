@@ -181,6 +181,27 @@ var requiredPublicRoles = []string{"tenant_admin", "owner"}
 // itself before WriteTimeout fires.
 const requestTimeout = 15 * time.Second
 
+// maxBodyBytes caps request bodies for POST/PUT/PATCH. Without this cap a
+// client can force the server to buffer an arbitrarily large payload into
+// memory. When the body exceeds the limit, http.MaxBytesReader causes
+// ShouldBindJSON to return an error (handled as 400 by every handler).
+const maxBodyBytes int64 = 1 << 20 // 1 MiB
+
+// maxBodySize wraps the request body with an http.MaxBytesReader for any
+// method that can carry a body (POST/PUT/PATCH), so oversized payloads are
+// rejected at the JSON-decode layer (400) rather than being buffered in full.
+func maxBodySize() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		switch c.Request.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch:
+			if c.Request.Body != nil {
+				c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBodyBytes)
+			}
+		}
+		c.Next()
+	}
+}
+
 // Router builds and owns the Gin engine for this service.
 type Router struct {
 	engine *gin.Engine
@@ -202,6 +223,11 @@ func NewRouter(
 ) *Router {
 	gin.SetMode(gin.ReleaseMode)
 	engine := gin.New()
+	// Return 405 Method Not Allowed (not 404) when a request's method
+	// doesn't match any route registered for that path.
+	engine.HandleMethodNotAllowed = true
+	// Limit request bodies to 1 MiB globally for POST/PUT/PATCH.
+	engine.Use(maxBodySize())
 	// Panic recovery, request-id, OTel HTTP server span (extracts the
 	// incoming W3C traceparent, replacing otelgin), correlation response
 	// headers, Prometheus http_* metrics, and structured http_request

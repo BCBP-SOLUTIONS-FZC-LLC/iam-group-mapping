@@ -10,6 +10,21 @@ matching `## [X.Y.Z]` section before a version tag can be released.
 
 ## [Unreleased]
 
+### Added
+- `engine.HandleMethodNotAllowed = true` in `NewRouter`
+  (`internal/adapter/inbound/http/router.go`): Gin now returns **405 Method
+  Not Allowed** when a request's HTTP verb does not match any route registered
+  for that path, instead of falling through to a generic 404. This is the
+  correct RFC 7231 behavior and was already asserted by the existing
+  `TestHTTPMethodNotAllowed_*` suite (13 subtests across 5 parent tests) —
+  the flag was never set, so those tests were consistently failing.
+- `maxBodySize()` global middleware (1 MiB cap for POST/PUT/PATCH) in
+  `NewRouter`: wraps each request body with `http.MaxBytesReader` so
+  oversized payloads (> 1 MiB) cause `ShouldBindJSON` to return an error and
+  the handler to respond **400** rather than buffering an arbitrarily large
+  body into memory. Closes the memory-exhaustion vector that
+  `TestBodySizeLimit_OversizedPayload_Rejected` was already asserting.
+
 ### Changed
 - **Observability (LLD amendment GM-D10, revision 2.2):** `router.go` now
   routes every HTTP-layer log, metric, and trace through
