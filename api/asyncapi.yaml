@@ -145,11 +145,12 @@ components:
       description: >-
         The canonical platform-events (CloudEvents-style) envelope, as
         decoded by events.Envelope[json.RawMessage] and consumed field-by-
-        field in offboarding_consumer.go. Only id/type/tenant_id/time are
-        read by this service — TenantOffboarded carries no `data` payload
-        fields (mirrors iam-org-membership's identical handling of the
-        same event type). additionalProperties is intentionally true: this
-        is an extensible envelope, and a producer adding a new optional
+        field in offboarding_consumer.go. Only id/type/tenant_id are
+        actually read by this service (time is required on the wire but
+        never referenced in code) — TenantOffboarded carries no `data`
+        payload fields (mirrors iam-org-membership's identical handling of
+        the same event type). additionalProperties is intentionally true:
+        this is an extensible envelope, and a producer adding a new optional
         field (subject, actor, etc.) must never be a breaking change for a
         consumer that only reads the fields it needs.
       required:
@@ -186,8 +187,9 @@ components:
           description: >-
             UTC time the envelope was created at the producer (not
             necessarily the moment offboarding was triggered). Set by
-            platform-events' NewEnvelope; this service does not use it for
-            any ordering/recency decision — it just logs it.
+            platform-events' NewEnvelope; this service does not read it at
+            all — offboarding_consumer.go's Handle never references
+            env.Timestamp, and it is not logged either.
           examples: ["2026-08-14T03:15:00Z"]
         source:
           type: string
@@ -207,6 +209,18 @@ components:
         actor:
           type: string
           description: Principal that triggered the offboarding, or "iam-system" for a background job.
+        ip_address:
+          type: string
+          description: >-
+            Client IP address captured at the producer, when available.
+            Not read by this consumer — listed here only because it's a
+            real field on platform-events' events.Envelope[T] struct.
+        user_agent:
+          type: string
+          description: >-
+            Client user agent captured at the producer, when available.
+            Not read by this consumer — listed here only because it's a
+            real field on platform-events' events.Envelope[T] struct.
         dataschema:
           type: string
           description: Producer schema-registry identifier, if the producer uses one.

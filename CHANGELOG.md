@@ -10,6 +10,38 @@ matching `## [X.Y.Z]` section before a version tag can be released.
 
 ## [Unreleased]
 
+### Fixed
+- `api/asyncapi.yaml`'s `TenantOffboardedPayload` schema corrected against
+  an LLD/AsyncAPI/code cross-check: the `time` field's description claimed
+  "this service does not use it for any ordering/recency decision — it
+  just logs it," which is false — `offboarding_consumer.go`'s `Handle`
+  never references `env.Timestamp` at all, in any form. Also added the
+  `ip_address`/`user_agent` properties, which are real fields on
+  `platform-events`' `events.Envelope[T]` struct (confirmed against
+  `pkg/events/envelope.go`) but were missing from the documented schema
+  entirely. Applied identically to the embedded copy at
+  `internal/adapter/inbound/http/asyncapi.yaml`.
+- **GM-2/GM-5: a role-code change on an existing group name was silently
+  dropped.** `ReplaceMappings` on `group_dept_role_mappings` and
+  `group_tenant_role_mappings` computed only `toInsert`/`toDelete` from
+  `domain.Reconcile`, which keys entries by `keycloak_group_name` alone —
+  `role_code` isn't part of the key. A PUT that changed an existing
+  group's `role_code` without renaming the group was classified
+  "retained" (present in both current and desired key sets) and never
+  written: the request returned `200 OK`, but the database — and the
+  response body's own re-selected rows — still showed the *old*
+  `role_code`. Found via an LLD-vs-code audit: §5.4's P15-2/P29-1..3 and
+  §20's Glossary already documented "insert or update" as the intended
+  semantics; the code only ever did "insert or no-op." Fixed by detecting
+  same-key/changed-`role_code` pairs and issuing an explicit `UPDATE` in
+  both repositories, with new integration tests
+  (`TestGroupDeptRoleRepository_ReplaceMappings_UpdatesRoleCodeForRetainedGroup`,
+  `TestGroupTenantRoleRepository_ReplaceMappings_UpdatesRoleCodeForRetainedGroup`)
+  that assert both the returned row and an independent re-read reflect the
+  new role. GM-4 (`group_dept_mappings`) was never affected — its key
+  includes `department_id`, so a changed department for a group name is
+  already a different key and correctly becomes delete+insert.
+
 ### Added
 - `engine.HandleMethodNotAllowed = true` in `NewRouter`
   (`internal/adapter/inbound/http/router.go`): Gin now returns **405 Method

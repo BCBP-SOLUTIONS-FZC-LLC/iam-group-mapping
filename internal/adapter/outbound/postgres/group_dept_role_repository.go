@@ -128,6 +128,34 @@ func (r *GroupDeptRoleRepository) ReplaceMappings(ctx context.Context, tenantID 
 			}
 		}
 
+		// Reconcile keys by keycloak_group_name only (GDRM-1: at most one
+		// role per group), so a row "retained" by that key can still carry
+		// a different desired role_code — e.g. an admin promoting a group
+		// from reviewer to approver without renaming it. Reconcile itself
+		// has no notion of this (it only computes insert/delete by key), so
+		// it has to be detected here: any desired row whose key matches an
+		// existing row's key but whose role_code differs gets an explicit
+		// UPDATE. Without this, the LLD's own documented "insert or
+		// update" semantics (§5.4 P15-2) silently degrade to "insert or
+		// no-op" — the request succeeds with 200 OK but the role_code
+		// change is dropped.
+		currentByKey := make(map[string]domain.GroupDeptRoleMapping, len(current))
+		for _, c := range current {
+			currentByKey[deptRoleKey(c)] = c
+		}
+		for _, m := range desired {
+			existing, retained := currentByKey[deptRoleKey(m)]
+			if !retained || existing.RoleCode == m.RoleCode {
+				continue
+			}
+			if _, execErr := tx.Exec(ctx, `
+				UPDATE group_dept_role_mappings SET role_code = $1::dept_role WHERE id = $2`,
+				string(m.RoleCode), existing.ID,
+			); execErr != nil {
+				return fmt.Errorf("update group_dept_role_mapping %q: %w", m.KeycloakGroupName, execErr)
+			}
+		}
+
 		for _, m := range toInsert {
 			if _, execErr := tx.Exec(ctx, `
 				INSERT INTO group_dept_role_mappings (tenant_id, keycloak_group_name, role_code)

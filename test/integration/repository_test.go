@@ -91,6 +91,55 @@ func TestGroupDeptRoleRepository_FullReplacementReconcile(t *testing.T) {
 	}
 }
 
+// TestGroupDeptRoleRepository_ReplaceMappings_UpdatesRoleCodeForRetainedGroup
+// guards against a real bug this reconcile logic once had: Reconcile keys
+// entries by keycloak_group_name only, so a group present in both the
+// current and desired sets with a *different* role_code was classified
+// "retained" and silently left untouched — the caller's role change was
+// dropped with no error, and even the returned/re-selected row still
+// showed the old role_code. GM-2's own §5.4 P15-2 documents "insert or
+// update" as the intended semantics; this test asserts the update half.
+func TestGroupDeptRoleRepository_ReplaceMappings_UpdatesRoleCodeForRetainedGroup(t *testing.T) {
+	repo := postgres.NewGroupDeptRoleRepository(pgPool)
+	ctx := context.Background()
+	tenantID := uuid.New()
+
+	seeded, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
+		{KeycloakGroupName: "senior-engineers", RoleCode: domain.Reviewer},
+	})
+	if err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	originalID := seeded[0].ID
+
+	result, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
+		{KeycloakGroupName: "senior-engineers", RoleCode: domain.Approver},
+	})
+	if err != nil {
+		t.Fatalf("reconcile with changed role_code: %v", err)
+	}
+	if len(result) != 1 {
+		t.Fatalf("expected exactly 1 row, got %d", len(result))
+	}
+	if result[0].ID != originalID {
+		t.Fatalf("expected the same row to be retained (id %s), got a new row (id %s) — should update in place, not delete+insert", originalID, result[0].ID)
+	}
+	if result[0].RoleCode != domain.Approver {
+		t.Fatalf("expected role_code to be updated to %q, got %q — the role change was silently dropped", domain.Approver, result[0].RoleCode)
+	}
+
+	// Re-read independently of the write's own return value, to rule out
+	// a bug where the in-memory result is patched but the row itself
+	// wasn't actually written.
+	reread, err := repo.GetMappings(ctx, tenantID)
+	if err != nil {
+		t.Fatalf("get after reconcile: %v", err)
+	}
+	if len(reread) != 1 || reread[0].RoleCode != domain.Approver {
+		t.Fatalf("expected a persisted role_code of %q, got %+v", domain.Approver, reread)
+	}
+}
+
 func TestGroupDeptRoleRepository_ReplaceMappings_IsIdempotent(t *testing.T) {
 	repo := postgres.NewGroupDeptRoleRepository(pgPool)
 	ctx := context.Background()
@@ -285,6 +334,49 @@ func TestGroupTenantRoleRepository_FullReplacementReconcile(t *testing.T) {
 	}
 	if len(result) != 1 || result[0].KeycloakGroupName != "owners" {
 		t.Fatalf("expected only owners to remain, got %+v", result)
+	}
+}
+
+// TestGroupTenantRoleRepository_ReplaceMappings_UpdatesRoleCodeForRetainedGroup
+// is the GM-5 counterpart of the same reconcile bug guarded against on
+// group_dept_role_mappings — see that test's comment for the full
+// explanation. tenantRoleKey is also keycloak_group_name-only (GTRM-1), so
+// the same silent-drop failure mode applies here.
+func TestGroupTenantRoleRepository_ReplaceMappings_UpdatesRoleCodeForRetainedGroup(t *testing.T) {
+	repo := postgres.NewGroupTenantRoleRepository(pgPool)
+	ctx := context.Background()
+	tenantID := uuid.New()
+
+	seeded, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
+		{KeycloakGroupName: "leadership", RoleCode: domain.TenantAdmin},
+	})
+	if err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	originalID := seeded[0].ID
+
+	result, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
+		{KeycloakGroupName: "leadership", RoleCode: domain.TenantOwner},
+	})
+	if err != nil {
+		t.Fatalf("reconcile with changed role_code: %v", err)
+	}
+	if len(result) != 1 {
+		t.Fatalf("expected exactly 1 row, got %d", len(result))
+	}
+	if result[0].ID != originalID {
+		t.Fatalf("expected the same row to be retained (id %s), got a new row (id %s) — should update in place, not delete+insert", originalID, result[0].ID)
+	}
+	if result[0].RoleCode != domain.TenantOwner {
+		t.Fatalf("expected role_code to be updated to %q, got %q — the role change was silently dropped", domain.TenantOwner, result[0].RoleCode)
+	}
+
+	reread, err := repo.GetMappings(ctx, tenantID)
+	if err != nil {
+		t.Fatalf("get after reconcile: %v", err)
+	}
+	if len(reread) != 1 || reread[0].RoleCode != domain.TenantOwner {
+		t.Fatalf("expected a persisted role_code of %q, got %+v", domain.TenantOwner, reread)
 	}
 }
 
