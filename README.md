@@ -59,7 +59,7 @@ Base path for tenant-admin endpoints: `/api/v1/tenants/{id}/group-mappings`. `{i
 |---|---|---|
 | `GET` | `/`, `/docs` | Landing page linking every doc surface below |
 | `GET` | `/swagger/*any` | Interactive Swagger UI (BCBP dark theme), generated from handler annotations via `make swag` — the only REST API doc surface |
-| `GET` | `/asyncapi` | Browsable AsyncAPI event catalog (same theme) — the one event this service consumes |
+| `GET` | `/asyncapi` | Browsable AsyncAPI event catalog (same theme), grouped into Published/Consumed Messages — only Consumed has content (the one event this service consumes) |
 | `GET` | `/asyncapi.yaml` | Raw AsyncAPI 3.0 spec |
 
 Outside production the docs surface is always on; in production it's off by default (`DOCS_ENABLED=true` to enable) and optionally gated behind `Authorization: Bearer <DOCS_AUTH_TOKEN>`.

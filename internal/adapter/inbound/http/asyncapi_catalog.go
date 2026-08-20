@@ -12,11 +12,13 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"gopkg.in/yaml.v3"
+
+	"github.com/bcbp/group-mapping-jit-config/api"
 )
 
 // asyncSpecCache holds the parsed AsyncAPI spec after the first successful
 // request. The spec bytes are already embedded into the binary
-// (asyncapiSpec, handler_docs.go) so there's no disk I/O to avoid, but
+// (api.AsyncAPISpec, api/embed.go) so there's no disk I/O to avoid, but
 // re-parsing the YAML on every hit is still wasted work for a document
 // that never changes between deploys.
 var (
@@ -27,7 +29,7 @@ var (
 
 func loadAsyncSpec() (*asyncSpec, error) {
 	asyncSpecOnce.Do(func() {
-		asyncSpecVal, asyncSpecErr = parseAsyncSpec(asyncapiSpec)
+		asyncSpecVal, asyncSpecErr = parseAsyncSpec(api.AsyncAPISpec)
 	})
 	return asyncSpecVal, asyncSpecErr
 }
@@ -63,11 +65,29 @@ type asyncComponents struct {
 }
 
 type asyncMessage struct {
-	Name        string   `yaml:"name"`
-	Title       string   `yaml:"title"`
-	Summary     string   `yaml:"summary"`
-	ContentType string   `yaml:"contentType"`
-	Payload     asyncRef `yaml:"payload"`
+	Name        string     `yaml:"name"`
+	Title       string     `yaml:"title"`
+	Summary     string     `yaml:"summary"`
+	ContentType string     `yaml:"contentType"`
+	Tags        []asyncRef `yaml:"tags"`
+	Payload     asyncRef   `yaml:"payload"`
+}
+
+// isConsumed reports whether msg carries the components.tags.consumed tag
+// (action: receive — this service is the consumer). Anything else,
+// including a message with no tags at all, is treated as published/send.
+// This service (GM-EVT-1) publishes zero events, so every message in
+// api/asyncapi.yaml carries the consumed tag today — the published bucket
+// exists so the viewer has somewhere to render one if that ever changes,
+// not because any message uses it yet. Mirrors iam-tender-acl's identical
+// helper of the same name.
+func (m *asyncMessage) isConsumed() bool {
+	for _, t := range m.Tags {
+		if strings.HasSuffix(t.Ref, "/consumed") {
+			return true
+		}
+	}
+	return false
 }
 
 type asyncRef struct {
@@ -129,7 +149,7 @@ func (p *asyncProp) exampleValue() any {
 // ── Handler ──────────────────────────────────────────────────────────────────
 
 // asyncAPICatalogHandler serves the browsable AsyncAPI event catalog page at
-// GET /asyncapi — a rendering of api/asyncapi.yaml (embedded as asyncapiSpec)
+// GET /asyncapi — a rendering of api/asyncapi.yaml (embedded as api.AsyncAPISpec)
 // with the same BCBP dark theme as Swagger UI. The raw spec itself is served
 // unrendered at /asyncapi.yaml (serveAsyncAPISpec, handler_docs.go).
 type asyncAPICatalogHandler struct {
@@ -153,14 +173,11 @@ func (h *asyncAPICatalogHandler) handle(c *gin.Context) {
 // ── Renderer ─────────────────────────────────────────────────────────────────
 
 // This service consumes exactly one event (TenantOffboarded, over SQS) and
-// publishes none, so the catalog has a single message/schema pair — but it
-// keeps the sidebar/search/deep-linking shell so the page reads consistently
-// with any future events and with the sibling services' catalogs.
-var (
-	asyncMessageOrder = []string{"TenantOffboarded"}
-	asyncSchemaOrder  = []string{"TenantOffboardedPayload"}
-)
-
+// publishes none, so the catalog has a single message/schema pair today —
+// but messages and schemas are both walked directly off s.Comps (via
+// splitAsyncMessagesByDirection and sortedKeys respectively), not off a
+// hand-maintained name list, so the page renders any future addition to
+// api/asyncapi.yaml without a matching code change here.
 func renderAsyncAPIPage(w *bytes.Buffer, s *asyncSpec, env string) {
 	w.WriteString("<!DOCTYPE html>\n<html lang=\"en\" data-theme=\"dark\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>")
 	w.WriteString(html.EscapeString(s.Info.Title))
@@ -267,15 +284,26 @@ html[data-theme="light"] mark.search-mark{background:rgba(132,38,176,.2)}
 `, html.EscapeString(s.Info.Title), html.EscapeString(s.Info.Version), html.EscapeString(s.AsyncAPI),
 		envColor, html.EscapeString(envLabel))
 
+	publishedNames, consumedNames := splitAsyncMessagesByDirection(s.Comps.Messages)
+
 	w.WriteString(`<div class="layout"><nav class="sidebar">`)
 	w.WriteString(`<div style="padding:.75rem 1rem .25rem"><input id="search" placeholder="Search..." autocomplete="off" style="width:100%;padding:6px 10px;background:#0d0d0d;border:1px solid var(--border);color:#fff;border-radius:6px;font-size:.8rem;outline:none"></div>`)
 	w.WriteString(`<div class="sidebar-group"><div class="sidebar-label">Overview</div>`)
 	w.WriteString(`<a href="#info">Info</a><a href="#servers">Servers</a></div>`)
-	w.WriteString(`<div class="sidebar-group"><div class="sidebar-label">Messages</div>`)
-	for _, name := range sortedKeys(s.Comps.Messages) {
-		fmt.Fprintf(w, `<a href="#msg-%s">%s</a>`, name, html.EscapeString(name))
+	if len(publishedNames) > 0 {
+		w.WriteString(`<div class="sidebar-group"><div class="sidebar-label">Published Messages</div>`)
+		for _, name := range publishedNames {
+			fmt.Fprintf(w, `<a href="#msg-%s">%s</a>`, name, html.EscapeString(name))
+		}
+		w.WriteString(`</div>`)
 	}
-	w.WriteString(`</div>`)
+	if len(consumedNames) > 0 {
+		w.WriteString(`<div class="sidebar-group"><div class="sidebar-label">Consumed Messages</div>`)
+		for _, name := range consumedNames {
+			fmt.Fprintf(w, `<a href="#msg-%s">%s</a>`, name, html.EscapeString(name))
+		}
+		w.WriteString(`</div>`)
+	}
 	w.WriteString(`<div class="sidebar-group"><div class="sidebar-label">Schemas</div>`)
 	for _, name := range sortedKeys(s.Comps.Schemas) {
 		fmt.Fprintf(w, `<a href="#schema-%s">%s</a>`, name, html.EscapeString(name))
@@ -297,22 +325,31 @@ html[data-theme="light"] mark.search-mark{background:rgba(132,38,176,.2)}
 
 	renderAsyncServers(w, &s.Servers)
 
-	w.WriteString(`<div class="section" id="messages"><div class="section-title">Messages</div>`)
-	for _, name := range asyncMessageOrder {
-		msg, ok := s.Comps.Messages[name]
-		if !ok {
-			continue
+	// Messages — published (this service is the producer) and consumed
+	// (this service is the subscriber) render as two separate sections, not
+	// one combined list, matching iam-tender-acl's catalog. A section with
+	// no messages in that direction is omitted entirely — this service
+	// publishes zero events, so "Published Messages" never appears today.
+	if len(publishedNames) > 0 {
+		w.WriteString(`<div class="section" id="messages-published"><div class="section-title">Published Messages</div>`)
+		for _, name := range publishedNames {
+			msg := s.Comps.Messages[name]
+			renderAsyncMessage(w, name, &msg, &s.Comps)
 		}
-		renderAsyncMessage(w, name, &msg, &s.Comps)
+		w.WriteString(`</div>`)
 	}
-	w.WriteString(`</div>`)
+	if len(consumedNames) > 0 {
+		w.WriteString(`<div class="section" id="messages-consumed"><div class="section-title">Consumed Messages</div>`)
+		for _, name := range consumedNames {
+			msg := s.Comps.Messages[name]
+			renderAsyncMessage(w, name, &msg, &s.Comps)
+		}
+		w.WriteString(`</div>`)
+	}
 
 	w.WriteString(`<div class="section" id="schemas"><div class="section-title">Schemas</div>`)
-	for _, name := range asyncSchemaOrder {
-		sc, ok := s.Comps.Schemas[name]
-		if !ok {
-			continue
-		}
+	for _, name := range sortedKeys(s.Comps.Schemas) {
+		sc := s.Comps.Schemas[name]
 		renderAsyncSchema(w, name, &sc, &s.Comps)
 	}
 	w.WriteString(`</div>`)
@@ -511,14 +548,19 @@ func renderAsyncMessage(w *bytes.Buffer, name string, msg *asyncMessage, comps *
 	}
 	summary := strings.TrimSpace(msg.Summary)
 
+	badgeClass, badgeLabel := "m-send", "SEND"
+	if msg.isConsumed() {
+		badgeClass, badgeLabel = "m-recv", "RECEIVE"
+	}
+
 	fmt.Fprintf(w, `<div class="card" id="msg-%s">
 <div class="card-header">
-  <span class="badge m-recv">RECEIVE</span>
+  <span class="badge %s">%s</span>
   <span class="card-title">%s</span>
   <button class="toggle-btn" type="button" tabindex="-1" aria-hidden="true">▸</button>
 </div>
 <div class="card-body" style="display:none">
-`, name, html.EscapeString(title))
+`, name, badgeClass, badgeLabel, html.EscapeString(title))
 
 	if summary != "" {
 		fmt.Fprintf(w, `<p class="card-summary" style="margin-bottom:.75rem">%s</p>`, html.EscapeString(summary))
@@ -634,6 +676,22 @@ func sortedKeys[T any](m map[string]T) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// splitAsyncMessagesByDirection partitions messages into published (send)
+// and consumed (receive) name lists, each alphabetically sorted — the
+// grouping used by both the sidebar nav and the main-content Messages
+// sections. Mirrors iam-tender-acl's identical helper.
+func splitAsyncMessagesByDirection(messages map[string]asyncMessage) (published, consumed []string) {
+	for _, name := range sortedKeys(messages) {
+		msg := messages[name]
+		if msg.isConsumed() {
+			consumed = append(consumed, name)
+		} else {
+			published = append(published, name)
+		}
+	}
+	return published, consumed
 }
 
 // resolveAsyncSchema flattens allOf by merging properties from each sub-schema.

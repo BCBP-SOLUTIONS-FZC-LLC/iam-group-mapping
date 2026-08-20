@@ -10,6 +10,100 @@ matching `## [X.Y.Z]` section before a version tag can be released.
 
 ## [Unreleased]
 
+### Documentation
+- Aligned `docs/lld/iam-lld-group-mapping-jit-config-service.md` §7,
+  `ARCHITECTURE.md`, and `README.md` with this session's `api/embed.go`/
+  tags/catalog-rendering changes:
+  - LLD §7.1/§7.2 gained four-column inbound/outbound summary tables
+    matching `iam-lld-user-profile.md` §7.1/§7.4's shape (§7.2's is
+    deliberately empty — GM-EVT-1); §7.3 gained `api/embed.go` and
+    `components.tags` write-ups; revision history gained a `2.3` entry
+    and the header `Version` field (stale at `2.0` since the `2.1`/`2.2`
+    amendments) is corrected to match.
+  - **Correction:** LLD §14.3 previously asserted the AsyncAPI `receive`
+    declaration is "validated in CI against Core's corresponding `send`
+    declaration" — false; no CI step invokes `schema-gov` for it
+    (already tracked as open in GM-Q7, §16, but contradicted by §14.3's
+    own claim until now).
+  - `ARCHITECTURE.md`: the layer-model Mermaid diagram (both the inline
+    copy and `docs/architecture/mermaid/layer-model.mmd`) gained an
+    `api/` node — the new `api/embed.go` package was otherwise invisible
+    in the dependency graph; "Schema dependency on the producer"'s stale
+    `event_id`/`event_type`/`occurred_at` field names (never matched
+    `platform-events`' real `Envelope[T]` wire shape) corrected to
+    `id`/`type`/`tenant_id`/`time`; new "Single source of truth,
+    embedded once" subsection; "Developer tools" and "Documentation
+    assets" updated to describe the Published/Consumed catalog split
+    and `api/embed.go`.
+  - `README.md`: the `/asyncapi` docs-surface row now mentions the
+    Published/Consumed Messages grouping.
+
+- `api/asyncapi.yaml` expanded, using `iam-user-profile`'s
+  `api/asyncapi.yaml` as a structural reference, scaled down to this
+  service's much narrower receive-only footprint. Added: a `##
+  Delivery semantics` / `## Retry & DLQ behavior` / `## Replay &
+  recovery` / `## Consumer conformance` write-up in `info.description`
+  grounded in `offboarding_consumer.go`, `offboarding_service.go`,
+  `cmd/group-mapping/main.go`'s `deadLetterHandler`/
+  `WithMaxReceiveCount(5)` wiring, and LLD Appendix C.1's poison-message
+  runbook; a `components/tags/consumed` tag (mirroring the platform-wide
+  published/consumed tagging convention) applied to the
+  `TenantOffboarded` message and its one operation; a
+  `securitySchemes.iamRole` entry describing the pod's IRSA role, scoped
+  per `deploy/iam/policy.json`; and a `messageTraits.plainJsonEnvelope`
+  trait documenting that this service has no Glue wire-format header to
+  strip (no Glue client dependency exists in this codebase, §7.4). No
+  factual claim already present changed — this is additive documentation
+  only, verified against `go build`/`go test ./internal/adapter/inbound/
+  http/...` (asyncapi_catalog parses only a handful of known fields via
+  `gopkg.in/yaml.v3`, so the added `tags`/`traits`/`securitySchemes` keys
+  are inert to that renderer, confirmed by the existing
+  `TestAsyncAPICatalog_Renders`/`TestParseAsyncSpec_Valid` suite staying
+  green).
+- Added a `components/tags/published` entry to `api/asyncapi.yaml`
+  (empty today — GM-EVT-1, this service publishes zero events) for
+  symmetry with `iam-tender-acl`'s own asyncapi.yaml, which declares the
+  unused tag "so the `GET /asyncapi` viewer's Published/Consumed split
+  has somewhere to render a message if that ever changes."
+
+### Fixed
+- **The `/asyncapi` catalog page never actually grouped `TenantOffboarded`
+  under a "Consumed Messages" heading**, even after `api/asyncapi.yaml`
+  gained a `components/tags/consumed` tag: this service's hand-rolled
+  `asyncMessage` YAML model (`asyncapi_catalog.go`) had no `Tags` field at
+  all, so the tag was silently dropped on parse and the page always
+  rendered a single untitled "Messages" section with a hardcoded
+  `RECEIVE` badge. Ported `iam-tender-acl`'s `isConsumed()`/
+  `splitAsyncMessagesByDirection()` pattern: `asyncMessage` now decodes
+  `tags`, and the page renders "Published Messages"/"Consumed Messages"
+  as two independent sections (each omitted when empty), with the
+  message badge (`SEND`/`RECEIVE`) now derived from the tag instead of
+  hardcoded. As a side effect, replaced the hardcoded
+  `asyncMessageOrder`/`asyncSchemaOrder` name lists with a walk over
+  `s.Comps.Messages`/`s.Comps.Schemas` directly (mirroring
+  `iam-tender-acl`'s own rationale) — a future message or schema added to
+  `api/asyncapi.yaml` now always renders, with no matching code change
+  required here. Verified against the real embedded spec: the page now
+  contains `Consumed Messages` and `id="messages-consumed"`, and
+  `Published Messages` correctly stays absent since no message carries
+  that tag yet.
+
+### Changed
+- **Retired the hand-synced duplicate AsyncAPI spec.** `api/asyncapi.yaml`
+  is now embedded exactly once, by a new `api/embed.go`
+  (`//go:embed asyncapi.yaml` → `api.AsyncAPISpec`), mirroring
+  `iam-tender-acl`'s own `api/embed.go` pattern. Previously this service
+  kept a second, manually-synced copy at
+  `internal/adapter/inbound/http/asyncapi.yaml` (embedded there instead,
+  refreshed via `make docs-sync`) — that copy is deleted,
+  `handler_docs.go`'s `serveAsyncAPISpec` and `asyncapi_catalog.go`'s
+  `loadAsyncSpec` now both read `api.AsyncAPISpec` directly, and the
+  `docs-sync` Make target (along with every reference to it in
+  `CONTRIBUTING.md`, `.github/pull_request_template.md`, and this LLD's
+  package-tree diagram) is removed — there is nothing left to drift out
+  of sync. `go build ./...` and `go test ./internal/adapter/inbound/
+  http/...` both pass unchanged.
+
 ### Fixed
 - `api/asyncapi.yaml`'s `TenantOffboardedPayload` schema corrected against
   an LLD/AsyncAPI/code cross-check: the `time` field's description claimed

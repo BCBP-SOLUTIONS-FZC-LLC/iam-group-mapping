@@ -20,6 +20,10 @@ graph TD
         swaggerdocs["swagger.json / swagger.yaml / docs.go\noutput of `make swag` from handler annotations"]
     end
 
+    subgraph api_pkg["Event Contract  —  api/"]
+        api["asyncapi.yaml — hand-maintained AsyncAPI 3.0 spec, single source of truth\nembed.go — //go:embed asyncapi.yaml → AsyncAPISpec\n(mirrors iam-tender-acl's api/embed.go; no second, hand-synced copy)"]
+    end
+
     subgraph core["Core  —  internal/core/"]
         service["service/\nGroupMappingService — GM-1..GM-6, GM-I1\nOffboardingService — cascade delete on TenantOffboarded"]
         port["port/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · Cache · CatalogClient\nIdempotencyStore · TenantOffboardingService"]
@@ -47,6 +51,7 @@ graph TD
     http_h      --> port
     http_h      --> observability
     http_h      --> swaggerdocs
+    http_h      --> api
     consumer    --> service
     consumer    --> port
     service     --> port

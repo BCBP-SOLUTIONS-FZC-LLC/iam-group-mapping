@@ -33,6 +33,10 @@ graph TD
         swaggerdocs["swagger.json / swagger.yaml / docs.go\noutput of `make swag` from handler annotations"]
     end
 
+    subgraph api_pkg["Event Contract  —  api/"]
+        api["asyncapi.yaml — hand-maintained AsyncAPI 3.0 spec, single source of truth\nembed.go — //go:embed asyncapi.yaml → AsyncAPISpec\n(mirrors iam-tender-acl's api/embed.go; no second, hand-synced copy)"]
+    end
+
     subgraph core["Core  —  internal/core/"]
         service["service/\nGroupMappingService — GM-1..GM-6, GM-I1\nOffboardingService — cascade delete on TenantOffboarded"]
         port["port/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · Cache · CatalogClient\nIdempotencyStore · TenantOffboardingService"]
@@ -60,6 +64,7 @@ graph TD
     http_h      --> port
     http_h      --> observability
     http_h      --> swaggerdocs
+    http_h      --> api
     consumer    --> service
     consumer    --> port
     service     --> port
@@ -320,9 +325,15 @@ Idempotency is checked **before** doing any work and recorded **only after** the
 
 ### Schema dependency on the producer
 
-This service registers, versions, and governs nothing in a schema registry — it publishes zero events, so there is no `platform-schemagov`/Glue integration anywhere in this codebase (unlike sibling services that produce events, e.g. `iam-org-membership`). `api/asyncapi.yaml`'s `TenantOffboarded` message carries an `x-consumer-schema-dependency` block instead of the producer-side `x-lifecycle` annotation, documenting the exact shape (`event_id`, `event_type`, `tenant_id`, `occurred_at`) this consumer depends on.
+This service registers, versions, and governs nothing in a schema registry — it publishes zero events, so there is no `platform-schemagov`/Glue integration anywhere in this codebase (unlike sibling services that produce events, e.g. `iam-org-membership`). `api/asyncapi.yaml`'s `TenantOffboarded` message carries an `x-consumer-schema-dependency` block instead of the producer-side `x-lifecycle` annotation, documenting the exact shape (`id`, `type`, `tenant_id`, `time` — the real `platform-events` `Envelope[T]` wire field names, confirmed against `pkg/events/envelope.go`) this consumer depends on.
 
 We have no automated visibility into the producer's own schema lifecycle. If the producer ever deprecates `TenantOffboarded` in favor of a replacement event type, this service needs a **new consumer** for that replacement, added ahead of the producer's retirement deadline — nothing here will fail CI or page anyone automatically when that happens. Treat any deprecation notice from the producer team as a ticket the moment it's announced.
+
+### Single source of truth, embedded once
+
+`api/asyncapi.yaml` is hand-maintained and embedded into the compiled binary exactly once, by `api/embed.go` (`//go:embed asyncapi.yaml` → `api.AsyncAPISpec`) — mirroring `iam-tender-acl`'s own `api/embed.go` pattern. There is no second, hand-synced copy under `internal/adapter/inbound/http/` (an earlier revision of this service kept one, refreshed via a `make docs-sync` target that has since been removed): `handler_docs.go`'s raw-spec handler and `asyncapi_catalog.go`'s rendered-catalog handler both import and read `api.AsyncAPISpec` directly, so editing `api/asyncapi.yaml` and rebuilding is the entire workflow.
+
+`api/asyncapi.yaml` also declares two reusable `components.tags` — `consumed` (carried by the `TenantOffboarded` message and the `receiveTenantOffboarded` operation) and `published` (carried by nothing today, GM-EVT-1 — declared anyway, for symmetry with every sibling service's spec, exactly matching `iam-tender-acl`'s own stated rationale for the same empty tag). The `GET /asyncapi` catalog viewer (`asyncapi_catalog.go`) reads these tags to render "Published Messages" and "Consumed Messages" as two independent sidebar groups and page sections, each omitted when empty — so "Published Messages" does not appear today, and messages/schemas are walked directly off the parsed spec rather than a hand-maintained name list, so a future addition to `api/asyncapi.yaml` renders without a matching code change here.
 
 ## Cache strategy
 
@@ -514,7 +525,7 @@ The actual concurrency control is the `SELECT ... FOR UPDATE` row lock taken ins
 ## Developer tools
 
 - **Swagger UI** at `/swagger/index.html` — BCBP-themed (dark, purple/magenta gradient), generated from handler annotations via `make swag`; the only REST API doc surface (no hand-maintained OpenAPI spec).
-- **AsyncAPI event catalog** at `/asyncapi` — same theme, renders the embedded `api/asyncapi.yaml` (the one consumed event, `TenantOffboarded`).
+- **AsyncAPI event catalog** at `/asyncapi` — same theme, renders `api.AsyncAPISpec` (the embedded `api/asyncapi.yaml`), grouped into "Published Messages"/"Consumed Messages" sections by the spec's `components.tags`; only "Consumed Messages" (`TenantOffboarded`) has any content today.
 - **Landing page** at `/` — links to both UIs and the raw AsyncAPI spec (`/asyncapi.yaml`).
 - **`make docs-serve`** — runs the service and prints every doc URL.
 
@@ -527,4 +538,4 @@ The actual concurrency control is the `SELECT ... FOR UPDATE` row lock taken ins
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Development setup, extending the service, testing, PR process |
 | [CHANGELOG.md](CHANGELOG.md) | Keep a Changelog — required entry under `[Unreleased]` for any change touching `cmd/`, `internal/`, `api/`, or `deploy/` |
 | [docs/architecture/README.md](docs/architecture/README.md) | Index of the Mermaid source files embedded above |
-| [api/asyncapi.yaml](api/asyncapi.yaml) | Hand-maintained source-of-truth spec, embedded into the binary and served at `/asyncapi.yaml` — the REST contract has no equivalent; `docs/swagger/` (generated) is the only REST API doc surface |
+| [api/asyncapi.yaml](api/asyncapi.yaml) | Hand-maintained source-of-truth spec, embedded exactly once by `api/embed.go` and served at `/asyncapi.yaml` — the REST contract has no equivalent; `docs/swagger/` (generated) is the only REST API doc surface |

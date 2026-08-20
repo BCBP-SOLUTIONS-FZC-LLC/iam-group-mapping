@@ -1,29 +1,24 @@
 package http
 
 import (
-	_ "embed"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-)
 
-// asyncapi.yaml here is a copy of the hand-maintained source-of-truth file
-// under api/, kept in sync by `make docs-sync`. It is embedded (rather than
-// read from disk at startup) so the served spec always matches exactly what
-// was compiled into the running binary — no risk of a stale file on a
-// mounted volume drifting from the image. The REST contract has no
-// equivalent hand-maintained spec — the generated Swagger 2.0 spec served
-// interactively at /swagger (see cmd/group-mapping/swagger_info.go) is the
-// only REST API doc surface.
-//
-//go:embed asyncapi.yaml
-var asyncapiSpec []byte
+	"github.com/bcbp/group-mapping-jit-config/api"
+)
 
 // serveAsyncAPISpec returns the raw AsyncAPI 3.0 spec documenting the one
 // event this service ever consumes (TenantOffboarded). This service
-// publishes zero events, so there is nothing else to describe here.
+// publishes zero events, so there is nothing else to describe here. The
+// spec itself is embedded exactly once, at compile time, by api/embed.go —
+// see that file's doc comment for why (single source of truth, no
+// hand-synced duplicate under this package, no disk read at runtime). The
+// REST contract has no equivalent hand-maintained spec — the generated
+// Swagger 2.0 spec served interactively at /swagger (see
+// cmd/group-mapping/swagger_info.go) is the only REST API doc surface.
 func serveAsyncAPISpec(c *gin.Context) {
-	c.Data(http.StatusOK, "application/yaml; charset=utf-8", asyncapiSpec)
+	c.Data(http.StatusOK, "application/yaml; charset=utf-8", api.AsyncAPISpec)
 }
 
 const docsLandingPageHTML = `<!doctype html>

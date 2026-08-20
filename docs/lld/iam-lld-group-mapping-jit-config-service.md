@@ -9,7 +9,7 @@
 | Parent decision | ADR-0007 (Option B), extracted from `org_membership_lld_5.md` |
 | Subsystem | Identity & Access Management |
 | Wave | 2 of 3 (parallel with Wave 1; no cross-wave dependency) |
-| Version | 2.0 |
+| Version | 2.3 |
 | Date | 2026-08-13 |
 | Status | Approved for implementation |
 | Audience | Core Org & Membership engineering (I-10 caller, §8), Catalog / Admin Config Service team (department-validity provider, §6), SRE |
@@ -24,6 +24,7 @@
 | 2.0 | 2026-08-13 | **Full renumbering to the canonical section structure used by `iam-lld-user-profile v1.md` and `org_membership_lld_5.md`** (1. Document Overview → 17. Appendix — Error Taxonomy), per explicit review request. Added the sections that structure requires and this document previously lacked: **§3.1–3.3** (Shared library dependencies, Dependency rules enforced in CI, Shared library integration scope — new content, grounded in the equivalent subsections of both reference LLDs) and **§4** Data Model, restructured around a scoped ER diagram plus **4.1–4.5** (Extensions and enums, Tables, Row-Level Security, Migrations, Triggers) — the last of which is new: the three tables' `updated_at`/`record_version` columns were declared in v1.x but never had an enforcing trigger written down. §6 Caching Design, §7 Event Architecture (now explicitly split into Inbound/Outbound/AsyncAPI/Glue Schema Registry subsections), §9 Concurrency-Consistency-Failure-Handling, and §10 Security are reorganized from the v1.x content (old §10–§13) into the canonical subsection layout; no factual claim changed, only placement. Decomposition-specific material that has no slot in the 17-section canonical template — the cutover mechanics, the running decision register, a glossary, and operational runbooks — is retained as supplementary **§18–§21**, following the same "extend past the template rather than drop content" approach `catalog-admin-config-service-lld.md` used for its own Appendices B/C. **Breaking change to cross-document references:** because every section number ≤17 moved, Document 1's (`01-hld-delta-decomposition.md`) references to "Document 3 §7" and "Document 3 §11" and Document 4's (`04-tender-acl-service-lld.md`) references to "Document 3 §5.1", "§9.3", "§12.1", "§12.4", "§14" no longer resolve to the sections they originally pointed at; these two documents were **not** updated as part of this pass (out of scope — see the chat response accompanying this revision) and should be corrected in a follow-up. Stable decision/invariant IDs (`GM-D1`–`GM-D7`, `GM-EVT-1`–`GM-EVT-5`, `GM-FAIL-1`–`GM-FAIL-4`) are unaffected by the renumbering and remain valid anchors for any reference that used them instead of a section number. |
 | 2.1 | 2026-08-18 | **Security amendment (GM-D9): close a cross-tenant write/read gap in GM-1..GM-6 that the 2.0 authorization model left open.** §5.2 and §10.4 specified only a role check (`rc.Roles` must contain `tenant_admin`/`owner`) with no requirement that the authenticated caller's *own* tenant match the `:id` path parameter being acted on — meaning any tenant's `tenant_admin` could read or overwrite any *other* tenant's group mappings by supplying a different tenant UUID in the URL, since RLS (§4.3) faithfully scopes to whatever `app.tenant_id` GUC it is bound to and cannot itself detect that the bound value came from an untrusted path segment rather than the caller's verified identity. Found during a post-implementation production-readiness audit, not by design review. §5.2, §10.1, and §10.4 are amended below to require `rc.TenantID` (the gateway-verified `x-tenant-id`) to equal the `:id` path parameter, enforced by a new `requireOwnTenant` middleware layered after the existing role check; a mismatch returns `403 forbidden`, identical to the existing role-mismatch response, so a caller cannot distinguish "wrong role" from "wrong tenant" by response shape. Implemented and covered by tests (`TestGetDeptRoleMappings_RejectsCrossTenantAccess`, `TestPutDeptRoleMappings_RejectsCrossTenantWrite`, `TestGetDeptRoleMappings_RejectsMalformedTenantIdentity`) in the same change that added this revision. GM-I1 is explicitly out of scope for this amendment — see GM-D9's own text for why. |
 | 2.2 | 2026-08-18 | **Observability amendment (GM-D10): adopt `gincommon.ObservabilityMiddlewares`, resolving a since-2.0 conformance gap §3.3.1 itself already claimed was closed.** §3.3.1 has said since 2.0 that this service's `platform-gincommon` usage is "identical to every sibling service," including `DefaultMiddlewares` and `InitTracingFromEnv` — but the actual implementation had, since its first cut, kept its own hand-rolled `otelgin` + request-id + panic-recovery + structured-logging + metrics middleware instead, specifically because adopting the bundle changes the emitted Prometheus metric names from `group_mapping_requests_total`/`group_mapping_request_duration_seconds` to gincommon's own `http_requests_total`/`http_request_duration_seconds`, which the deployed `PrometheusRule` alerts depended on verbatim. This amendment closes that gap: `router.go` now calls `gincommon.ObservabilityMiddlewares` directly (not the combined `DefaultMiddlewares`, since `ProtectedMiddlewares` must apply only to GM-1..GM-6, never GM-I1), and `cmd/group-mapping/telemetry.go`'s tracing bootstrap now calls `gincommon.InitTracing` with this service's own explicit service/version/endpoint values rather than `InitTracingFromEnv`'s env-var-name convention, switching the OTLP transport from HTTP (port 4318) to gRPC (port 4317) to match gincommon's own exporter. Every `PrometheusRule`/`app-alerts.yml` alert expression is rewritten to gincommon's metric names and its `status_class`/`route` label scheme (§11.2 is updated accordingly). One precision loss: gincommon's `http_requests_total` carries only `status_class` ("2xx"/"4xx"/"5xx"), never the raw status code, so the `GroupMappingCatalogServiceUnavailable` alert — previously keyed on the literal 503 — is now scoped to method+route (`PUT /api/v1/tenants/:id/group-mappings/departments`) plus `status_class="5xx"` instead, which in practice is almost always this exact dependency failure on this route but can no longer distinguish it from a hypothetical unrelated 5xx on the same route. A new alert, `GroupMappingRequestTimeouts`, is added for free from gincommon's `http_request_timeout_total` (fires when `TimeoutMiddleware`'s 15s deadline is hit). This service's business-level metrics (`group_mapping_writes_total`, `_resolution_calls_total`, `_tenant_offboarding_cascade_total`, `_cache_hit_ratio`) are untouched — gincommon has no OTel `Meter` API and never will replace them. |
+| 2.3 | 2026-08-20 | **Event Architecture refresh (§7) plus one factual correction (§14.3), catching this document up to code and the sibling repos it cross-references.** §7.1's inbound table gained the `Triggered when` / `Payload (key fields)` / `Producer — mechanics detailed in` columns `iam-lld-user-profile.md` §7.1 uses for its own inbound table, instead of this document's previous two-column `Event` / `State change driven in this service` shape (that narrative sentence is retained just below the table, not dropped). §7.2 gained a companion — deliberately empty — "Published events" table with the same four-column shape as `iam-lld-user-profile.md` §7.4, for the same explicit-absence-over-silent-gap reason `api/asyncapi.yaml`'s unused `components/tags/published` entry exists (GM-EVT-1). §7.3 gained two paragraphs the code had already moved past this document: `api/embed.go` (single-embed, mirroring `iam-tender-acl`'s own pattern — the service had since retired its earlier hand-synced duplicate spec copy under `internal/adapter/inbound/http/`, and §3's package tree is corrected to match) and the `components.tags` `published`/`consumed` convention the `GET /asyncapi` catalog viewer now renders as separate "Published Messages"/"Consumed Messages" sections. **Correction:** §14.3 previously asserted this service's `receive` declaration "validated in CI against Core's corresponding `send` declaration" — false; no `.github/workflows/*.yml` step invokes `schema-gov` for it (GM-Q7, §16, already tracked as an open question but not reflected in §14.3's own claim until now). No invariant (`GM-EVT-1`–`GM-EVT-5`) changed. `ARCHITECTURE.md` (layer-model diagram gains an `api/` node; the "Schema dependency on the producer" section's stale `event_id`/`event_type`/`occurred_at` field names corrected to the real `id`/`type`/`tenant_id`/`time`; a new "Single source of truth, embedded once" subsection) and `README.md` (`/asyncapi` row) were updated in the same pass for consistency. |
 
 ---
 
@@ -125,8 +126,7 @@ group-mapping-jit-config/
 │       │   │   ├── handler_dept_mappings.go    # GM-3/GM-4
 │       │   │   ├── handler_tenant_roles.go     # GM-5/GM-6
 │       │   │   ├── handler_resolution.go       # GM-I1
-│       │   │   ├── handler_health.go, handler_docs.go, asyncapi_catalog.go
-│       │   │   └── asyncapi.yaml               # go:embed copy of api/asyncapi.yaml
+│       │   │   └── handler_health.go, handler_docs.go, asyncapi_catalog.go
 │       │   └── consumer/
 │       │       └── offboarding_consumer.go     # SQS: tenant-lifecycle-groupmap-q (§7.1)
 │       └── outbound/
@@ -135,9 +135,12 @@ group-mapping-jit-config/
 │           └── catalogclient/             # HTTP client for the Catalog Service internal API (§6)
 ├── migrations/                            # golang-migrate SQL files, repo root — not under internal/ (§4.4)
 ├── api/
-│   └── asyncapi.yaml                      # one receive-only operation (§7.3) — no send operations;
-│                                           # no hand-maintained OpenAPI spec — Swagger UI generated
-│                                           # from handler annotations is the sole REST doc surface
+│   ├── asyncapi.yaml                      # one receive-only operation (§7.3) — no send operations;
+│   │                                       # no hand-maintained OpenAPI spec — Swagger UI generated
+│   │                                       # from handler annotations is the sole REST doc surface
+│   └── embed.go                           # go:embed asyncapi.yaml — the one place this binary embeds it
+│                                           # (mirrors iam-tender-acl's api/embed.go; no second, hand-synced
+│                                           # copy under internal/adapter/inbound/http/)
 ├── deploy/helm/
 ├── test/{postgres,rls,integration,e2e,fixtures}/
 ├── Dockerfile  docker-compose.yml  Makefile  go.mod  .golangci.yml
@@ -565,11 +568,15 @@ This is the one new service in the decomposition with a genuine (if narrow) inbo
 
 ### 7.1 Inbound — SQS consumer
 
-**Queue: `tenant-lifecycle-groupmap-q`** (subscribes to the same relay Core already emits internally for tenant hard-delete/GDPR-wipe; this is **not** a new event type invented for this service, it reuses Core's existing tenant-offboarding signal, narrowed by an SNS filter policy to the one event this service needs):
+**Queue: `tenant-lifecycle-groupmap-q`** (subscribes to the same relay Core already emits internally for tenant hard-delete/GDPR-wipe; this is **not** a new event type invented for this service, it reuses Core's existing tenant-offboarding signal, narrowed by an SNS filter policy to the one event this service needs).
 
-| Event | State change driven in this service |
-|---|---|
-| `TenantOffboarded` (or the equivalent hard-delete/GDPR-wipe signal Core already emits internally, per the source LLD's tenant data-wipe trigger) | Cascade-delete this tenant's rows from `group_dept_role_mappings`, `group_tenant_role_mappings`, `group_dept_mappings` — the replacement for the lost `ON DELETE CASCADE` FK to `tenants(id)`, §4.2.1/§8.4 |
+**Received events (summary reference, mirrors the §7.2 published-events table's column shape — `iam-lld-user-profile.md` §7.1/§7.4 convention).** Unlike `iam-user-profile`, this service has no synchronous HTTP inbound trigger to list alongside the one SQS row — every state change it makes is driven by an admin HTTP write (§5), not an inbound event; this table covers the *only* inbound event, full stop:
+
+| Inbound type | Triggered when | Payload (key fields) | Producer — mechanics detailed in |
+|---|---|---|---|
+| `TenantOffboarded` (SQS, `tenant-lifecycle-groupmap-q`) | Realm Provisioner verifies a tenant's Keycloak realm export+delete, relayed via the same tenant-offboarding signal Core already consumes internally | `tenant_id` | Realm Provisioner (ultimate producer) / Core (existing internal relay) — §8.4 (idempotent cascade-delete loop) |
+
+State change driven in this service: cascade-delete this tenant's rows from `group_dept_role_mappings`, `group_tenant_role_mappings`, `group_dept_mappings` — the replacement for the lost `ON DELETE CASCADE` FK to `tenants(id)`, §4.2.1/§8.4.
 
 **Mechanics, mirroring the platform-wide convention (HLD §9.3) exactly:**
 
@@ -582,11 +589,21 @@ This is the one new service in the decomposition with a genuine (if narrow) inbo
 
 **None.** Confirmed against the source LLD — P15-5/P29-5 both explicitly state "no integration event is published" for a group-mapping configuration change; the change is tenant-local configuration, audit-logged, never a bus event. This posture transfers unchanged: **this service never publishes to SNS, carries no outbox table, and runs no outbox-runner worker** (§3.3.3).
 
-A subsequent JIT login that resolves a mapping still produces `DepartmentMembershipGranted`/`DepartmentMembershipLevelChanged`/`TenantRoleGranted` — but those events belong to the *grant*, emitted by **Core**, not to this configuration change (GTRM-4/GDRM-4's own framing).
+**Published events (summary reference, same column shape as §7.1's inbound table and `iam-lld-user-profile.md` §7.4 — deliberately empty, not omitted):**
+
+| Event Type | Emitted when | Payload (key fields) | Consumers |
+|---|---|---|---|
+| *(no rows — this service publishes zero events, GM-EVT-1)* | — | — | — |
+
+The table is kept, empty, rather than dropped, for the same reason `api/asyncapi.yaml`'s `components/tags/published` entry is kept declared-but-unused (§7.3): so a reader (or the `GET /asyncapi` catalog viewer) finds an explicit, structurally-symmetric "nothing here" rather than has to infer the absence from prose alone. A subsequent JIT login that resolves a mapping still produces `DepartmentMembershipGranted`/`DepartmentMembershipLevelChanged`/`TenantRoleGranted` — but those events belong to the *grant*, emitted by **Core**, not to this configuration change (GTRM-4/GDRM-4's own framing), so they do not appear as a row above.
 
 ### 7.3 AsyncAPI contract
 
 This service **does** need a minimal `api/asyncapi.yaml` — not for anything it produces (§7.2), but as a `receive`-only operation declaring its subscription to the tenant-offboarding event, mirrored against the producer's (Core's) own `send` operation, per the platform-wide convention that every subscription is declared as an AsyncAPI operation on both sides (source LLD §7.3.2). `schema-gov register`/`diff` have nothing to do here since this service defines no schema of its own, only consumes an existing one. **`schema-gov extract --check`/`schema-gov validate` are not currently wired into this repo's CI** for this `receive` declaration (no `.github/workflows/*.yml` step invokes `schema-gov`) — tracked as **GM-Q7** (§16) rather than left as a silent gap.
+
+**Single source of truth, embedded once.** `api/asyncapi.yaml` is hand-maintained and embedded into the compiled binary exactly once, by `api/embed.go` (`//go:embed asyncapi.yaml` → `api.AsyncAPISpec`), mirroring `iam-tender-acl`'s own `api/embed.go` pattern — not a second, hand-synced copy under `internal/adapter/inbound/http/`, which this service's own earlier revision used and has since retired. `handler_docs.go`'s raw-spec handler and `asyncapi_catalog.go`'s rendered-catalog handler both import and read `api.AsyncAPISpec` directly.
+
+**Tags (`components.tags`, mirroring `iam-lld-user-profile.md` §7.3's identical `published`/`consumed` convention).** `api/asyncapi.yaml` defines two reusable tags: `consumed` (this service is the subscriber — carried by the `TenantOffboarded` message and the `receiveTenantOffboarded` operation) and `published` (carried by nothing today, GM-EVT-1 — declared anyway, for symmetry with every sibling service's spec and so the `GET /asyncapi` catalog viewer's Published/Consumed split has somewhere to render a message if that ever changes, exactly matching `iam-tender-acl`'s own stated rationale for the same empty tag). The `GET /asyncapi` viewer (`asyncapi_catalog.go`) reads these tags to render "Published Messages" and "Consumed Messages" as two independent sidebar groups and page sections — a section with no messages in that direction is omitted, so "Published Messages" does not appear today.
 
 ### 7.4 AWS Glue Schema Registry and `platform-schemagov`
 
@@ -847,7 +864,7 @@ Table-driven, `core/service` use cases tested against mocked repository interfac
 
 ### 14.3 Contract tests
 
-**HTTP contract** (§5.3): every GM-1 through GM-I1 shape validated in CI against the byte-identical shapes §4.2.4 commits to relative to the old P-14/15/16/17/29 handlers. **AsyncAPI contract** (§7.3): this service's one `receive` declaration validated against Core's corresponding `send` declaration for the tenant-offboarding relay.
+**HTTP contract** (§5.3): every GM-1 through GM-I1 shape validated in CI against the byte-identical shapes §4.2.4 commits to relative to the old P-14/15/16/17/29 handlers. **AsyncAPI contract** (§7.3): *not* currently validated in CI — `schema-gov extract --check`/`schema-gov validate` are not wired into any `.github/workflows/*.yml` step for this service's one `receive` declaration (tracked as **GM-Q7**, §16; correcting an earlier draft of this section that asserted the validation runs). The only automated check today is `go build`/`go test` staying green against the embedded `api/asyncapi.yaml` (`api/embed.go`) — a YAML-syntax and Go-model-shape check, not a schema-conformance check against Core's corresponding `send` declaration.
 
 ### 14.4 End-to-end tests
 

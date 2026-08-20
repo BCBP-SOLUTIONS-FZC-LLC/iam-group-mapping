@@ -93,7 +93,7 @@ This service is receive-only — it consumes `TenantOffboarded` and publishes no
 
 1. Add the payload struct and its unmarshal logic near `internal/adapter/inbound/consumer/offboarding_consumer.go`'s `tenantOffboardedPayload` pattern.
 2. Preserve the check-then-mark idempotency order: check `processed_events` before doing any work, mark it processed only after the handler returns `nil`.
-3. Update `api/asyncapi.yaml` and run `make docs-sync` to refresh the embedded copy served at `/asyncapi.yaml` and rendered at `/asyncapi`.
+3. Update `api/asyncapi.yaml` — it is embedded exactly once, at compile time, by `api/embed.go`, so a rebuild is all that's needed to refresh what's served at `/asyncapi.yaml` and rendered at `/asyncapi`; there is no second copy to sync.
 4. This service must **never** start publishing events without a deliberate architectural decision — don't add an outbox or SNS producer as a side effect of an unrelated change.
 
 ### Adding a new environment variable
@@ -149,7 +149,7 @@ When your change touches a public contract or internal data flow, update the fol
 | New HTTP endpoint | `README.md` API overview table · handler Swaggo annotation · run `make swag` |
 | Changed request/write flow | `ARCHITECTURE.md` sequence diagram + the matching `docs/architecture/mermaid/*.mmd` source |
 | New or renamed package | `ARCHITECTURE.md` layer model + `docs/architecture/mermaid/layer-model.mmd` |
-| Changed event contract | `api/asyncapi.yaml` · run `make docs-sync` · confirm the AsyncAPI catalog renders correctly (`make run`, open `http://localhost:8080/asyncapi`) |
+| Changed event contract | `api/asyncapi.yaml` (single source of truth, embedded via `api/embed.go`) · confirm the AsyncAPI catalog renders correctly (`make run`, open `http://localhost:8080/asyncapi`) |
 | Changed REST contract | Update the handler's Swaggo annotation · run `make swag` (there is no hand-maintained OpenAPI spec) |
 | New environment variable | `.env.example` (inline comment) · `README.md` Environment variables table · `config.go` |
 | New repository migration | `CHANGELOG.md` `[Unreleased]` with a short schema-change description |
@@ -172,7 +172,6 @@ Base new branches off the latest `main`.
 - [ ] New exported symbols have godoc comments
 - [ ] New behavior is covered by tests in the appropriate layer
 - [ ] `make swag-check` passes (or `make swag` run and `docs/swagger/` committed) if any handler annotation changed
-- [ ] `make docs-sync` run if `api/asyncapi.yaml` changed
 - [ ] `CHANGELOG.md` `[Unreleased]` section updated
 - [ ] Documentation update checklist above reviewed
 - [ ] No new cross-tenant data paths — RLS policy tests added or updated in `test/rls/` if applicable

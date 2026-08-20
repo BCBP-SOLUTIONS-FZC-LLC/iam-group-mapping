@@ -69,7 +69,7 @@ MIGRATE_IMAGE  := migrate/migrate:v4.17.1
         cover cover-func \
         docker-build docker-push docker-up docker-down compose-up compose-down \
         migrate-up migrate-down migrate-create \
-        docs-sync swag swag-check docs-serve \
+        swag swag-check docs-serve \
         generate ci
 
 all: build
@@ -142,7 +142,6 @@ help:
 	@echo "  make migrate-up      - apply all pending migrations against DATABASE_MIGRATION_URL"
 	@echo "  make migrate-down    - roll back one migration against DATABASE_MIGRATION_URL"
 	@echo "  make migrate-create  - create a new migration pair (NAME=add_foo_table)"
-	@echo "  make docs-sync       - re-copy api/*.yaml into internal/adapter/inbound/http/ for //go:embed"
 	@echo "  make swag            - regenerate docs/swagger/ from handler annotations"
 	@echo "  make swag-check      - fail if Swagger regeneration would change docs/swagger/ (CI drift gate)"
 	@echo "  make docs-serve      - run the service and print the doc URLs (/, /swagger, /asyncapi.yaml)"
@@ -308,20 +307,17 @@ migrate-create:
 # -----------------------------
 # DOCS
 # -----------------------------
-# The AsyncAPI spec is hand-maintained under api/. The service binary
-# embeds it via //go:embed (internal/adapter/inbound/http/asyncapi.yaml — a
-# copy of the source-of-truth file under api/) and serves:
+# The AsyncAPI spec is hand-maintained at api/asyncapi.yaml — the single
+# source of truth. The service binary embeds it exactly once via //go:embed
+# in api/embed.go (mirrors iam-tender-acl's api/embed.go pattern) and every
+# HTTP handler that needs it imports api.AsyncAPISpec — there is no second,
+# hand-synced copy under internal/adapter/inbound/http/ to keep current, so
+# there is no `docs-sync` step: editing api/asyncapi.yaml and rebuilding is
+# the whole workflow. Serves:
 #   /              landing page (linking every doc surface)
 #   /docs          same landing page
 #   /swagger       Swagger UI rendering handler-annotation-generated docs (REST — Try it out enabled; the only REST API doc surface)
 #   /asyncapi.yaml raw hand-maintained AsyncAPI 3.0 spec (receive-only — TenantOffboarded)
-#
-# `make docs-sync` re-copies api/asyncapi.yaml into internal/adapter/inbound/http/
-# so the embed stays current after editing it.
-docs-sync:
-	@echo "Syncing api/asyncapi.yaml → internal/adapter/inbound/http/ (for //go:embed)"
-	@cp api/asyncapi.yaml internal/adapter/inbound/http/asyncapi.yaml
-	@echo "Done."
 
 # swag: generate the Swagger 2.0 spec from // @… annotations on handlers
 # under cmd/group-mapping and internal/adapter/inbound/http, served

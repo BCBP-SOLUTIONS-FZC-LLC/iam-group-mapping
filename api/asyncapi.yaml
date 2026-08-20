@@ -25,6 +25,84 @@ info:
     This consumption is the **only** event-driven behavior in the
     service — no other inbound event types are handled, and no outbound
     events are ever published.
+
+    ## Delivery semantics
+
+    SQS delivers `TenantOffboarded` with **at-least-once** semantics: the
+    same message can be redelivered after a successful cascade if the
+    consumer crashes (or the network drops) before the `DeleteMessage`
+    ack reaches SQS, and after any transient processing failure. No
+    ordering is required or guaranteed — the cascade-delete this service
+    runs is idempotent and commutative with itself (LLD §7.1/§9.2,
+    GM-EVT-3): a second `DELETE ... WHERE tenant_id = $1` against rows
+    that no longer exist is a no-op, so a duplicate or out-of-order
+    delivery is always safe to reprocess in full.
+
+    ## Retry & DLQ behavior
+
+    - **SQS retry:** a message whose `Handle` call returns a non-nil
+      error is not deleted and becomes eligible for redelivery once its
+      visibility timeout expires. `VisibilityTimeout` is deliberately
+      **not** overridden by this service's consumer config
+      (`cmd/group-mapping/main.go`) — the SQS queue's own configured
+      value is the sole source of truth for how long a received message
+      stays invisible, matching every sibling IAM consumer's convention.
+    - **DLQ routing:** after `maxReceiveCount=5` failed attempts, SQS
+      itself moves the message to `tenant-lifecycle-groupmap-q-dlq`
+      (8-day retention). This service's `WithDeadLetterHandler` callback
+      fires at that same threshold but is deliberately
+      **observability-only**: it always returns a non-nil error so
+      `platform-events` never deletes the message on our behalf — the
+      actual DLQ move is entirely SQS's own redrive policy, never
+      application code.
+    - **Poison message SOP** (LLD Appendix C.1 — triggered by the
+      `tenant-lifecycle-groupmap-q-dlq` depth > 0 alert): inspect the
+      DLQ'd message to identify the failing `tenant_id` and the
+      underlying error before redriving.
+        - Transient failure (DB connection error, timeout) → fix the root
+          cause if one exists, then redrive via SQS `StartMessageMoveTask`
+          (or console redrive). Always safe — the cascade-delete is
+          idempotent no matter how many times it runs.
+        - Malformed message (missing/invalid `id` or `tenant_id`,
+          unparseable JSON) → do **not** redrive blindly. This service
+          validates no schema of its own (see `x-consumer-schema-
+          dependency` below); a malformed message signals either a
+          producer-side defect or an out-of-contract change upstream —
+          escalate to the producer team before redriving.
+        - An unrelated event type reaching this queue (`type !=
+          "TenantOffboarded"`) is already logged and acked as a no-op by
+          `Handle` — it should never reach the DLQ, so its presence there
+          indicates a different failure worth investigating on its own.
+      Close the incident only after `group_mapping_tenant_offboarding_
+      cascade_total` confirms the tenant's rows are at zero across all
+      three tables — this is non-security-bearing either way (GM-FAIL-4):
+      a delayed cleanup is never a live authorization gap, since Core has
+      already stopped resolving against the offboarded tenant.
+
+    ## Replay & recovery
+
+    This service keeps no event store and runs no outbox: SQS/DLQ redrive
+    (above) is the only replay mechanism available, and it is only useful
+    within the DLQ's 8-day retention window. No REST backfill endpoint
+    exists, and none is needed — the cascade-delete's only input is
+    `tenant_id`, so if a `TenantOffboarded` event is ever lost past the
+    redrive window, an operator can recover by re-issuing the identical
+    `DELETE ... WHERE tenant_id = $1` statements directly (LLD Appendix
+    C.1). There is no derived read model to reconstruct, unlike a
+    producer's own event-sourced projections.
+
+    ## Consumer conformance (this service's own decode settings)
+
+    This service decodes every message as `events.Envelope[json.RawMessage]`
+    (`platform-events` v1.4.0's canonical wire format) and reads only
+    `id`, `type`, and `tenant_id` from it (`offboarding_consumer.go`) — it
+    never calls `json.Decoder.DisallowUnknownFields()` or an equivalent
+    strict-mode decoder, and `TenantOffboardedPayload` below declares
+    `additionalProperties: true`. A producer-side backward-compatible
+    change (a new optional envelope field, a widened enum elsewhere in
+    the producer's own schema) is therefore never a breaking change for
+    this consumer — it is silently ignored, exactly as the platform-wide
+    forward-compatibility convention requires.
   x-consumer-behavior:
     TenantOffboarded:
       on_receipt:
@@ -37,8 +115,22 @@ info:
         This is the ONLY event-driven behavior in the service. The service
         never publishes any event, under any circumstance (no outbox, no
         SNS/EventBridge producer).
+      retry_and_dlq: >-
+        At-least-once redelivery; maxReceiveCount=5 before DLQ routing;
+        WithDeadLetterHandler is observability-only (never acks on our
+        behalf). See "Retry & DLQ behavior" above for the full poison-
+        message SOP and redrive decision matrix.
+      replay: >-
+        No event store, no outbox — SQS/DLQ redrive (8-day window) is the
+        only replay path. Past that window, recovery is a direct re-run
+        of the tenant-scoped DELETE, not an event replay. See "Replay &
+        recovery" above.
 
 defaultContentType: application/json
+
+tags:
+  - $ref: '#/components/tags/consumed'
+  - $ref: '#/components/tags/published'
 
 servers:
   tenantLifecycleQueue:
@@ -50,10 +142,17 @@ servers:
       `tenant-lifecycle-groupmap-q-dlq`, receives messages after
       `maxReceiveCount=5` failed processing attempts and retains them for
       8 days. Both queues are reachable only internally (VPC endpoint /
-      mesh-restricted; no public internet access).
+      mesh-restricted; no public internet access). The pod's IRSA role
+      is scoped to exactly this queue's ARN, granting only
+      sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes, and
+      sqs:ChangeMessageVisibility (deploy/iam/policy.json) — schema
+      registration/lookup actions are absent because this service has no
+      Glue Schema Registry integration of its own (§7.4).
     bindings:
       sqs:
         queueUrl: "https://sqs.us-east-1.amazonaws.com/000000000000/tenant-lifecycle-groupmap-q"
+    security:
+      - $ref: '#/components/securitySchemes/iamRole'
 
 channels:
   tenant-lifecycle-groupmap-q:
@@ -83,6 +182,8 @@ operations:
     action: receive
     channel:
       $ref: "#/channels/tenant-lifecycle-groupmap-q"
+    tags:
+      - $ref: '#/components/tags/consumed'
     title: Receive TenantOffboarded
     summary: Consume a TenantOffboarded event and purge the tenant's group mappings.
     description: >-
@@ -92,16 +193,92 @@ operations:
       event's `tenant_id` from `group_dept_role_mappings`,
       `group_tenant_role_mappings`, and `group_dept_mappings`, then
       records the `id` in `processed_events` for idempotency.
+
+
+      Processing order (`offboarding_consumer.go` / `offboarding_service.go`):
+        1. Reject (log + ack as a no-op) any event whose `type` is set and
+           is not `TenantOffboarded` — defensive, since the SNS filter
+           policy upstream should already narrow delivery to this one type.
+        2. Parse and validate `id` and `tenant_id` as non-nil UUIDs;
+           an invalid envelope is a processing error (message stays on
+           the queue for redelivery/eventual DLQ routing, never silently
+           dropped).
+        3. Check `processed_events` for `id` — a duplicate delivery acks
+           immediately without re-running the cascade.
+        4. Run the three-table cascade delete (each `DELETE` independently
+           idempotent, not wrapped in one cross-table transaction — see
+           `HandleTenantOffboarded`) and best-effort invalidate the
+           `gm:mappings:{tenant}` cache entry.
+        5. Record `id` in `processed_events` only after the cascade fully
+           succeeds — never before — so a crash mid-cascade always results
+           in a safe, complete redelivery rather than a silently
+           half-applied one.
+      See "Retry & DLQ behavior" and "Replay & recovery" in the top-level
+      description for what happens when a delivery fails outright.
     messages:
       - $ref: "#/channels/tenant-lifecycle-groupmap-q/messages/TenantOffboarded"
 
 components:
+  tags:
+    consumed:
+      name: consumed
+      description: |
+        This service is a pure consumer, never a producer, of the tagged
+        message/operation. Canonical schema ownership sits with the
+        producing service (the tenant-offboarding relay Core already
+        emits internally, ultimately rooted at the Realm Provisioner's own
+        tenant-lifecycle event) — everything tagged `consumed` here is
+        this service's consumer-side documentation, kept in sync with
+        upstream, not the source of truth for it. GM-EVT-5/GM-EVT-1
+        (LLD §7.5): this service's asyncapi.yaml declares exactly one
+        `receive` operation and zero `send` operations.
+    published:
+      name: published
+      description: >-
+        This service publishes zero events (GM-EVT-1, LLD §7.2/§7.5) — no
+        message in this document carries this tag today. Declared for
+        symmetry with every sibling service's asyncapi.yaml (e.g.
+        iam-tender-acl, iam-user-profile), and so the GET /asyncapi
+        viewer's Published/Consumed split has somewhere to render a
+        message if that ever changes. Per LLD §7.2, a subsequent JIT
+        login that resolves a mapping this service stores still produces
+        DepartmentMembershipGranted/DepartmentMembershipLevelChanged/
+        TenantRoleGranted — but those events belong to the grant, emitted
+        by Core (Org & Membership), not to this service.
+
+  securitySchemes:
+    iamRole:
+      type: httpApiKey
+      name: Authorization
+      in: header
+      description: >-
+        AWS IAM role attached to the pod via IRSA (IAM Roles for Service
+        Accounts) — see deploy/iam/README.md and deploy/iam/policy.json.
+        Scoped to sqs:ReceiveMessage/DeleteMessage/GetQueueAttributes/
+        ChangeMessageVisibility on tenant-lifecycle-groupmap-q's own ARN
+        only; no STS AssumeRole chaining beyond IRSA.
+
+  messageTraits:
+    plainJsonEnvelope:
+      description: |
+        Message body is the platform-events canonical envelope
+        (`events.Envelope[json.RawMessage]`, platform-events v1.4.0) as
+        plain UTF-8 JSON — no AWS Glue Schema Registry wire-format header
+        and no compression, unlike SNS-fronted topics in sibling services
+        that use GlueCodec. This service has no Glue client dependency at
+        all (§7.4); SQS delivers the JSON body as-is and
+        offboarding_consumer.go decodes it directly.
+
   messages:
     TenantOffboarded:
       name: TenantOffboarded
       title: Tenant Offboarded
       summary: A tenant has been offboarded and all of its data must be purged.
+      tags:
+        - $ref: '#/components/tags/consumed'
       contentType: application/json
+      traits:
+        - $ref: '#/components/messageTraits/plainJsonEnvelope'
       payload:
         $ref: "#/components/schemas/TenantOffboardedPayload"
       examples:
@@ -193,7 +370,13 @@ components:
           examples: ["2026-08-14T03:15:00Z"]
         source:
           type: string
-          description: Publishing-service identifier.
+          description: >-
+            Publishing-service identifier. Expected "iam-realm-provisioner"
+            — the same relay Core (Org & Membership) already consumes
+            internally for tenant hard-delete/GDPR-wipe (LLD §7.1). Not
+            validated by this consumer; documented for operator triage
+            only.
+          examples: ["iam-realm-provisioner"]
         specversion:
           type: string
           description: Envelope format semantic version.
