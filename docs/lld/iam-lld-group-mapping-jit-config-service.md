@@ -1,0 +1,1056 @@
+# Group Mapping / JIT Config Service — Low-Level Design
+
+## Tender Management SaaS Platform — IAM Subsystem
+
+| Field | Value |
+|---|---|
+| Document Type | Low-Level Design (LLD) |
+| Service | Group Mapping / JIT Config Service (`group-mapping-jit-config`) |
+| Parent decision | ADR-0007 (Option B), extracted from `org_membership_lld_5.md` |
+| Subsystem | Identity & Access Management |
+| Wave | 2 of 3 (parallel with Wave 1; no cross-wave dependency) |
+| Version | 2.0 |
+| Date | 2026-08-13 |
+| Status | Approved for implementation |
+| Audience | Core Org & Membership engineering (I-10 caller, §8), Catalog / Admin Config Service team (department-validity provider, §6), SRE |
+| Owner database | RDS PostgreSQL `group_mapping` |
+
+### Revision history
+
+| Version | Date | Notes |
+|---|---|---|
+| 1.0 | 2026-08-13 | Initial extraction draft against `org_membership_lld_5.md`'s `group_dept_role_mappings`/`group_tenant_role_mappings`/`group_dept_mappings` sections and ADR-0007 (Document 1, `01-hld-delta-decomposition.md`). Approved for implementation. |
+| 1.1 | 2026-08-13 | Structural parity pass against this decomposition's sibling `catalog-admin-config-service-lld.md` (Document 2): added a revision history, TOC, enriched header, and new Observability/Configuration/Deployment/Testing/GDPR/Open-Questions/Appendix sections, without renumbering the existing 16 sections. |
+| 2.0 | 2026-08-13 | **Full renumbering to the canonical section structure used by `iam-lld-user-profile v1.md` and `org_membership_lld_5.md`** (1. Document Overview → 17. Appendix — Error Taxonomy), per explicit review request. Added the sections that structure requires and this document previously lacked: **§3.1–3.3** (Shared library dependencies, Dependency rules enforced in CI, Shared library integration scope — new content, grounded in the equivalent subsections of both reference LLDs) and **§4** Data Model, restructured around a scoped ER diagram plus **4.1–4.5** (Extensions and enums, Tables, Row-Level Security, Migrations, Triggers) — the last of which is new: the three tables' `updated_at`/`record_version` columns were declared in v1.x but never had an enforcing trigger written down. §6 Caching Design, §7 Event Architecture (now explicitly split into Inbound/Outbound/AsyncAPI/Glue Schema Registry subsections), §9 Concurrency-Consistency-Failure-Handling, and §10 Security are reorganized from the v1.x content (old §10–§13) into the canonical subsection layout; no factual claim changed, only placement. Decomposition-specific material that has no slot in the 17-section canonical template — the cutover mechanics, the running decision register, a glossary, and operational runbooks — is retained as supplementary **§18–§21**, following the same "extend past the template rather than drop content" approach `catalog-admin-config-service-lld.md` used for its own Appendices B/C. **Breaking change to cross-document references:** because every section number ≤17 moved, Document 1's (`01-hld-delta-decomposition.md`) references to "Document 3 §7" and "Document 3 §11" and Document 4's (`04-tender-acl-service-lld.md`) references to "Document 3 §5.1", "§9.3", "§12.1", "§12.4", "§14" no longer resolve to the sections they originally pointed at; these two documents were **not** updated as part of this pass (out of scope — see the chat response accompanying this revision) and should be corrected in a follow-up. Stable decision/invariant IDs (`GM-D1`–`GM-D7`, `GM-EVT-1`–`GM-EVT-5`, `GM-FAIL-1`–`GM-FAIL-4`) are unaffected by the renumbering and remain valid anchors for any reference that used them instead of a section number. |
+| 2.1 | 2026-08-18 | **Security amendment (GM-D9): close a cross-tenant write/read gap in GM-1..GM-6 that the 2.0 authorization model left open.** §5.2 and §10.4 specified only a role check (`rc.Roles` must contain `tenant_admin`/`owner`) with no requirement that the authenticated caller's *own* tenant match the `:id` path parameter being acted on — meaning any tenant's `tenant_admin` could read or overwrite any *other* tenant's group mappings by supplying a different tenant UUID in the URL, since RLS (§4.3) faithfully scopes to whatever `app.tenant_id` GUC it is bound to and cannot itself detect that the bound value came from an untrusted path segment rather than the caller's verified identity. Found during a post-implementation production-readiness audit, not by design review. §5.2, §10.1, and §10.4 are amended below to require `rc.TenantID` (the gateway-verified `x-tenant-id`) to equal the `:id` path parameter, enforced by a new `requireOwnTenant` middleware layered after the existing role check; a mismatch returns `403 forbidden`, identical to the existing role-mismatch response, so a caller cannot distinguish "wrong role" from "wrong tenant" by response shape. Implemented and covered by tests (`TestGetDeptRoleMappings_RejectsCrossTenantAccess`, `TestPutDeptRoleMappings_RejectsCrossTenantWrite`, `TestGetDeptRoleMappings_RejectsMalformedTenantIdentity`) in the same change that added this revision. GM-I1 is explicitly out of scope for this amendment — see GM-D9's own text for why. |
+| 2.2 | 2026-08-18 | **Observability amendment (GM-D10): adopt `gincommon.ObservabilityMiddlewares`, resolving a since-2.0 conformance gap §3.3.1 itself already claimed was closed.** §3.3.1 has said since 2.0 that this service's `platform-gincommon` usage is "identical to every sibling service," including `DefaultMiddlewares` and `InitTracingFromEnv` — but the actual implementation had, since its first cut, kept its own hand-rolled `otelgin` + request-id + panic-recovery + structured-logging + metrics middleware instead, specifically because adopting the bundle changes the emitted Prometheus metric names from `group_mapping_requests_total`/`group_mapping_request_duration_seconds` to gincommon's own `http_requests_total`/`http_request_duration_seconds`, which the deployed `PrometheusRule` alerts depended on verbatim. This amendment closes that gap: `router.go` now calls `gincommon.ObservabilityMiddlewares` directly (not the combined `DefaultMiddlewares`, since `ProtectedMiddlewares` must apply only to GM-1..GM-6, never GM-I1), and `cmd/group-mapping/telemetry.go`'s tracing bootstrap now calls `gincommon.InitTracing` with this service's own explicit service/version/endpoint values rather than `InitTracingFromEnv`'s env-var-name convention, switching the OTLP transport from HTTP (port 4318) to gRPC (port 4317) to match gincommon's own exporter. Every `PrometheusRule`/`app-alerts.yml` alert expression is rewritten to gincommon's metric names and its `status_class`/`route` label scheme (§11.2 is updated accordingly). One precision loss: gincommon's `http_requests_total` carries only `status_class` ("2xx"/"4xx"/"5xx"), never the raw status code, so the `GroupMappingCatalogServiceUnavailable` alert — previously keyed on the literal 503 — is now scoped to method+route (`PUT /api/v1/tenants/:id/group-mappings/departments`) plus `status_class="5xx"` instead, which in practice is almost always this exact dependency failure on this route but can no longer distinguish it from a hypothetical unrelated 5xx on the same route. A new alert, `GroupMappingRequestTimeouts`, is added for free from gincommon's `http_request_timeout_total` (fires when `TimeoutMiddleware`'s 15s deadline is hit). This service's business-level metrics (`group_mapping_writes_total`, `_resolution_calls_total`, `_tenant_offboarding_cascade_total`, `_cache_hit_ratio`) are untouched — gincommon has no OTel `Meter` API and never will replace them. |
+
+---
+
+## Table of Contents
+
+1. [Document Overview](#1-document-overview)
+2. [Service Responsibilities and Boundaries](#2-service-responsibilities-and-boundaries)
+3. [Architecture and Package Layout](#3-architecture-and-package-layout)
+4. [Data Model](#4-data-model)
+5. [API Contract](#5-api-contract)
+6. [Caching Design](#6-caching-design)
+7. [Event Architecture](#7-event-architecture)
+8. [Key Request Flows](#8-key-request-flows)
+9. [Concurrency, Consistency, and Failure Handling](#9-concurrency-consistency-and-failure-handling)
+10. [Security](#10-security)
+11. [Observability](#11-observability)
+12. [Configuration](#12-configuration)
+13. [Deployment and Scaling](#13-deployment-and-scaling)
+14. [Testing Strategy](#14-testing-strategy)
+15. [GDPR, Data Lifecycle, and Compliance](#15-gdpr-data-lifecycle-and-compliance)
+16. [Open Questions and Sign-off Register](#16-open-questions-and-sign-off-register)
+17. [Appendix — Error Taxonomy](#17-appendix--error-taxonomy)
+18. [Migration Strategy](#18-migration-strategy)
+19. [Decision Register](#19-decision-register)
+20. [Appendix B — Glossary](#20-appendix-b--glossary)
+21. [Appendix C — Operational Runbooks](#21-appendix-c--operational-runbooks)
+
+---
+
+## 1. Document Overview
+
+The Group Mapping / JIT Config Service is the authoritative system of record for the three tenant-scoped tables that drive **federated (SAML/OIDC) just-in-time provisioning**: which Keycloak group names resolve to which department, which department-role level, and which tenant-level role. It exists solely to serve one consumer relationship — Core Org & Membership's SAML JIT handler (**I-10**, unchanged owner) — plus the admin-facing read/write endpoints tenant admins use to configure the mappings themselves.
+
+It is pure configuration: no membership state, no authorization decisions, no events of its own. It is tenant-scoped and RLS-protected (unlike Document 2's Catalog Service), so it is the one wave of this decomposition that has to stand up a genuinely new piece of infrastructure — its own `app.tenant_id` GUC bridge — rather than reusing an existing global-catalog pattern.
+
+### 1.1 Relationship to the HLD / ADR-0007
+
+This document is one of three sibling extraction LLDs produced by ADR-0007 Option B, which splits three self-contained slices out of `org_membership_lld_5.md` (Document 3's own predecessor content) into standalone services: Document 2 (Catalog / Admin Config, Wave 1), **this document** (Group Mapping / JIT Config, Wave 2), and Document 4 (Tender ACL, Wave 3). Document 1 (`01-hld-delta-decomposition.md`) records the cross-service rationale, migration sequencing, and risk register for all three waves; this document restates, at the single-service level, exactly the tables, endpoints, and consumer relationship ADR-0007 assigns to Wave 2, and adds the operational detail (data model, caching, event architecture, failure handling, observability, testing, compliance) a standalone service LLD requires but a decomposition-rationale document does not. Where this document and Document 1 could conflict, Document 1's cross-service sequencing (§14, §19) is authoritative; where this document and the original `org_membership_lld_5.md` sections it extracts from could conflict, this document is authoritative for Wave 2's scope as of its approval.
+
+---
+
+## 2. Service Responsibilities and Boundaries
+
+### 2.1 In scope
+
+- System of record for `group_dept_role_mappings` (Keycloak group → department-role level, e.g. `preparator`/`reviewer`/`approver`).
+- System of record for `group_tenant_role_mappings` (Keycloak group → tenant-level role, e.g. `tenant_admin`/`tender_admin`).
+- System of record for `group_dept_mappings` (Keycloak group → one or more departments).
+- Serving Core's SAML/OIDC JIT resolution (I-10) with a single consolidated resolution call, replacing three local Postgres `SELECT`s.
+- Serving the tenant-admin-facing read/write endpoints for all three mapping types (moved from Core unchanged, plus one new read endpoint closing a documented gap — ADR-0007 Action Item 2).
+- Validating group→department mappings against the (now-external) global department catalog, via its own cached copy sourced from the Catalog Service.
+
+### 2.2 Out of scope (owned elsewhere)
+
+- **Not** a membership store. This service holds no `dept_memberships`, `tenant_memberships`, or `tenant_roles` row — it only holds the *rules* Core's I-10 handler applies to produce those rows. Applying a mapping (writing the resulting membership, emitting `DepartmentMembershipGranted`/`TenantRoleGranted`) stays in Core, unchanged.
+- **Not** an authorization decision point. This service never answers "is this user allowed to do X" — it only answers "what does group G resolve to for tenant T," a pure lookup.
+- **Not** on the I-8 hot path, directly or transitively. No table here is joined by I-8, and no consumer of this service other than I-10 exists.
+- **Not** retroactive. Every invariant carried over from the O&M LLD (GDRM-4, GTRM-4, GDM-3) is explicit that a mapping change affects **future** JIT provisioning only; this service does not walk back and re-evaluate existing `dept_memberships`/`tenant_roles` rows when a mapping changes.
+- **Not** the department catalog's owner. `group_dept_mappings.department_id` still points at the global catalog now owned by the Catalog Service (Document 2) — this service is a *consumer* of that catalog, not a second copy of its authority.
+
+### 2.3 The pure-configuration vs. authorization-decision split (design note)
+
+Every boundary in §2.2 reduces to one distinction, worth stating once rather than re-deriving at each bullet: this service stores *rules*, Core applies them and owns the *consequences*. A `group_dept_role_mappings` row is inert on its own — it becomes a `dept_memberships` row, an audit entry, and an event only when Core's I-10 handler reads it and acts (§8). This is why the service can be pure configuration with no RLS-adjacent authorization surface of its own (§10), why it publishes no events (§7.2), and why every one of its "future JIT provisioning only" invariants (GDRM-4/GTRM-4/GDM-3) exists: a rule change here is a change to *how the next lookup resolves*, never a retroactive edit to a decision Core already made and recorded.
+
+---
+
+## 3. Architecture and Package Layout
+
+The service follows the platform Clean Architecture / Ports-and-Adapters layout (HLD §15.3), identically to every sibling IAM service: dependencies point inward, `core/domain` imports nothing external, and `cmd/group-mapping/main.go` is the only composition root. **Stack:** Go · Gin · pgx/v5, the same baseline every sibling service runs.
+
+```
+group-mapping-jit-config/
+├── cmd/
+│   └── group-mapping/
+│       ├── main.go                        # composition root (wiring, RLS/GUC bridge init)
+│       ├── config.go                      # env-var config loading
+│       ├── telemetry.go                   # OTel SDK bootstrap (gincommon.InitTracing, Prometheus MeterProvider)
+│       └── swagger_info.go                # swag-generated metadata
+├── internal/
+│   ├── core/
+│   │   ├── domain/
+│   │   │   ├── mappings.go                # GroupDeptRoleMapping / GroupTenantRoleMapping / GroupDeptMapping, Base
+│   │   │   ├── dept_role.go / tenant_role.go # DeptRole / TenantRole enums + validation
+│   │   │   ├── reconcile.go               # generic full-replacement reconcile diff algorithm
+│   │   │   └── errors.go                  # ErrInvalidRole, ErrDepartmentNotInCatalog, ...
+│   │   ├── port/
+│   │   │   ├── repository.go              # Group*Repository interfaces
+│   │   │   └── cache.go, catalog.go, idempotency.go, metrics.go, service.go
+│   │   └── service/
+│   │       ├── group_mapping_service.go   # GM-1..GM-6 + GM-I1's consolidated resolution read
+│   │       └── offboarding_service.go     # tenant-offboarding cascade delete
+│   ├── observability/
+│   │   └── metrics.go                     # business-level OTel instruments (§11.2)
+│   └── adapter/
+│       ├── inbound/
+│       │   ├── http/
+│       │   │   ├── router.go, handlers.go, errors.go, dto.go
+│       │   │   ├── handler_dept_roles.go       # GM-1/GM-2
+│       │   │   ├── handler_dept_mappings.go    # GM-3/GM-4
+│       │   │   ├── handler_tenant_roles.go     # GM-5/GM-6
+│       │   │   ├── handler_resolution.go       # GM-I1
+│       │   │   ├── handler_health.go, handler_docs.go, asyncapi_catalog.go
+│       │   │   └── asyncapi.yaml               # go:embed copy of api/asyncapi.yaml
+│       │   └── consumer/
+│       │       └── offboarding_consumer.go     # SQS: tenant-lifecycle-groupmap-q (§7.1)
+│       └── outbound/
+│           ├── postgres/                  # repository impls + tenanttx.go (GUC bridge)
+│           ├── valkey/                    # cache impl (go-redis/v9), gm: keyspace
+│           └── catalogclient/             # HTTP client for the Catalog Service internal API (§6)
+├── migrations/                            # golang-migrate SQL files, repo root — not under internal/ (§4.4)
+├── api/
+│   └── asyncapi.yaml                      # one receive-only operation (§7.3) — no send operations;
+│                                           # no hand-maintained OpenAPI spec — Swagger UI generated
+│                                           # from handler annotations is the sole REST doc surface
+├── deploy/helm/
+├── test/{postgres,rls,integration,e2e,fixtures}/
+├── Dockerfile  docker-compose.yml  Makefile  go.mod  .golangci.yml
+```
+
+**Dependency rule:** this service makes exactly one outbound synchronous call in its runtime graph — to the Catalog Service, for department validity (§6, §8.1). It has no other outbound dependency and is never itself in AuthZ Enrichment's or I-8's call graph.
+
+### 3.1 Shared library dependencies (HLD §15.4)
+
+```
+require (
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon    v1.2.1
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events        v1.4.0
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon      v1.1.2
+)
+```
+
+`iam-keycloakclient` is **not** a dependency — this service never touches the Keycloak Admin API; it only stores the group *names* Keycloak asserts at login, resolved by Core (§8). The AWS Glue SDK is likewise **not** a dependency — see §7.4 for why a service with no event schema of its own has no Glue client to wire. Gin middleware, logging, and tracing come from `platform-gincommon`; the pgx pool, the new RLS/GUC bridge (§4.3), migrations, and pg-error helpers from `platform-pgcommon`; the SQS consumer and its DLQ/idempotency machinery from `platform-events`. `platform-schemagov` is not a Go module (it is the same Python CLI image every sibling service's CI calls, per `org_membership_lld_5.md` §3.1) and does not appear here either.
+
+### 3.2 Dependency rules (enforced in CI)
+
+- `core/domain` imports nothing outside itself.
+- `core/port` imports only `core/domain`.
+- `core/service` imports only `core/domain` and `core/port`.
+- `adapter/*` implements `core/port` and uses `core/domain` types; nothing in `core/` imports `adapter/`.
+- Enforced by `go-arch-lint` in `ci.yml`, identically to every sibling service.
+
+### 3.3 Shared library integration scope
+
+This service's library footprint is the second-simplest in the IAM stack (after Document 2's Catalog Service, which has no tenant context and no event subscription at all) — it is a **pure event consumer with no publisher**, and it is the one service in this decomposition that stands up `platform-pgcommon`'s RLS/GUC machinery against a brand-new database rather than reusing an already-proven one.
+
+#### 3.3.1 `platform-gincommon`
+
+*(2.2, GM-D10)* `router.go` calls `gincommon.ObservabilityMiddlewares(gincommon.Config{Logger, ServiceName: "group-mapping-jit-config", BuildVersion})` globally — not the combined `DefaultMiddlewares`, since its bundled `ProtectedMiddlewares` half must apply only to the public GM-1..GM-6 group, never to GM-I1's mesh-only route. `ProtectedMiddlewares` is therefore called separately, scoped to that one route group, yielding `RequestContext` (`{TenantID, UserID, Roles, TraceID, ClientIP}` per request). `gincommon.TimeoutMiddleware`, `HealthHandler`-equivalent `/healthz`/`/readyz`, and `ErrorResponse` (§17) are used as before. Tracing SDK bootstrap is `gincommon.InitTracing(serviceName, buildVersion, endpoint)` (explicit values, not `InitTracingFromEnv`'s env-var-name convention) over OTLP/gRPC — `cmd/group-mapping/telemetry.go`'s own `Shutdown` still separately tears down the business-metrics `MeterProvider`, since gincommon has no OTel `Meter` API of its own. This service is **Gin HTTP only** — no gRPC server, matching every sibling IAM service except AuthZ Enrichment. `RequirePermission`/RBAC helpers are not used; GM-1 through GM-6's `tenant_admin`/`owner` gate and GM-I1's mesh-only gate (§5.2, §10.4) are simple role/route checks against `rc.Roles`, not the optional RBAC layer.
+
+#### 3.3.2 `platform-pgcommon` — the new RLS/GUC bridge
+
+This is the one place this service's library integration is **not** "identical to every sibling service" — it is the first genuinely new wiring of `platform-pgcommon`'s tenant-context machinery against a database that has never run it before (Document 2's Catalog Service has no tenant context to bind at all, so it does not exercise this path). `pgcommon.NewPool(ctx, Config{PGBouncerMode: <PG_BOUNCER_MODE>, GUCProvider: pgcommon.GUCSetFromContext, MinConns: 0, MaxConns: 10})`; the GUC-bridge middleware calls `pgcommon.WithGUCSet(ctx, GUCSet{UserID, TenantID, TenantRoles})` from the typed `RequestContext`, binding `app.tenant_id` **transaction-locally** (`SET LOCAL` / `set_config(..., is_local => true)`) on every checkout — reads included, so it can never persist on a pooled backend under PgBouncer transaction pooling (mirroring RLS-6 verbatim, §4.3). `RunInTx` wraps every GM-2/GM-4/GM-5 full-replacement reconcile write; `IsUniqueViolation`/`IsCheckViolation`/`IsForeignKeyViolation` map Postgres `SQLSTATE`s to the HTTP codes in §17. `pgmetrics.Init(serviceName, buildVersion)` is called at startup (`cmd/group-mapping/main.go`) to register pgcommon's own `pgcommon_query_total`/`pgcommon_query_duration_seconds` collectors — without it those metrics stay unregistered even with `Config.Tracer` set. Two pieces of pgcommon's pool wiring every sibling service's LLD documents are **not** active here: `pkg/migrate.Runner` is never called (migrations run via the external CLI instead, §4.4), and `SlowQueryTracer` never activates, because it is only constructed by pgcommon internally when `Config.Logger` is non-nil, and `Config.Logger` cannot be set from outside the module — it's typed `port.Logger`, an unexported interface whose methods take unexported `...port.Field`, so no external package can construct a conforming value (confirmed by inspecting the v1.1.2 module tree). `SetLogTenantID`/`SetAllowFullStatements` are therefore never called either. GM-I1, being a pure read with no write, is the one route where `RunInTx` is used for a `SELECT`-only transaction rather than a mutation — still GUC-bound, since the read must be tenant-scoped exactly like a write (§10.1).
+
+#### 3.3.3 `platform-events` — SQS consumer only, no outbox, no publisher
+
+Unlike every other service documented in this stack, this service's `platform-events` usage is **strictly inbound**. It has exactly one active subscription — `tenant-lifecycle-groupmap-q` (§7.1) — using `events.NewSQSConsumer` with `WithConcurrency`, `WithDeadLetterHandler`, `WithMaxReceiveCount(5)`; idempotency via its own `processed_events` table, identical shape to every other IAM consumer. **`WithVisibilityTimeout` is deliberately not set** — no sibling service's consumer overrides it either, and no specific value is documented anywhere for this queue, so the SQS queue's own configured `VisibilityTimeout` (set on `tenant-lifecycle-groupmap-q` itself, not in application code) remains the sole source of truth for how long a received message stays invisible before becoming eligible for redelivery. **`outbox.ApplySchema`, `outbox.NewRunner`, and `events.NewSNSPublisher`/`NewRoutingPublisher` are never called** — there is no `outbox_events` table, no publisher wiring, and no `eventbus/` outbound adapter package (§3's package tree has none), because this service produces no event of its own (§7.2, GM-EVT-1). This is the direct structural consequence of §2.3's design note: a service that only stores rules for another service to apply has nothing of its own to announce to the bus.
+
+---
+
+## 4. Data Model
+
+Database: `group_mapping` on the platform's shared RDS PostgreSQL Multi-AZ instance (mirroring HLD §7.1's placement convention for every IAM service database), fronted by PgBouncer in transaction-pooling mode, identically to Core's own `org_membership` database. All three tables move with their DDL, RLS policy, indexes, and invariants **unchanged** from `org_membership_lld_5.md` — this is a physical relocation, not a redesign.
+
+**Entity-relationship overview.** Unlike `org_membership_lld_5.md`'s single combined ER diagram, this service's three tables have **no local foreign key to `tenants`** and **no local foreign key from `group_dept_mappings` to a `departments` table** — both of those root entities now live in other services' databases (Core's `tenants`, the Catalog Service's `departments`). What the ER diagram below shows is therefore deliberately sparse: three independent, tenant-scoped configuration tables with no relationships to each other (a group can appear in all three, but no table references another), and two dashed, non-enforced logical relationships to entities this service does not own, annotated with how each is actually enforced (§4.3, §9).
+
+```mermaid
+erDiagram
+    GROUP_DEPT_ROLE_MAPPINGS {
+        uuid id PK
+        uuid tenant_id "NOT NULL; logical ref to Core's tenants(id) — no local FK (cross-database, §4.3)"
+        text keycloak_group_name "NOT NULL; UNIQUE(tenant_id,keycloak_group_name) (uq_group_dept_role_mapping, GDRM-1)"
+        dept_role role_code "ENUM: preparator|reviewer|approver"
+        bigint record_version
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    GROUP_TENANT_ROLE_MAPPINGS {
+        uuid id PK
+        uuid tenant_id "NOT NULL; logical ref to Core's tenants(id) — no local FK"
+        text keycloak_group_name "NOT NULL; UNIQUE(tenant_id,keycloak_group_name) (uq_group_tenant_role_mapping, GTRM-1)"
+        tenant_role role_code "elevated only: tenant_owner|tenant_admin|tender_admin (chk_gtrm_no_member, GTRM-6)"
+        bigint record_version
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    GROUP_DEPT_MAPPINGS {
+        uuid id PK
+        uuid tenant_id "NOT NULL; logical ref to Core's tenants(id) — no local FK"
+        text keycloak_group_name "NOT NULL; part of UNIQUE(tenant_id,keycloak_group_name,department_id) (uq_group_dept_mapping, GDM-1)"
+        uuid department_id "logical ref to the Catalog Service's departments(id) — cross-*service*, validated at write time via gm:departments (§6, GM-D3)"
+        bigint record_version
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    PROCESSED_EVENTS {
+        uuid event_id PK "consumer-idempotency ledger for tenant-lifecycle-groupmap-q; not tenant-scoped, no FK (§7.1). uuid, not text — a deliberate, documented departure from the text-shaped convention other IAM consumers use, since this service's event ids are always validated UUIDs before reaching this store"
+        text consumer PK
+        timestamptz processed_at "8-day retention"
+    }
+```
+
+**Uniqueness constraints in the ERD**, following `org_membership_lld_5.md`'s own annotation convention (§4 there): each table's domain uniqueness key is noted in its leading unique column's comment above, naming the backing index and invariant. All three tables carry **no `deleted_at`** — they are tenant configuration, not audit-retained membership data (P15-3/P29-3), so their unique constraints are ordinary full `UNIQUE`s, not the partial (`WHERE deleted_at IS NULL`) pattern Core's own soft-deletable tables require.
+
+### 4.1 Extensions and enums
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pgcrypto;   -- gen_random_uuid()
+
+-- dept_role and tenant_role are LOCAL copies of Core's own ENUMs (org_membership_lld_5.md §4.1),
+-- not shared types across a database boundary — Postgres ENUMs cannot be referenced cross-database.
+-- Keeping the value sets byte-identical to Core's is a documentation obligation this LLD carries
+-- (§9.4), not something the database itself can enforce across the two schemas.
+CREATE TYPE dept_role   AS ENUM ('preparator', 'reviewer', 'approver');
+CREATE TYPE tenant_role AS ENUM ('tenant_owner', 'tenant_admin', 'tender_admin', 'member');
+  -- 'member' is retained in the local ENUM only so this table's CHECK constraint (chk_gtrm_no_member)
+  -- can express "not member" naturally; a group_tenant_role_mappings row can never actually carry it
+  -- (GTRM-6). This mirrors Core's own rationale for keeping 'member' in tenant_role at all (§16 A29
+  -- there): the derived value and the mappable domain share one ENUM so no second type is needed.
+```
+
+**Cross-database ENUM drift is a real, unenforced risk, stated explicitly rather than left implicit.** If Core ever adds a fourth elevated `tenant_role` value (or `dept_role` gains a fourth rung) without a corresponding migration here, `group_tenant_role_mappings`/`group_dept_role_mappings` would simply be unable to represent a mapping to the new value — a silent capability gap, not a runtime error, until someone tries to `PUT` a mapping using it and gets a Postgres `invalid input value for enum` error. This is tracked as **GM-Q5** (§16) rather than solved with a shared-schema mechanism Postgres does not offer across databases.
+
+### 4.2 Tables
+
+#### 4.2.1 `group_dept_role_mappings`
+
+```sql
+CREATE TABLE group_dept_role_mappings (
+  id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id           uuid NOT NULL,
+  keycloak_group_name text NOT NULL CHECK (keycloak_group_name <> ''),
+  role_code           dept_role NOT NULL,   -- 'preparator' | 'reviewer' | 'approver'
+  record_version      bigint NOT NULL DEFAULT 1,
+  created_at          timestamptz NOT NULL DEFAULT now(),
+  updated_at          timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT uq_group_dept_role_mapping UNIQUE (tenant_id, keycloak_group_name),
+  CONSTRAINT group_dept_role_mappings_record_version_positive CHECK (record_version > 0)
+);
+CREATE INDEX idx_gdrm_tenant ON group_dept_role_mappings (tenant_id);
+-- Case-insensitive lookup backing GM-I1's resolution and GM-2's reconcile diff.
+CREATE INDEX idx_gdrm_tenant_group_lower
+  ON group_dept_role_mappings (tenant_id, lower(keycloak_group_name));
+```
+
+`fk_gdrm_tenant` (the FK to `tenants(id)` on `ON DELETE CASCADE`) **cannot** be carried over as a DB FK — `tenants` is Core's table, in Core's database. This is the one genuinely new FK-loss this service introduces (not called out explicitly in ADR-0007, since the ADR's FK-loss discussion focuses on `departments`/`plans`/`tender_acl_entries`'s cross-table references, but it applies identically here and to every tenant-scoped table in this service). Mitigation: tenant-deletion cascade becomes an **explicit event-driven cleanup** — this service subscribes to the same tenant-lifecycle relay Core already emits internally (see §7.1) and hard-deletes its own rows for an offboarded tenant on that signal, rather than relying on a cross-database `ON DELETE CASCADE`.
+
+#### 4.2.2 `group_tenant_role_mappings`
+
+```sql
+CREATE TABLE group_tenant_role_mappings (
+  id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id           uuid NOT NULL,
+  keycloak_group_name text NOT NULL CHECK (keycloak_group_name <> ''),
+  role_code           tenant_role NOT NULL,   -- local copy of the ENUM; 'member' excluded
+  record_version      bigint NOT NULL DEFAULT 1,
+  created_at          timestamptz NOT NULL DEFAULT now(),
+  updated_at          timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT uq_group_tenant_role_mapping UNIQUE (tenant_id, keycloak_group_name),
+  CONSTRAINT chk_gtrm_no_member CHECK (role_code <> 'member'),
+  CONSTRAINT group_tenant_role_mappings_record_version_positive CHECK (record_version > 0)
+);
+CREATE INDEX idx_gtrm_tenant ON group_tenant_role_mappings (tenant_id);
+-- Case-insensitive lookup backing GM-I1's resolution and GM-5's reconcile diff.
+CREATE INDEX idx_gtrm_tenant_group_lower
+  ON group_tenant_role_mappings (tenant_id, lower(keycloak_group_name));
+```
+
+Same cross-database FK loss as §4.2.1, same mitigation. `chk_gtrm_no_member` is unchanged and remains the DB backstop against mapping a group to the derived `member` role.
+
+#### 4.2.3 `group_dept_mappings`
+
+```sql
+CREATE TABLE group_dept_mappings (
+  id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id           uuid NOT NULL,
+  keycloak_group_name text NOT NULL CHECK (keycloak_group_name <> ''),
+  department_id       uuid NOT NULL,    -- now a cross-*service* reference, not a cross-table FK
+  record_version      bigint NOT NULL DEFAULT 1,
+  created_at          timestamptz NOT NULL DEFAULT now(),
+  updated_at          timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT uq_group_dept_mapping UNIQUE (tenant_id, keycloak_group_name, department_id),
+  CONSTRAINT group_dept_mappings_record_version_positive CHECK (record_version > 0)
+);
+CREATE INDEX idx_gdm_tenant ON group_dept_mappings (tenant_id);
+-- Case-insensitive lookup backing GM-I1's resolution and GM-4's reconcile diff.
+CREATE INDEX idx_gdm_tenant_group_lower
+  ON group_dept_mappings (tenant_id, lower(keycloak_group_name));
+```
+
+`fk_gdm_department` (the FK to the now-externally-owned `departments(id)`) is the FK ADR-0007 explicitly discusses: **"a genuine new cross-service dependency between the two new services"** (Catalog and Group Mapping). It is replaced by an application-level check against this service's own `gm:departments` cache (§6), sourced from the Catalog Service's `GET /internal/departments` (Document 2 §7.1) — exactly mirroring how Core replaces its own lost `fk_td_department`.
+
+#### 4.2.4 Data ownership summary
+
+| Table | System of record | Read path | Write path | Backward-compat plan |
+|---|---|---|---|---|
+| `group_dept_role_mappings` | **Group Mapping Service** (was Core) | GM-1 (public), GM-I1 resolution call (internal, for I-10) | GM-2 (`tenant_admin`/`owner`) | GM-1/GM-2 request/response shapes byte-identical to old P-14/P-15 |
+| `group_tenant_role_mappings` | **Group Mapping Service** (was Core) | GM-6 (new public GET), GM-I1 | GM-5 (`tenant_admin`/`owner`) | GM-5 shape identical to old P-29; GM-6 is genuinely new (closes a pre-existing documentation gap, not a behaviour change) |
+| `group_dept_mappings` | **Group Mapping Service** (was Core) | GM-3 (public), GM-I1 | GM-4 (`tenant_admin`/`owner`) | GM-3/GM-4 shapes byte-identical to old P-16/P-17 |
+
+### 4.3 Row-Level Security
+
+Ported verbatim from the O&M LLD's §4.3, since this is the one extraction wave where the source data was already RLS-protected and stays that way:
+
+- All three tables run under `ENABLE ROW LEVEL SECURITY` + `FORCE ROW LEVEL SECURITY`, default-deny (`REVOKE ALL FROM PUBLIC`), and a `tenant_isolation` policy keyed on `app.tenant_id` — identical mechanism, new database.
+
+```sql
+ALTER TABLE group_dept_role_mappings   ENABLE ROW LEVEL SECURITY;
+ALTER TABLE group_tenant_role_mappings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE group_dept_mappings        ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE group_dept_role_mappings   FORCE ROW LEVEL SECURITY;
+ALTER TABLE group_tenant_role_mappings FORCE ROW LEVEL SECURITY;
+ALTER TABLE group_dept_mappings        FORCE ROW LEVEL SECURITY;
+
+REVOKE ALL ON group_dept_role_mappings   FROM PUBLIC;
+REVOKE ALL ON group_tenant_role_mappings FROM PUBLIC;
+REVOKE ALL ON group_dept_mappings        FROM PUBLIC;
+
+CREATE POLICY tenant_isolation ON group_dept_role_mappings
+  FOR ALL
+  USING      (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+  WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+-- identical FOR ALL ... USING ... WITH CHECK policy on group_tenant_role_mappings and group_dept_mappings.
+
+-- processed_events is NOT tenant-scoped (operational table) → no RLS,
+-- accessed only by the tenant-lifecycle consumer using the service role.
+```
+
+The `missing_ok = true` flag on `current_setting('app.tenant_id', true)` is the same fail-closed mechanism `iam-lld-user-profile v1.md` §4.3 documents: an unset GUC evaluates to `NULL` on a session's *first* reference to `app.tenant_id`, and `tenant_id = NULL::uuid` is always false, so the policy denies all rows rather than exposing every tenant's rows. **The `NULLIF(..., '')` wrapper is required beyond that base mechanism**, not merely defensive: Postgres registers a session-level placeholder for an unrecognized custom GUC on its first use, defaulting to `''` (empty string) — not `NULL` — for every *later* transaction on that same pooled connection that also forgets to bind it, which is exactly the connection-reuse pattern PgBouncer's transaction pooling mode produces. Without `NULLIF`, that `''` value fails the `::uuid` cast outright (`invalid input syntax for type uuid`, an error, not a fail-closed empty result) rather than comparing as `NULL`. `NULLIF(current_setting(...), '')` normalizes both the never-set and reverted-to-empty cases to `NULL` before the cast, so a missing GUC always fails closed instead of erroring — proven necessary by `TestRLS_NoGUCLeakageAcrossPooledConnection`. This service does not additionally implement a `rls_violation_log`/`rls_check_tenant()` SECURITY DEFINER wrapper the way User Profile does — three small, low-write-volume configuration tables do not carry the same forensic-logging case a user-identity table does, and this is tracked as a deliberate scope reduction (**GM-D8**, §19), not an oversight.
+
+- The `app.tenant_id` GUC is bound **transaction-locally** (`SET LOCAL` semantics) on every checkout, under PgBouncer transaction pooling, exactly mirroring RLS-6's pooled-reuse safety argument — this service reuses `platform-pgcommon`'s `GUCSetFromContext`, not a reimplementation (§3.3.2).
+- A missing or malformed GUC yields zero rows on read and permits no writes (RLS-2's fail-closed posture, unchanged).
+- Cross-tenant administrative access (if ever needed for support tooling) goes through a `group_mapping_migrator`-equivalent role with `BYPASSRLS`, never the application role.
+- Internal routes (`GM-I1`) are mesh-only, mTLS-authenticated, no external ingress — the same `/internal/*` boundary as every other IAM internal route, and GM-I1 additionally runs under the **target tenant's** `x-tenant-id` GUC (mirroring IAPI-3's "internal routes are trusted for authentication, never exempt from tenant isolation" rule) — Core's I-10 call carries the tenant it is resolving for, and this service's RLS policy still applies to that call exactly as it would to a tenant-facing request.
+
+**Invariant: `tenant_id` is never `NULL` on any of the three tables.** All three declare `tenant_id uuid NOT NULL`, mirroring `iam-lld-user-profile v1.md` §4.3's identical invariant and for the identical reason: a nullable `tenant_id` would make `tenant_id = app_tenant` evaluate to `NULL` rather than `false` on a mismatched row, which Postgres still treats as "does not satisfy `USING`" (so RLS stays fail-closed) but which would mask a data-integrity bug — an INSERT that somehow produced a `NULL` tenant should be rejected at the column level, not silently hidden by RLS.
+
+### 4.4 Migrations
+
+Migrations live in `migrations/` (repo root, not under `internal/`) and run via the external `golang-migrate/migrate` CLI (image `migrate/migrate:v4.17.1`) as a distinct pre-deploy/CI step — `docker-compose.yml`'s dedicated `migrate` service (`migrate -path=/migrations -database=$DATABASE_MIGRATION_URL up`) and the `Makefile`'s `migrate-up`/`migrate-down` targets, never invoked by the application binary itself at startup. `platform-pgcommon`'s `pkg/migrate.Runner` is not used by this service (§3.3.2). The initial migration set creates all three tables, their RLS policies, and their indexes in one release (the Wave-2 "Expand" step, §18); there is no legacy-schema baggage to migrate away from, since these tables' DDL is a byte-for-byte carry-over from `org_membership_lld_5.md` (§4.2), not a redesign.
+
+**RLS safety during migrations**, mirroring `iam-lld-user-profile v1.md` §4.4: `FORCE ROW LEVEL SECURITY` overrides ownership bypass, so the migrator role would otherwise be blocked by its own policies on any migration step that needs to read across tenants (e.g. the one-time export/replication load described in §18 step 1). The migrator role is therefore granted `BYPASSRLS` explicitly and narrowly:
+
+```sql
+-- Granted only to the migrator role, never to the application role.
+ALTER ROLE group_mapping_migrator BYPASSRLS;
+```
+
+**CI verification** (mirroring MIG-4/MIG-5 and `iam-lld-user-profile v1.md` §4.4's post-migration check verbatim): every migration to this service's schema is checked for `rowsecurity = true AND forcerls = true` on all three tables, and the application DB role is checked for the *absence* of `BYPASSRLS`:
+
+```sql
+-- CI verification: fails if the app role has BYPASSRLS or if RLS is disabled on any table.
+SELECT rolname, rolbypassrls FROM pg_roles
+WHERE rolname = 'group_mapping_app' AND rolbypassrls = true;
+-- must return 0 rows
+
+SELECT tablename, rowsecurity, forcerls FROM pg_tables
+WHERE schemaname = 'public'
+  AND tablename IN ('group_dept_role_mappings','group_tenant_role_mappings','group_dept_mappings')
+  AND (rowsecurity = false OR forcerls = false);
+-- must return 0 rows
+```
+
+If either query returns rows the migration pipeline fails and the deploy is blocked. The canonical RLS integration-test suite these checks feed is given in full in §14.5.
+
+### 4.5 Triggers — `updated_at` and optimistic-lock version
+
+`updated_at` and `record_version` are maintained by the database, not by application code, so every write path — including a rare direct/operator `UPDATE` — keeps them correct, mirroring `iam-lld-user-profile v1.md` §4.5's `touch_row()` pattern exactly. This is new content as of this revision: the three tables' DDL (§4.2) has declared these columns since v1.0, but no trigger enforcing them had been written down until now.
+
+```sql
+CREATE OR REPLACE FUNCTION touch_row() RETURNS trigger AS $$
+BEGIN
+  NEW.updated_at := now();
+  NEW.record_version := OLD.record_version + 1;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+-- WHEN guard: skip no-op UPDATEs entirely (no updated_at move, no version bump) —
+-- relevant here because GM-2/GM-4/GM-5's full-replacement reconcile (§5.4) issues an
+-- upsert for every row present in the request body, including rows whose values are
+-- unchanged from the prior call; without this guard every reconcile would churn
+-- every unchanged row's updated_at/record_version, which is misleading in audit logs.
+CREATE TRIGGER trg_touch_gdrm BEFORE UPDATE ON group_dept_role_mappings
+  FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION touch_row();
+CREATE TRIGGER trg_touch_gtrm BEFORE UPDATE ON group_tenant_role_mappings
+  FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION touch_row();
+CREATE TRIGGER trg_touch_gdm  BEFORE UPDATE ON group_dept_mappings
+  FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION touch_row();
+```
+
+As noted in §11.2/§17, `record_version` is **not** a client-supplied concurrency token for this service's writes — GM-2/GM-4/GM-5 are full-replacement reconciles, not single-row `PATCH`es gated by a caller-provided version (§9.1). The trigger's role here is purely to keep the column correct for audit/observability purposes, not to back an optimistic-lock check the API contract never asks for.
+
+---
+
+## 5. API Contract
+
+### 5.1 Conventions
+
+Identical to every sibling service (`org_membership_lld_5.md` §5.1, `iam-lld-user-profile v1.md` §5.1): JSON request/response bodies, `gincommon.ErrorResponse` for every non-2xx (§17), UUIDs as lowercase-hyphenated strings, timestamps as RFC 3339 in UTC. GM-2/GM-4/GM-5 share one shape family — `{ "mappings": [ {...} ] }` — a **full-replacement reconcile**: the body is the tenant's entire desired mapping set for that table, not an incremental patch (§9.2). GM-1/GM-3/GM-6 return the mirror-image read shape, `{ "mappings": [ {...} ] }`, with the same per-row fields. GM-I1 is the one endpoint with a distinct shape, since it resolves *across* all three tables for a caller-supplied group set rather than reading one table for a tenant (§8.1).
+
+### 5.2 Authorization rules per route
+
+| Route | Roles | Enforcement |
+|---|---|---|
+| GM-1, GM-3, GM-6 (`GET .../group-mappings/*`) | `tenant_admin`, `owner` | `rc.Roles` check in the handler, mirroring §3.3.1's stated non-use of the `gincommon` RBAC layer, **and** `rc.TenantID` must equal the `:id` path parameter (**GM-D9**, §19; amended 2.1 — see revision history) |
+| GM-2, GM-4, GM-5 (`PUT .../group-mappings/*`) | `tenant_admin`, `owner` | Same mechanism, including the `rc.TenantID` == `:id` check; write additionally gated by RLS's `WITH CHECK` on the target tenant (§4.3) |
+| GM-I1 (`POST /internal/tenants/:id/group-resolution`) | mesh-only, mTLS | No JWT/role check at all, and **no** `rc.TenantID` comparison — trust boundary is the service mesh itself, identically to every other `/internal/*` route in this stack (§10.2); RLS still applies under the target tenant's GUC (§4.3) |
+
+There is no route in this service reachable by a plain `member` — every public endpoint is tenant-admin-tier configuration, consistent with §2.1's framing that this is administrative tooling, not a user-facing surface.
+
+**GM-D9 (2.1 amendment):** the role check alone does not stop a `tenant_admin` for tenant A from acting on tenant B's mappings — nothing before this amendment compared the caller's *own* tenant to the tenant named in the URL. RLS enforces isolation once it is given a tenant id, but it has no way to know whether that id legitimately belongs to the caller; that verification has to happen in the application layer, before the GUC is ever bound. GM-1..GM-6 now require `rc.TenantID` (the gateway-verified `x-tenant-id`) to equal `:id`, denying with `403 forbidden` on a mismatch — the same status and code as a role failure, so the response never discloses which check failed. GM-I1 is deliberately excluded: it has no per-caller "own tenant" concept (§10.2's mesh trust boundary), so there is nothing to compare.
+
+### 5.3 Endpoint catalogue
+
+| ID (new) | Old ID | Method & path | Auth | Notes |
+|---|---|---|---|---|
+| GM-1 | P-14 | `GET /api/v1/tenants/:id/group-mappings/department-roles` | `tenant_admin`/`owner` | Unchanged |
+| GM-2 | P-15 | `PUT /api/v1/tenants/:id/group-mappings/department-roles` | `tenant_admin`/`owner` | Unchanged — full-replacement reconcile (P15-1..P15-5 invariants transfer verbatim) |
+| GM-3 | P-16 | `GET /api/v1/tenants/:id/group-mappings/departments` | `tenant_admin`/`owner` | Unchanged |
+| GM-4 | P-17 | `PUT /api/v1/tenants/:id/group-mappings/departments` | `tenant_admin`/`owner` | Unchanged — same full-replacement model |
+| GM-5 | P-29 | `PUT /api/v1/tenants/:id/group-mappings/tenant-roles` | `tenant_admin`/`owner` | Unchanged — `400 invalid_role` on `role_code='member'` (P29-5/GTRM-6 transfer verbatim) |
+| GM-6 | *(new)* | `GET /api/v1/tenants/:id/group-mappings/tenant-roles` | `tenant_admin`/`owner` | **New** — closes the documented P-15/P-17-vs-P-29 asymmetry (ADR-0007 Action Item 2: "P-29 has no corresponding GET"). Shape mirrors GM-1/GM-3 exactly. |
+| GM-I1 | *(new)* | `POST /internal/tenants/:id/group-resolution` | mesh-only (Core, I-10 caller) | Consolidated resolution call — see §8.1 |
+
+### 5.4 Key endpoint specifications
+
+#### GM-I1 — `POST /internal/tenants/:id/group-resolution`
+
+Replaces the three independent local `SELECT`s I-10 used to issue against Core's own Postgres with a single call. Detailed in full, including the sequence diagram, in §8.1. Request/response shapes:
+
+```jsonc
+// Request
+POST /internal/tenants/{tenant_id}/group-resolution
+{ "groups": ["senior-engineers", "Tender-Admins"] }
+
+// Response
+{
+  "dept_mappings":        [ { "keycloak_group_name": "senior-engineers", "department_id": "engr-uuid" } ],
+  "dept_role_mappings":   [ { "keycloak_group_name": "senior-engineers", "role_code": "reviewer" } ],
+  "tenant_role_mappings": [ { "keycloak_group_name": "Tender-Admins",   "role_code": "tender_admin" } ]
+}
+```
+
+A pure, side-effect-free read across all three tables for the given group set. Empty arrays are returned for any dimension with no match (never `null`, mirroring I8-4's normalization convention elsewhere in this stack).
+
+#### GM-2 — `PUT /api/v1/tenants/:id/group-mappings/department-roles`
+
+```jsonc
+{ "mappings": [ { "keycloak_group_name": "senior-engineers", "role_code": "reviewer" } ] }
+```
+
+**Invariants** *(GM-4, against `group_dept_mappings`, and GM-5, against `group_tenant_role_mappings`, follow the identical model — restated per-table only where they diverge)*:
+
+| # | Invariant |
+|---|---|
+| P15-1 | `PUT` is a **full-replacement reconcile**: after a successful call the tenant's `group_dept_role_mappings` **exactly match the request body** — no more, no less. |
+| P15-2 | Mappings **present** in the request are **inserted or updated** by `(tenant_id, keycloak_group_name)` (upsert; GDRM-1 keeps one role per group). |
+| P15-3 | Mappings **absent** from the request are **physically deleted** (`DELETE`) — `group_dept_role_mappings` has no `deleted_at` (it is configuration, not audit-retained). |
+| P15-4 | Changes affect **future JIT provisioning only** and do **not** modify existing `dept_memberships` (GDRM-4). Re-running JIT for a user is what re-derives memberships from the new mapping set. |
+| P15-5 | **No integration event is published** — the change is tenant-local configuration, persisted and **audit-logged locally** (§7.2). |
+
+#### GM-4 — `PUT /api/v1/tenants/:id/group-mappings/departments`
+
+Structurally identical to GM-2 against `group_dept_mappings`, plus one addition: every `department_id` in the request body is checked against this service's `gm:departments` cache (§6, GM-D3) before the reconcile commits. A `department_id` absent from the cache (or marked inactive) is rejected with `422 department_not_in_catalog` (§17); if the Catalog Service is unreachable and the cache is cold, the write fails closed with `503 catalog_service_unavailable` rather than accepting an unverifiable reference (§9.3).
+
+#### GM-5 — `PUT /api/v1/tenants/:id/group-mappings/tenant-roles`
+
+```jsonc
+{ "mappings": [ { "keycloak_group_name": "Tender-Admins", "role_code": "tenant_admin" } ] }
+```
+
+**Validation:** `role_code` must be one of the three **elevated** roles — a mapping to `member` is rejected with `400 invalid_role` (P29-5), because `member` is derived from active membership (TR-7), so `Employees → member` would grant nothing and JIT would try to write a `tenant_roles` row barred by `chk_tr_no_member`. `chk_gtrm_no_member` is the DB backstop (GTRM-6).
+
+| # | Invariant |
+|---|---|
+| P29-1..3 | Full-replacement reconcile, upsert-present/delete-absent, no `deleted_at` — identical to P15-1..3. |
+| P29-4 | Changing or removing a mapping here **never revokes** an already-granted `tenant_roles` row (GTRM-4) — it only changes how *future* JIT logins resolve. To remove a role a user already holds, use **P-28** (explicit admin action in Core), matching this LLD's established passive-trigger philosophy. |
+| P29-5 | **`role_code = 'member'` is rejected** (`400 invalid_role`); **no integration event is published** for the mapping change itself — any `tenant_roles` grant a *subsequent* JIT login produces still emits `TenantRoleGranted` normally (TR-4, GTRM-4), and that event belongs to the grant, not to this configuration change. |
+
+#### GM-1 / GM-3 / GM-6 — the three `GET` mirrors
+
+Each returns `{ "mappings": [...] }` for its table, filtered to the caller's tenant by RLS (§4.3), optionally served from `gm:mappings:{tenant}:local` (§6). No request body; no pagination — mapping-set sizes are bounded by a tenant's realistic Keycloak group count, not expected to require it.
+
+### 5.5 Status codes
+
+Standard semantics across all endpoints (shared with every sibling service via `gincommon.ErrorResponse`), **except `405`, which is Gin's own default response — a plain-text body (`"405 method not allowed"`), never the JSON envelope** (§17 notes this explicitly). The full error-code vocabulary is in §17.
+
+| Code | Meaning | Representative triggers in this service |
+|---|---|---|
+| 200 | OK | Every successful GM-1/3/6 read and GM-I1 resolution call |
+| 400 | Bad request | Malformed body; GM-5's `role_code='member'` (`invalid_role`); a request body over the 1 MiB cap (`maxBodySize` wraps POST/PUT/PATCH bodies in `http.MaxBytesReader`, which surfaces as a bind error — the same `400` path as any other malformed body, not a `413`) |
+| 401 | Unauthorized | GM-1..GM-6: no `RequestContext` resolvable (gateway didn't set `x-user-id`/`x-tenant-id`, or `gincommon.ProtectedMiddlewares`'s own `RequireAuth` already rejected the request before this service's checks even run), **or** (GM-D9) `x-tenant-id` is not a valid UUID — treated as a gateway misconfiguration, denied rather than guessed at, not a `403` |
+| 403 | Forbidden | GM-1..GM-6: caller lacks `tenant_admin`/`owner`, **or** (GM-D9) `rc.TenantID` does not equal the `:id` path parameter — `requireOwnTenant` rejects the mismatch before RLS ever binds a GUC, returning the identical `403 forbidden` a role failure would, so the response never discloses which check failed |
+| 405 | Method not allowed | Any registered path called with an unsupported HTTP verb (e.g. `DELETE` on `/department-roles`) — `engine.HandleMethodNotAllowed = true`, Gin's own default handler, distinguishing a wrong-verb request on a known path from a genuinely unknown route (`404`, which this service otherwise never returns) |
+| 415 | Unsupported media type | GM-2/GM-4/GM-5/GM-I1: a POST/PUT/PATCH request with a non-empty body whose `Content-Type` isn't `application/json` (`unsupported_media_type`) — `ShouldBindJSON` alone never checks `Content-Type`, so this is enforced by a dedicated `requireJSONContentType` middleware |
+| 422 | Unprocessable | GM-4's `department_not_in_catalog` |
+| 500 | Internal server error | An unrecognized/unhandled failure — including this service's own DB down or erroring mid-transaction — falls through to `internal_server_error` (§17); no domain error code maps a Postgres failure to 503 |
+| 503 | Unavailable | GM-4 only: the Catalog Service is unreachable and no cached validity answer was available (`catalog_service_unavailable`, §9.3) — the only trigger for this status code in this service |
+
+---
+
+## 6. Caching Design
+
+| Key | Owner | Value | TTL | Invalidated by |
+|---|---|---|---|---|
+| `om:grm:{tenant}` | **Core** (unchanged name, new source) | group→department-role mappings | 600 s (unchanged) | none actively pushed; TTL self-heals |
+| `om:gdm:{tenant}` | **Core** (unchanged name, new source) | group→department mappings | 600 s (unchanged) | same |
+| `om:gtrm:{tenant}` | **Core** (**new** — closes a gap, §19 GM-D4) | group→tenant-role mappings | 600 s | same |
+| `gm:departments` | **Group Mapping Service** (new, local) | department catalog, sourced from Catalog Service | 600 s | same TTL-only posture as Document 2's `om:departments` |
+| `gm:mappings:{tenant}:local` | **Group Mapping Service** (local, optional read-path optimization) | this service's own three mapping tables for GM-1/GM-3/GM-6 reads | 120 s | any GM-2/GM-4/GM-5 write for the tenant |
+
+### 6.1 Keys, values, TTLs
+
+The table above is exhaustive for this service. Two of the five keys (`om:grm`, `om:gdm`) are owned and populated by **Core**, not this service — they are listed here because this service is the origin their cache-miss path calls into (§8.1), and a reader auditing this service's cache footprint needs to see the full picture, not just the two keys this service's own Valkey instance holds.
+
+### 6.2 Resolution and local-read algorithm
+
+For GM-I1: a pure `SELECT` across all three tables for the caller-supplied group set — no write, and no `gm:departments` interaction of any kind. Department validity against `gm:departments` is a **write-time-only** check, enforced exclusively on GM-4 (§5.4, §9.2, GM-D3); GM-I1 returns whatever `group_dept_mappings` rows already exist without re-validating each `department_id` against the Catalog Service on every resolution call — re-checking on read would be both redundant (GM-4 already rejected any invalid reference at write time) and a latency cost this service's ≤50 ms p99 budget (§11.1) can't afford. For GM-1/GM-3/GM-6: check `gm:mappings:{tenant}:local` first; on a miss, read Postgres (RLS-scoped to the caller's tenant) and populate the key with a 120 s TTL.
+
+### 6.3 Invalidation
+
+`gm:mappings:{tenant}:local` is invalidated (`DEL`) by any successful GM-2/GM-4/GM-5 write for that tenant, so a tenant admin's own subsequent `GET` never observes a stale pre-write value. `gm:departments` is **TTL-only** — no active push from the Catalog Service on a department change (Document 2's own CAT-D3/CAT-D7 posture, carried over identically here as GM-D3). `om:grm`/`om:gdm`/`om:gtrm` are Core's own keys and are outside this service's invalidation authority; this service cannot push an eviction into Core's Valkey instance (§21.C.2 documents the manual-evict runbook for the one case this matters operationally).
+
+### 6.4 Cache failure mode
+
+**Cache-miss gap closed.** The O&M LLD's cache table documents `om:grm` and `om:gdm` but has no corresponding entry for `group_tenant_role_mappings`, even though the JIT flow (§8.2) issues a third `SELECT` against it on every resolution — meaning, as originally written, that third lookup was hitting Postgres on **every** JIT login, not just on a cache miss. This decomposition closes that latent gap by adding `om:gtrm` as a proper cache key with the same 600 s TTL and self-healing posture as its two siblings.
+
+**Stale-if-error fallback:** same pattern as Document 2 §8 — Core additionally holds a 24 h `om:grm:stale`/`om:gdm:stale`/`om:gtrm:stale` snapshot, served only when the primary key is expired *and* GM-I1's live call fails, so a Group Mapping Service outage degrades a JIT login to "resolve against the last known mapping set" rather than "fail the provisioning step outright" (§9.3, §9.5).
+
+---
+
+## 7. Event Architecture
+
+This is the one new service in the decomposition with a genuine (if narrow) inbound event-driven dependency — the tenant-offboarding cascade cleanup (§4.2.1, §8.4) — so, unlike Document 2's Catalog Service, this section carries real consumer-side mechanics, not just an explicit absence.
+
+### 7.1 Inbound — SQS consumer
+
+**Queue: `tenant-lifecycle-groupmap-q`** (subscribes to the same relay Core already emits internally for tenant hard-delete/GDPR-wipe; this is **not** a new event type invented for this service, it reuses Core's existing tenant-offboarding signal, narrowed by an SNS filter policy to the one event this service needs):
+
+| Event | State change driven in this service |
+|---|---|
+| `TenantOffboarded` (or the equivalent hard-delete/GDPR-wipe signal Core already emits internally, per the source LLD's tenant data-wipe trigger) | Cascade-delete this tenant's rows from `group_dept_role_mappings`, `group_tenant_role_mappings`, `group_dept_mappings` — the replacement for the lost `ON DELETE CASCADE` FK to `tenants(id)`, §4.2.1/§8.4 |
+
+**Mechanics, mirroring the platform-wide convention (HLD §9.3) exactly:**
+
+- **Idempotency:** this service carries its own `processed_events` table (identical shape to every other IAM consumer — composite PK `(event_id, consumer)`, `processed_at`, 8-day retention, batched-delete pruning) so a redelivered offboarding event is a no-op on replay.
+- **DLQ:** `tenant-lifecycle-groupmap-q-dlq`, `maxReceiveCount=5` — a message that fails processing five times moves to the DLQ for out-of-band handling, matching EVT-5's platform-wide convention.
+- **Ordering:** none required. A cascade-delete is idempotent and commutative with itself; this service has no multi-field projection to keep consistent — it only ever deletes rows for a tenant it will never hear from again.
+- **Failure/retry:** a processing failure (e.g. a transient DB error mid-cascade) nacks the message for standard SQS redelivery; the cascade-delete's idempotency (`DELETE ... WHERE tenant_id = $1`, safe to repeat) means a retry after a partial failure is safe.
+
+### 7.2 Outbound — SNS topics and event types
+
+**None.** Confirmed against the source LLD — P15-5/P29-5 both explicitly state "no integration event is published" for a group-mapping configuration change; the change is tenant-local configuration, audit-logged, never a bus event. This posture transfers unchanged: **this service never publishes to SNS, carries no outbox table, and runs no outbox-runner worker** (§3.3.3).
+
+A subsequent JIT login that resolves a mapping still produces `DepartmentMembershipGranted`/`DepartmentMembershipLevelChanged`/`TenantRoleGranted` — but those events belong to the *grant*, emitted by **Core**, not to this configuration change (GTRM-4/GDRM-4's own framing).
+
+### 7.3 AsyncAPI contract
+
+This service **does** need a minimal `api/asyncapi.yaml` — not for anything it produces (§7.2), but as a `receive`-only operation declaring its subscription to the tenant-offboarding event, mirrored against the producer's (Core's) own `send` operation, per the platform-wide convention that every subscription is declared as an AsyncAPI operation on both sides (source LLD §7.3.2). `schema-gov register`/`diff` have nothing to do here since this service defines no schema of its own, only consumes an existing one. **`schema-gov extract --check`/`schema-gov validate` are not currently wired into this repo's CI** for this `receive` declaration (no `.github/workflows/*.yml` step invokes `schema-gov`) — tracked as **GM-Q7** (§16) rather than left as a silent gap.
+
+### 7.4 AWS Glue Schema Registry and `platform-schemagov`
+
+Explicitly out of scope for this service, for the same structural reason §3.1/§3.3.3 already state: **there is no Glue client dependency, no schema version to register, and no entry this service owns in the Glue Schema Registry**, because a service that publishes zero events has no event schema to register, diff, or version. This is stated as an explicit, documented exemption rather than a silent gap — a future reader of this section should find this paragraph, not an unexplained absence next to every sibling LLD's substantial `platform-schemagov` integration writeup (`org_membership_lld_5.md` §7.3.1). The only Glue-adjacent fact relevant to this service is the receiving side of §7.3: `schema-gov validate` confirms this service's `receive` declaration matches the **existing** Glue-registered schema for the tenant-offboarding event — a read of the registry, never a write to it.
+
+### 7.5 Event invariants and audit
+
+Every GM-2/GM-4/GM-5 write is audit-logged locally, matching P15/P29's existing "audit-logged locally, no bus event" convention. The tenant-offboarding cascade-delete (§7.1) is itself logged (tenant ID, row counts deleted, triggering event ID) for operational traceability, distinct from the tenant-facing audit trail Core/Audit Log already own for the offboarding action itself.
+
+| # | Invariant |
+|---|---|
+| GM-EVT-1 | This service publishes **no** SNS events — no outbox table, no publisher wiring, mirroring CAT-EVT-1. |
+| GM-EVT-2 | This service consumes **exactly one** event type (the tenant-offboarding relay), via its own `processed_events` dedup ledger and a dedicated DLQ (`maxReceiveCount=5`). |
+| GM-EVT-3 | The tenant-offboarding cascade-delete is idempotent and requires no ordering guarantee — safe to redeliver, safe to retry after partial failure. |
+| GM-EVT-4 | A delayed or failed tenant-offboarding cleanup is never a live authorization risk (GM-FAIL-4) — Core has already stopped resolving against this tenant before this service's cascade runs. |
+| GM-EVT-5 | This service's `asyncapi.yaml` declares one `receive` operation and zero `send` operations — it is a pure event consumer, never a producer. |
+
+---
+
+## 8. Key Request Flows
+
+### 8.1 JIT resolution — consolidated call (GM-I1)
+
+Replaces the three independent local `SELECT`s I-10 used to issue against Core's own Postgres with a single call (request/response shapes in §5.4). This is a pure, side-effect-free read across all three tables for the given group set — functionally equivalent to Core's old three local queries, just served over the network.
+
+### 8.2 SAML/OIDC group assertion → JIT department + tenant-role assignment
+
+```mermaid
+sequenceDiagram
+    participant EventConsumer as Event Consumer
+    participant OrgMembership as Org & Membership (I-10, Core — unchanged owner)
+    participant Valkey as Core's Valkey (om: keyspace)
+    participant GroupMapping as Group Mapping Service
+    participant OrgDB as Core Postgres
+
+    EventConsumer->>OrgMembership: POST /api/v1/internal/tenants/:id/dept-memberships {user_id, groups:["senior-engineers","Tender-Admins"]}
+    OrgMembership->>Valkey: GET om:grm:{tenant}, om:gdm:{tenant}, om:gtrm:{tenant}
+    alt all three hit (600s TTL — steady state, the overwhelming majority of logins)
+        Valkey-->>OrgMembership: cached mapping sets
+    else any miss
+        OrgMembership->>GroupMapping: POST /internal/tenants/:id/group-resolution {groups[]}
+        GroupMapping-->>OrgMembership: {dept_mappings[], dept_role_mappings[], tenant_role_mappings[]}
+        OrgMembership->>Valkey: SET om:grm/om:gdm/om:gtrm TTL 600s
+    end
+    OrgMembership->>OrgDB: RunInTx: upsert dept_memberships per resolved (dept,role); insert tenant_roles per resolved tenant-role (ON CONFLICT DO NOTHING, additive-only)
+    OrgMembership->>OrgDB: COMMIT
+    OrgMembership->>Valkey: DEL om:memberships:{tenant}:{user}, DEL om:dept_members:{tenant}:{dept} (each affected dept)
+    OrgMembership-->>EventConsumer: 200 OK {assigned_depts[], granted_tenant_roles[]}
+    OrgMembership->>OrgDB: (outbox) DepartmentMembershipGranted/LevelChanged, TenantRoleGranted — unchanged emitter, unchanged events
+```
+
+**Everything downstream of the resolution call — the transaction, the upsert logic, the event-selection rule (grant vs. level-change vs. no-op), the additive-only tenant-role grant semantics — is byte-for-byte unchanged from the O&M LLD's §8.5.** The only thing this decomposition touches is *where the three `SELECT`s' data comes from*.
+
+### 8.3 Relationship with the login flow
+
+This service has **no direct relationship with the login flow itself** — it never sees a SAML assertion, a JWT, or a Keycloak event. Its only caller is Core's I-10 handler, which is itself only invoked by the Event Consumer after Keycloak has already authenticated the user and the Event Consumer has parsed the group assertion out of the federation response. This service is two hops removed from the login path: `Keycloak → Event Consumer → Core (I-10) → Group Mapping Service`.
+
+This distance is the structural reason the synchronous call in §8.2 is safe (expanded fully in §9.5): I-10 is not itself a login-blocking synchronous call from the user's perspective in the way I-8 is for every subsequent request — it is a background provisioning step the Event Consumer performs after the user's session already exists. A slow or failed resolution delays *when the user's department/role assignments take effect*, not *whether the user can log in*.
+
+### 8.4 Tenant-lifecycle cleanup flow
+
+Because `fk_gdrm_tenant`/`fk_gtrm_tenant`/`fk_gdm_tenant`'s `ON DELETE CASCADE` cannot survive the physical split (§4.2.1), this service subscribes to Core's tenant-offboarding signal (§7.1) and performs its own cascade delete of the three tables' rows for that tenant. This is an **asynchronous, eventually-consistent** cleanup — acceptable because these rows carry no authorization weight on their own (they are inert configuration once nothing resolves them, since I-10 in Core will have already stopped calling GM-I1 for an offboarded tenant's users) and because the same eventual-consistency posture already governs every other cross-service cleanup in this stack (e.g. the pending-invitations Keycloak-user cleanup reconciler, PI-9).
+
+---
+
+## 9. Concurrency, Consistency, and Failure Handling
+
+### 9.1 Optimistic concurrency
+
+**Not applicable in the form every sibling service uses it, and this is deliberate, not an oversight.** GM-2/GM-4/GM-5 are full-replacement reconciles (§5.1, §5.4) — the caller submits the tenant's entire desired mapping set, not a version-qualified edit to one row, so there is no client-supplied `record_version` concurrency token to check against. The `record_version` column on all three tables (§4.2) exists for update-tracking and audit consistency with the rest of this stack's DDL conventions (§4.5), not as a request-time concurrency gate. Two concurrent GM-2 calls for the same tenant simply produce a last-write-wins full reconcile, identically to any other full-replacement `PUT` in this platform (P15-1's own framing) — this is accepted because concurrent admin edits to the *same* tenant's group mappings are not an expected operational pattern, unlike concurrent membership writes from many end users.
+
+### 9.2 Idempotency strategy
+
+Two distinct idempotency stories, for the two distinct write surfaces this service has:
+
+- **GM-2/GM-4/GM-5 (HTTP writes):** the full-replacement reconcile is naturally idempotent — replaying an identical request produces the identical end state, and the `WHEN (OLD.* IS DISTINCT FROM NEW.*)` trigger guard (§4.5) means a replay that changes nothing does not even churn `updated_at`/`record_version`.
+- **The tenant-offboarding cascade-delete (§7.1):** idempotent by construction (`DELETE ... WHERE tenant_id = $1`), backed by the `processed_events` dedup ledger for observability, not correctness — a redelivered event is safe to reprocess even without the ledger, since a second `DELETE` against already-deleted rows is a no-op (GM-EVT-3).
+
+### 9.3 Failure scenarios
+
+| Scenario | Detection | Effect on this service | Effect on I-10 / Core |
+|---|---|---|---|
+| Group Mapping Service DB down | `/readyz` fails | `/readyz` itself reports `503`; a live GM-2/4/5 write or GM-1/3/6/I1 read that hits the DB failure instead gets `500 internal_server_error` (§5.5, §17) — no domain error code maps a Postgres failure to `503` | I-10 serves from `om:grm`/`om:gdm`/`om:gtrm` cache (600 s) then the 24 h stale-if-error fallback; only a login whose group set was never previously seen for that tenant (cold cache, no fallback available) is affected — its JIT provisioning is deferred, not the login itself |
+| Group Mapping Service fully down (pod-level) | Envoy circuit-breaker | n/a | Same as above |
+| GM-I1 call times out | Caller-side timeout (50 ms budget) | No effect on this service | Falls through to stale-if-error; if genuinely cold, I-10 returns `200` with an empty resolution set (no mappings applied) rather than blocking — §9.5's fail-open rationale |
+| Catalog Service unreachable during GM-4 write | Live validity check fails | GM-4 rejects with `503 catalog_service_unavailable` (fail-closed on writes — an admin can retry) | No effect — this is a write-path failure only |
+| Tenant-offboarding cleanup event missed/delayed | Consumer lag metric | Stale rows for an offboarded tenant persist longer than intended | No security impact — Core's I-10 has already stopped calling GM-I1 for that tenant's (deleted) users; the rows are inert, cleaned up on redelivery/reconciliation |
+
+**Fail-open vs. fail-closed decision for I-10 (ADR-0007 Action Item 4, resolved here): fail-open, with a bounded degradation.** If GM-I1 is unreachable and no cached or stale-if-error mapping set exists, I-10 completes the JIT department/role assignment with **whatever the resolution call returned** (an empty set, if nothing was available) rather than failing the whole SAML login. This mirrors the platform's existing precedent set by the Event Consumer's own JIT default — an incomplete JIT resolution has always been a recoverable, admin-correctable state, never a login blocker. A user who logs in during a Group Mapping Service outage still authenticates and still gets whatever memberships they already hold from a prior login. This is recorded as the closure of ADR-0007's Action Item 4.
+
+### 9.4 Consistency guarantees
+
+Every GM-2/GM-4/GM-5 write is a single `RunInTx` transaction covering the full upsert-present/delete-absent reconcile for one table — a caller never observes a partially-applied mapping set. There is no cross-table transaction: a GM-2 call touching `group_dept_role_mappings` and a concurrent GM-5 call touching `group_tenant_role_mappings` are independent, since the three tables have no relationship to each other (§4). Cross-service consistency (this service's rows vs. Core's `om:grm`/`om:gdm`/`om:gtrm` cache, and vs. this service's own `gm:departments` view of the Catalog Service) is **eventual, TTL-bounded**, never synchronous — stated explicitly as this service's consistency model, not left to be inferred from the cache tables in §6.
+
+### 9.5 Why synchronous I-10 lookups are acceptable, and identical patterns on I-8 would not be
+
+This is the central architectural argument for the entire Group Mapping extraction, so it is worth stating as its own comparison rather than leaving it distributed across §6–§8.
+
+| Dimension | I-8 (`GET /internal/users/:id/memberships`) | I-10 (`POST /internal/tenants/:id/dept-memberships`) |
+|---|---|---|
+| **Trigger** | Every authenticated request, on an AuthZ Enrichment cache miss | A SAML/OIDC login carrying a group assertion — a small fraction of authentication events, and only for tenants using federated SSO |
+| **Frequency** | Platform-wide hot path; HLD's own capacity model sizes this to ~500 RPS sustained | Bounded by login rate for SSO tenants only — orders of magnitude lower, and itself bounded by session lifetimes (SSO session 12h idle/24h max, so a given user re-triggers this at most a few times a day) |
+| **SLO budget** | 15 ms p99 cache-hit / **30 ms p99 cache-miss** — the tightest latency budget in the entire platform | Part of the federated-login flow's **800 ms p99 end-to-end** budget (HLD §3.4) — over 25× looser even on a cache miss |
+| **What a cache miss already costs today** | A four-table Postgres join, already budgeted at up to 30 ms | Three (now one consolidated) lookups against small, low-cardinality tenant-scoped tables — cheap regardless of where they run |
+| **What adding a network hop does** | Would consume the *entire* 30 ms budget in transit alone on some infrastructure, before any work is done — structurally incompatible with the SLO, which is exactly why this decomposition keeps every extracted table off I-8's join | Consumes at most ~6% of I-10's budget in the worst case (cache miss + Group Mapping Service call), and 0% in the common case (600 s TTL cache hit) |
+| **Failure consequence** | A failure here would mean AuthZ Enrichment cannot resolve a user's tenant/department/role context at all — the request is denied. This is why I-8 has **zero** new cross-service dependencies in this decomposition, full stop. | A failure here means one login's *new* group-based provisioning is deferred (§9.3, fail-open) — the user still authenticates, still gets their existing memberships, and the platform's steady-state authorization behaviour for every other user is completely unaffected |
+| **Blast radius of a dependency outage** | Would be platform-wide and immediate — every authenticated request, every tenant | Confined to federated-login users, for the specific window an outage overlaps with their login, and only affects *new* JIT grants, not existing access |
+
+**The structural reason these two paths can be held to such different standards is where each one sits relative to the request that depends on it.** I-8 *is* the authorization decision for the request in front of it, made under that request's own SLO. I-10 is a **side effect of a login that has already succeeded** — Keycloak has already issued the token, the user already has a session, by the time the Event Consumer even calls I-10. This is precisely the distinction ADR-0007 relies on when it states the extraction "has zero exposure to the 30 ms cache-miss SLO," and it is why the same synchronous-call pattern that would be an unconditional rejection on I-8 is a reasonable, bounded trade-off on I-10.
+
+| # | Invariant |
+|---|---|
+| GM-FAIL-1 | A Group Mapping Service outage never blocks a SAML/OIDC login. It can only delay or omit a *new* JIT department/tenant-role grant, which is always recoverable via a subsequent login or explicit admin action (P-10/P-28-equivalent). |
+| GM-FAIL-2 | GM-1/GM-3/GM-6 reads and GM-2/GM-4/GM-5 writes are ordinary tenant-scoped API calls with no cross-service dependency other than GM-4's write-time department-validity check — an admin-configuration outage is never a login-path outage. |
+| GM-FAIL-3 | This service's own cache (`gm:departments`) is advisory; its own Postgres is authoritative for the three mapping tables themselves. |
+| GM-FAIL-4 | Tenant-offboarding cleanup is eventually consistent and non-security-bearing — a delayed cleanup leaves inert rows, never a live authorization gap, because Core stops resolving against them the moment the tenant is gone. |
+
+---
+
+## 10. Security
+
+### 10.1 Tenant isolation — three layers
+
+Mirroring `org_membership_lld_5.md` §10.1's three-layer model: **Layer 1** (network) is §10.2 below; **Layer 2** (RLS) is §4.3 — every tenant-scoped table's `tenant_isolation` policy, keyed on the transaction-locally-bound `app.tenant_id` GUC; **Layer 3** (audit) is any `BYPASSRLS` cross-tenant read via the `group_mapping_migrator`-equivalent support role, which writes an audit event, never used by the application role itself.
+
+**Layer 0 (application, added GM-D9, 2.1):** Layer 2's GUC is only as trustworthy as the value bound into it, and for GM-1..GM-6 that value originates from the `:id` URL path parameter, not from the caller's own verified identity — RLS has no way to tell the difference between a legitimate same-tenant request and an authenticated caller pointing at someone else's tenant id. Layer 0 is the check, upstream of RLS, that the two must match (`rc.TenantID == :id`) before a request is allowed to bind any GUC at all. This layer did not exist prior to 2.1; see §5.2 and §10.4 for the specifics.
+
+### 10.2 Network isolation
+
+Internal routes (`GM-I1`) are mesh-only, mTLS-authenticated, no external ingress — the same `/internal/*` boundary as every other IAM internal route (§5.2). GM-1 through GM-6 sit behind the platform's standard authenticated ingress. GM-I1 additionally runs under the **target tenant's** `x-tenant-id` GUC (mirroring IAPI-3's "internal routes are trusted for authentication, never exempt from tenant isolation" rule) — Core's I-10 call carries the tenant it is resolving for, and this service's RLS policy still applies to that call exactly as it would to a tenant-facing request.
+
+### 10.3 Input validation
+
+`keycloak_group_name` is validated non-empty at the DB level (`CHECK (keycloak_group_name <> '')`, §4.2) and is otherwise treated as an opaque string — this service does not attempt to validate it against Keycloak's actual group namespace, since it has no Keycloak Admin API dependency (§3.1) and a mapping to a group that does not (yet, or ever) exist in Keycloak is harmless configuration, not a security issue (it simply never matches an assertion). `role_code` is validated against the local `dept_role`/`tenant_role` ENUM at the database level, with the `member`-rejection CHECK (`chk_gtrm_no_member`) as an additional backstop beyond the service-layer `400 invalid_role` check (§5.4). `department_id` is validated at GM-4 write time against the `gm:departments` cache (§6), not against a local FK — the one validation this service performs that crosses a service boundary rather than staying purely local.
+
+### 10.4 Authorization rules
+
+Restated from §5.2 in security-review form: every public write (GM-2/4/5) and read (GM-1/3/6) requires `tenant_admin` or `owner`, enforced in the handler layer against `rc.Roles`, **and** requires `rc.TenantID` to equal the `:id` path parameter being acted on (**GM-D9**, added 2.1 — closes a cross-tenant read/write gap that existed under the pre-2.1 role-only check); every internal route (GM-I1) requires mesh membership and mTLS, with no role check and no tenant-match check, because the trust boundary for `/internal/*` is the mesh itself, not a per-caller role or identity (§10.2). There is no route this service exposes that a plain `member` principal can reach, and there is no route reachable by a `tenant_admin`/`owner` of one tenant that resolves against another tenant's data.
+
+---
+
+## 11. Observability
+
+### 11.1 SLOs
+
+| SLO | Target | Source |
+|---|---|---|
+| GM-1/GM-3/GM-6 (tenant-admin reads), `gm:mappings:{tenant}:local` cache hit | 15 ms p99 | New — proposed for this LLD, mirroring Document 2's own cache-hit/cache-miss SLO split for a comparably simple read (`org_membership_lld_5.md` §11.1) |
+| GM-1/GM-3/GM-6, cache miss | 40 ms p99 | New |
+| GM-I1 (`POST /internal/tenants/:id/group-resolution`) | ≤50 ms p99 | Already stated in §8.1 |
+| GM-2/GM-5 (full-replacement reconcile writes, no downstream call) | 100 ms p99 | New — single-transaction upsert/delete reconcile, no synchronous outbound dependency (§3's dependency rule) |
+| GM-4 (full-replacement reconcile write, gated by the Catalog Service validity check, §6) | 150 ms p99 | New — includes headroom for Document 2's own ≤30 ms p99 cache-miss dependency on top of the base reconcile cost |
+| Availability | 99.9% monthly | Platform-wide default, reused by every sibling LLD |
+
+None of these figures existed in the source LLD for the tenant-admin-facing group-mapping endpoints. They are this document's own proposal, tracked as an open confirmation item (**GM-Q2**, §16).
+
+### 11.2 Metrics
+
+Prometheus scrape of this service's `/metrics` (platform-wide convention):
+
+- `http_requests_total{method, route, status_class, error_class}` — every GM-1 through GM-I1 call's terminal outcome. *(2.2, GM-D10)* `platform-gincommon`'s own instrument (`gincommon.ObservabilityMiddlewares`), not a service-specific `group_mapping_*` metric — `status_class` is bucketed ("2xx"/"4xx"/"5xx"), never the raw status code.
+- `http_request_duration_seconds{method, route, status_class, error_class}` — feeds the §11.1 SLOs directly. Same gincommon instrument.
+- `http_request_timeout_total{method, route}` — fires when `gincommon.TimeoutMiddleware`'s 15s deadline is hit before the handler responds.
+- `group_mapping_writes_total{mapping_type, result}` — three tables' upserts and deletes, split by GM-2/GM-4/GM-5.
+- `group_mapping_resolution_calls_total{result}` — GM-I1 call volume and outcome.
+- `group_mapping_cache_hit_ratio{key}` — this service's own `gm:departments`/`gm:mappings:{tenant}:local` caches (§6).
+- `group_mapping_tenant_offboarding_cascade_total{result}` — the §7.1 cascade-delete's outcome per processed `TenantOffboarded` event.
+- `pgcommon_query_total{operation, status}` / `pgcommon_query_duration_seconds{operation}` — `platform-pgcommon`'s own per-query instruments (§3.3.2's `Config.Tracer`).
+
+**No optimistic-lock-conflict metric is emitted, and this is deliberate** — see §9.1. **Consumer-side metrics this service does not itself emit:** `om:grm`/`om:gdm`/`om:gtrm` cache-miss rate and stale-if-error activation count are emitted by Core, not by this service.
+
+### 11.3 Tracing and logging
+
+OTel Go SDK, W3C Trace Context, identical convention to every sibling service (HLD §12.1) — a trace through this service typically shows `inbound.http → core.service.<use_case> → outbound.postgres → outbound.valkey (gm:* read/DEL)`, with an additional `outbound.catalog-service` hop appearing only on a GM-4 write that misses `gm:departments` (§6). Structured `slog` JSON logs, scraped to Loki, carry `trace_id`, `request_id`, `tenant_id` (this service, unlike Document 2's Catalog Service, is genuinely tenant-scoped, §10.1), and the `tenant_admin`/`owner` principal's `sub` for every GM-2/GM-4/GM-5 write (§7.5).
+
+### 11.4 Dashboards
+
+A "Group Mapping / JIT Config" Grafana folder: **Requests & Writes** (request rate/latency for GM-1 through GM-I1 by route, cache hit ratios); **JIT Resolution Health** (cross-service panel, sourced from Core's own metrics: `om:grm`/`om:gdm`/`om:gtrm` cache-miss rate and stale-if-error fallback activation count, GM-I1 latency/error rate as observed by the caller); **Tenant-Offboarding Cleanup** (`tenant-lifecycle-groupmap-q` consumer lag, DLQ depth, cascade-delete outcome).
+
+### 11.5 Alerts
+
+| Condition | Severity |
+|---|---|
+| This service's `/readyz` failing for > 5 minutes | SEV-2 |
+| GM-I1 error rate > 10% over 5 minutes | SEV-2 (§9.5's fail-open posture means no login is blocked, but every SSO tenant's cache-miss resolution is degraded simultaneously) |
+| Any consumer's stale-if-error fallback activating (`om:*:stale`) | SEV-3 |
+| Catalog Service unreachable during a GM-4 write, sustained > 15 minutes | SEV-3 |
+| `tenant-lifecycle-groupmap-q-dlq` depth > 0 | SEV-3 |
+
+---
+
+## 12. Configuration
+
+Configuration is a flat map of literal environment variable names (`deploy/helm/group-mapping/values.yaml`'s `env:`), not a nested `groupMappingConfig`-style structure — matching how `cmd/group-mapping/config.go` loads them via plain `os.Getenv` calls, one per field:
+
+```yaml
+# deploy/helm/group-mapping/values.yaml (excerpt)
+replicaCount: 2                      # §13.1
+env:
+  LOG_LEVEL: "info"
+  ENVIRONMENT: "production"
+  HTTP_PORT: "8080"
+  METRICS_PORT: "9090"
+  VALKEY_ADDR: "valkey.group-mapping.svc.cluster.local:6379"
+  CATALOG_SERVICE_BASE_URL: "http://catalog-service.catalog.svc.cluster.local:8080"
+  PG_BOUNCER_MODE: "true"            # §3.3.2/§4.3
+  SQS_QUEUE_URL: ""                  # tenant-lifecycle-groupmap-q (§7.1)
+  AWS_REGION: "us-east-1"
+  CONSUMER_CONCURRENCY: "4"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "otel-collector.observability.svc.cluster.local:4317"
+  OTEL_EXPORTER_OTLP_INSECURE: "true"
+  OTEL_TRACES_SAMPLER_RATIO: "1"
+# DATABASE_URL / VALKEY_PASSWORD come from envFromSecret, not this map.
+```
+
+Not everything is externalized this way: the Postgres pool's `MaxConns: 10` (§3.3.2), the SQS DLQ threshold `WithMaxReceiveCount(5)` (§7.1), and the `processed_events` retention window (8 days, §7.1) are all compiled Go constants in `cmd/group-mapping/main.go`, not Helm values — changing any of them today requires a code change and redeploy, not a config update. `gm:mappings:{tenant}:local`'s 120 s TTL and `gm:departments`' 600 s TTL (§6) are likewise compiled into the cache adapter, not externalized.
+
+Secrets: none beyond the standard RDS Postgres connection string — this service never calls Keycloak directly (§3.1), and its one outbound dependency (the Catalog Service, §6) is mesh-internal and mTLS-authenticated, not credentialed via a separate secret. Managed via the platform's existing External Secrets Operator convention. Configuration is validated at startup, failing fast on an invalid or missing required value.
+
+---
+
+## 13. Deployment and Scaling
+
+### 13.1 Topology
+
+Runs in the `iam` namespace alongside its sibling services, at 2 replicas (tracked as an open confirmation item, **GM-Q2**, §16), behind a Pod Disruption Budget. GM-I1 terminates no public ingress — mesh-only, mTLS-authenticated (§10.2); GM-1 through GM-6 sit behind the platform's standard authenticated ingress.
+
+### 13.2 Repository and package layout
+
+`yourorg/group-mapping-jit-config`, one-repo-per-microservice, following the identical Clean Architecture layout every sibling service uses (§3).
+
+### 13.3 Scaling triggers
+
+| Signal | Action |
+|---|---|
+| GM-I1 request rate exceeds what 2 replicas comfortably serve (bounded by SSO-tenant login rate) | Add replicas; no per-tenant sharding to rebalance — RLS provides logical isolation, not physical partitioning |
+| `gm:departments`/`gm:mappings:{tenant}:local` cache hit ratio drops sustained | Investigate Valkey health before adding replicas |
+| `tenant-lifecycle-groupmap-q` consumer lag grows sustained | Investigate SQS consumer throughput/DB contention on the cascade-delete path |
+| Sustained CPU/memory > 70% | Revisit replica count — indicates load beyond this document's MVP assumptions |
+
+### 13.4 Environments
+
+Dev, staging, and production follow the platform-wide isolation model. Staging seeds its own independent set of group-mapping rows and its own `tenant-lifecycle-groupmap-q` subscription, so destructive testing of the full-replacement reconcile and the tenant-offboarding cascade-delete never touches production data.
+
+---
+
+## 14. Testing Strategy
+
+This service's testing surface sits between Document 2's (no RLS, no real event consumer) and a full membership service's — it has RLS and a genuine event subscription, but no membership state and no outbound event of its own. Two properties are worth designing tests around specifically: the full-replacement reconcile semantics (§5.4, transferred verbatim from P15-1..5/P29-1..5) and the RLS/GUC bridge (§4.3), since it is genuinely new code, not a lifted pattern with an existing test suite to inherit.
+
+### 14.1 Unit tests
+
+Table-driven, `core/service` use cases tested against mocked repository interfaces. Coverage: the uniqueness/many-to-one invariants (GDRM-1/2, GTRM-1/2, GDM-1), the `chk_gtrm_no_member`-backed rejection of `role_code='member'` on GM-5, and the full-replacement reconcile's upsert-present/delete-absent logic for all three tables.
+
+### 14.2 Integration tests
+
+`testcontainers`-based (Postgres + Valkey, plus a local SQS-compatible container for §7.1's inbound consumer). Coverage: the full-replacement reconcile against real Postgres for all three tables, `gm:departments` cache population from a mocked Catalog Service response, and the tenant-offboarding cascade-delete consumer against a redelivered/duplicate event (confirming `processed_events` dedup).
+
+### 14.3 Contract tests
+
+**HTTP contract** (§5.3): every GM-1 through GM-I1 shape validated in CI against the byte-identical shapes §4.2.4 commits to relative to the old P-14/15/16/17/29 handlers. **AsyncAPI contract** (§7.3): this service's one `receive` declaration validated against Core's corresponding `send` declaration for the tenant-offboarding relay.
+
+### 14.4 End-to-end tests
+
+A single chain, run against staging: tenant admin configures a `group_dept_role_mappings` row (GM-2) and a `group_tenant_role_mappings` row (GM-5) → a federated SSO login carrying a matching group assertion triggers I-10 → I-10's cache miss calls GM-I1 → asserts the resulting `dept_memberships`/`tenant_roles` rows land in Core exactly as §8.2's sequence describes → a second login within the 600 s TTL window resolves entirely from Core's cache, with **zero** additional GM-I1 calls.
+
+### 14.5 RLS test cases (canonical)
+
+Mirroring `org_membership_lld_5.md`'s own canonical RLS suite, adapted to this service's tables and its own GUC bridge (§3.3.2/§4.3):
+
+```sql
+-- Case 1: Missing GUC → 0 rows
+RESET app.tenant_id;
+SELECT count(*) FROM group_dept_role_mappings;  -- expect: 0
+
+-- Case 2: Cross-tenant write rejected
+SET LOCAL app.tenant_id = 'aaaaaaaa-...';
+INSERT INTO group_dept_role_mappings (tenant_id, keycloak_group_name, role_code)
+VALUES ('bbbbbbbb-...', 'senior-engineers', 'reviewer');  -- expect: ERROR
+
+-- Case 3: group_dept_mappings — many-departments-per-group visibility
+SET LOCAL app.tenant_id = 'aaaaaaaa-...';
+SELECT count(*) FROM group_dept_mappings WHERE keycloak_group_name = 'senior-engineers';  -- expect: only tenant A's rows
+
+-- Case 4: group_tenant_role_mappings write with wrong tenant rejected
+SET LOCAL app.tenant_id = 'aaaaaaaa-...';
+INSERT INTO group_tenant_role_mappings (tenant_id, keycloak_group_name, role_code)
+VALUES ('bbbbbbbb-...', 'Tender-Admins', 'tender_admin');  -- expect: ERROR
+```
+
+**Case 5 — no cross-tenant GUC leak across a pooled connection** (mirroring RLS-6). Run against a pool pinned to **a single backend** (`MaxConns=1`, or a testcontainer PgBouncer in transaction mode) so the two transactions below are forced onto the **same** reused connection:
+
+```
+1. As tenant A: RunInTx { set app.tenant_id=A (is_local); INSERT a group_dept_role_mappings row for A } → COMMIT
+2. As tenant B: RunInTx { set app.tenant_id=B (is_local); SELECT count(*) FROM group_dept_role_mappings }
+   → assert count sees ONLY B's rows, ZERO of A's.
+3. As tenant B on the same backend, WITHOUT any GUC set (simulate a query that forgot to bind):
+   SELECT count(*) FROM group_dept_role_mappings → assert 0 (RLS-2 fail-closed), NOT A's leftover rows.
+4. Attempt, as B, an UPDATE of A's row by id → assert 0 rows affected.
+```
+
+CI also greps this service's codebase for a non-`LOCAL` `SET app.tenant_id` as a forbidden pattern, exactly as RLS-6 requires of Core.
+
+### 14.6 Migration tests
+
+Every migration in §18 is tested for forward-only application against a snapshot of the previous schema version, with each of the four Wave-2 cutover stages tested independently in staging before running against production.
+
+### 14.7 Chaos and failure-injection tests
+
+Two scenarios worth deliberately injecting: (1) a GM-I1 call failure coinciding with Core's `om:grm`/`om:gdm`/`om:gtrm` primary **and** stale-if-error cache both being empty — verified as part of Core's own chaos-testing surface, since the fail-open assertion in §9.3/§9.5 lives in I-10's code; and (2) a redelivered `TenantOffboarded` event arriving after this service's own cascade-delete has already completed for that tenant — confirming the `processed_events` dedup ledger makes the redelivery a true no-op.
+
+---
+
+## 15. GDPR, Data Lifecycle, and Compliance
+
+### 15.1 What PII actually passes through this service
+
+None directly. All three tables hold Keycloak group *names* (administrator-chosen configuration strings, e.g. `senior-engineers`, `Tender-Admins`), a department ID, and a role code — no `user_id`, no email, no name, no attribute describing an individual data subject. The `tenant_admin`/`owner` principal's identity is captured in this service's audit trail and structured logs (§11.3) for accountability — provenance metadata about who made a configuration change, not personal data this service holds *about* a data subject.
+
+### 15.2 This service's role in tenant offboarding and GDPR erasure
+
+Real, and narrow. Unlike Document 2's Catalog Service (no tenant-scoped row at all), this service **does** hold tenant-scoped rows, and they are exactly what §8.4's cascade-delete removes on a `TenantOffboarded` signal. The rows carry no PII (§15.1), so their removal is a data-hygiene and FK-loss-mitigation concern, not itself a privacy-erasure obligation — but the cascade still runs unconditionally on offboarding.
+
+### 15.3 Data residency
+
+All three tables live in the platform's single active region alongside every other IAM service's database. RLS is an isolation mechanism (§4.3, §10.1), not itself a residency mechanism; residency is governed by the platform-wide region-placement policy applied identically to every tenant-scoped IAM database.
+
+### 15.4 Retention schedule summary
+
+| Data | Retention | Owner |
+|---|---|---|
+| `group_dept_role_mappings`/`group_tenant_role_mappings`/`group_dept_mappings` rows | Until the tenant's offboarding cascade fires (§8.4); no independent pruning otherwise | This service |
+| `processed_events` dedup ledger | 8-day retention, batched-delete pruning (§7.1) | This service |
+| Audit-log entries for GM-2/GM-4/GM-5 writes and the tenant-offboarding cascade | Platform general-configuration-change retention tier (§7.5) | Audit Log service |
+| `gm:departments` / `gm:mappings:{tenant}:local` cache | 600 s / 120 s TTL, no durable retention (§6) | This service (Valkey) |
+
+---
+
+## 16. Open Questions and Sign-off Register
+
+Following the same classification convention as the sibling LLDs (Groups **A** — cross-document amendments, **B** — product/cross-team decisions to confirm, **C** — resolved, **D** — deferred), with items under the **GM-Q#** prefix, distinct from this document's decision register (**GM-D#**, §19). None of the items below blocks this document's "Approved for implementation" status.
+
+### Group A — Cross-document amendments
+
+**GM-Q1 — The `om:gtrm` cache-key addition (§6, GM-D4) is this document's proposal for code in Core's repository, not a confirmed Core commitment.** *(§6)* **Status: Proposed** — needs Core Org & Membership's confirmation before their cache-population code is implemented.
+
+**GM-Q6 — This §2.0 renumbering breaks Document 1's and Document 4's existing section-number cross-references into this document** *(revision history, above)*. **Status: Proposed** — needs a follow-up pass on `01-hld-delta-decomposition.md` and `04-tender-acl-service-lld.md` to repoint their "Document 3 §…" references at this document's new section numbers (or, preferably, at the stable `GM-D#`/`GM-EVT#`/`GM-FAIL#` IDs that survived the renumbering unaffected).
+
+### Group B — Product / cross-team decisions to confirm
+
+**GM-Q2 — Two-replica capacity sizing and the proposed §11.1 SLO figures are this document's own judgment, not confirmed by SRE.** *(§11, §13.1)* **Status: Proposed.**
+
+**GM-Q3 — The tenant-offboarding cascade-delete (§8.4/§7.1) has no monitoring-confirmed "cleanup complete" signal.** *(§7.1, §11.4)* **Status: Proposed** — needs agreement on whether a per-tenant cascade-completion audit-log entry is sufficient, or a dedicated reconciliation report is required.
+
+**GM-Q5 — Cross-database ENUM drift between this service's local `dept_role`/`tenant_role` copies and Core's own types has no automated detection.** *(§4.1)* **Status: Proposed** — needs agreement on whether a CI cross-repo check is worth building, or whether documentation-level discipline is accepted as sufficient given how rarely these ENUMs change.
+
+**GM-Q7 — §7.3 states `schema-gov extract --check`/`schema-gov validate` run in CI against this service's `receive` declaration; no `.github/workflows/*.yml` in this repo actually invokes `schema-gov`.** *(§7.3)* **Status: Proposed** — needs agreement on whether to add the missing CI steps (making the claim true) or accept that this service's one `receive`-only AsyncAPI operation isn't currently schema-gov-validated and leave it manually maintained.
+
+### Group D — Deferred decisions (not blocking implementation)
+
+**GM-Q4 — Active (push-based) invalidation of `gm:departments` on a Catalog Service department change.** *(§6, GM-D3)* Currently TTL-only. **Trigger:** revisit if the 600 s propagation window proves operationally painful for GM-4 writers.
+
+### Group C — Resolved (recorded for traceability)
+
+Decisions already made are tracked in **§19** as **GM-D1** through **GM-D8** and are not duplicated here.
+
+---
+
+## 17. Appendix — Error Taxonomy
+
+Every error response from this service uses the platform-wide `gincommon.ErrorResponse` shape, identical to every sibling service — **with one exception: `405 Method Not Allowed`.** It's Gin's own default `HandleMethodNotAllowed` response (`engine.HandleMethodNotAllowed = true`, `router.go`), which never routes through `respondError`/`gincommon.ErrorResponse` — the body is Gin's hardcoded plain-text `"405 method not allowed"`, not JSON and with no `code` field, so it's listed in §5.5 but has no corresponding row in the `code` table below.
+
+```jsonc
+{
+  "error": "invalid_role",
+  "status": 400,
+  "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "request_id": "req_01hz..."
+}
+```
+
+| `code` | HTTP | Meaning |
+|---|---|---|
+| `invalid_role` | 400 | GM-5 request contains `role_code = 'member'`, never assignable via a group mapping (P29-5/GTRM-6, DB-backstopped by `chk_gtrm_no_member`). |
+| `invalid_request` | 400 | Malformed request body — e.g. GM-I1's `groups[]` missing or not an array, or a mapping entry missing `keycloak_group_name`. |
+| `unauthorized` | 401 | No `RequestContext` resolvable, or (GM-D9) `x-tenant-id` is not a valid UUID — a gateway misconfiguration, not a caller error. |
+| `forbidden` | 403 | Caller lacks `tenant_admin`/`owner`, **or** (GM-D9) `rc.TenantID` doesn't equal the `:id` path parameter — both return the identical code/status so a caller cannot distinguish which check failed. |
+| `unsupported_media_type` | 415 | A POST/PUT/PATCH request with a non-empty body whose `Content-Type` isn't `application/json`. |
+| `department_not_in_catalog` | 422 | GM-4 write references a `department_id` not found (or not active) in `gm:departments` at write time (GDM-2/GM-D3). |
+| `optimistic_lock_conflict` | — | **Not applicable to this service** (§9.1, §11.2) — included here only to state the absence explicitly. |
+| `catalog_service_unavailable` | 503 | GM-4 write rejected because the live department-validity check (§6) could not reach the Catalog Service and no cached validity answer was available. |
+| `internal_server_error` | 500 | Unhandled failure — a DB error mid-transaction on a reconcile, or mid-cascade on the tenant-offboarding consumer. |
+
+No error code in this table has drifted from what §5 (API Contract), §8 (Key Request Flows), and §9 (Failure Handling) already state.
+
+---
+
+## 18. Migration Strategy
+
+Follows Document 1 §11/§19 Wave 2 at the cross-service level; table/endpoint detail here.
+
+1. **Expand.** Stand up Group Mapping Service and its `group_mapping` database, including the new `platform-pgcommon` RLS/GUC bridge (§3.3.2, §4.3). One-time export (or logical replication) of Core's current `group_dept_role_mappings`/`group_tenant_role_mappings`/`group_dept_mappings` rows. Core's tables and P-14 through P-29 handlers remain fully live throughout.
+2. **Refactor I-10 first, before cutting over the admin endpoints.** Deploy Core's I-10 handler to call GM-I1 (behind the `om:grm`/`om:gdm`/`om:gtrm` cache, sourced from the replicated copy in the new service) while GM-2/GM-4/GM-5 writes still land on **Core's** original tables (dual-write window). This order — refactor the *reader* before the *writer* — lets I-10's new call path be validated in production against real traffic before any admin write path changes at all.
+3. **Cut over writes.** Repoint GM-1 through GM-6 at the new service; Core's original P-14/15/16/17/29 handlers return `410 Gone` for one release. Replication is retired once monitoring confirms zero writes to Core's copies.
+4. **Contract.** Drop `group_dept_role_mappings`/`group_tenant_role_mappings`/`group_dept_mappings` from Core's schema; remove the retired handlers permanently (IDs never reused, matching the I-6/I-7 precedent).
+
+**Rollback:** reversible through the end of step 3 by repointing I-10 and the admin endpoints back at Core's still-live tables. Post-contract, rollback requires restoring from the pre-drop snapshot and replaying any Group-Mapping-Service-only writes since cutover.
+
+### Backward-compatibility summary
+
+| Table | New system of record | Read path | Write path | Backward-compat plan |
+|---|---|---|---|---|
+| `group_dept_role_mappings` | Group Mapping Service | GM-1, GM-I1 | GM-2 | Byte-identical GM-1/GM-2 shapes to P-14/P-15 |
+| `group_tenant_role_mappings` | Group Mapping Service | GM-6 (new), GM-I1 | GM-5 | GM-5 identical to P-29; GM-6 additive, no behaviour change to existing callers |
+| `group_dept_mappings` | Group Mapping Service | GM-3, GM-I1 | GM-4 | Byte-identical GM-3/GM-4 shapes to P-16/P-17; `fk_gdm_department` becomes a write-time cached validity check |
+
+---
+
+## 19. Decision Register
+
+| # | Decision |
+|---|---|
+| GM-D1 | This service requires a genuinely new RLS/GUC bridge (reusing `platform-pgcommon`), unlike Document 2's Catalog Service — the one piece of new infrastructure ADR-0007 calls out explicitly for this wave. |
+| GM-D2 | `fk_gdrm_tenant`/`fk_gtrm_tenant`/`fk_gdm_tenant`'s `ON DELETE CASCADE` is replaced by an asynchronous tenant-offboarding cleanup consumer, not a synchronous check — this FK loss is not discussed in ADR-0007 but follows directly from the physical split and is closed here rather than left implicit. |
+| GM-D3 | `fk_gdm_department` becomes a write-time-only cached validity check against the Catalog Service (via `gm:departments`) — not re-validated on every GM-I1 resolution read, since department-activation authority lives in Core's `tenant_departments`, which I-10 already re-checks when it upserts `dept_memberships`. |
+| GM-D4 | The `om:gtrm` cache key is added to close a latent gap in the source LLD, where `group_tenant_role_mappings` was queried on every JIT resolution with no corresponding cache entry (§6). |
+| GM-D5 | I-10's failure posture on a Group Mapping Service outage is **fail-open** (§9.3/§9.5), resolving ADR-0007 Action Item 4: a SAML login always completes; only the *new* JIT grant may be deferred. |
+| GM-D6 | The rollout order refactors I-10 (the reader) before cutting over the admin write endpoints (GM-2/4/5), so the new cross-service call path is validated against production JIT traffic before any admin-facing behaviour changes. |
+| GM-D7 | GM-6 (the new tenant-roles `GET`) is added in this service's own numbering, standing up the read endpoint the source LLD's own documentation gap flagged as missing, rather than retrofitting it into Core first and then moving it. |
+| GM-D8 | This service does **not** implement a `rls_violation_log`/`rls_check_tenant()` SECURITY DEFINER forensic-logging wrapper the way `iam-user-profile` does (§4.3) — a deliberate scope reduction for three small, low-write-volume configuration tables, not an oversight. |
+| GM-D9 | *(added 2.1)* GM-1..GM-6 require `rc.TenantID` (the gateway-verified caller identity) to equal the `:id` path parameter, in addition to the existing role check — closing a gap where the pre-2.1 design let any tenant's `tenant_admin`/`owner` read or write any *other* tenant's mappings, since RLS (§4.3) enforces isolation against whatever GUC it is given and cannot independently verify that the given tenant id belongs to the caller. Found by a post-implementation audit, not by design review; the fix is Layer 0 in the tenant-isolation model (§10.1) and is deliberately not applied to GM-I1, which has no per-caller "own tenant" concept (§5.2, §10.2). |
+| GM-D10 | *(added 2.2)* `router.go` adopts `gincommon.ObservabilityMiddlewares` (panic recovery, request-id, OTel HTTP span, correlation headers, Prometheus `http_*` metrics, structured logging) and `cmd/group-mapping/telemetry.go` adopts `gincommon.InitTracing` (OTLP/gRPC) — resolving a since-2.0 gap between §3.3.1's claim of "identical to every sibling service" and the actual hand-rolled middleware/tracing bootstrap that had existed since this service's first cut, kept specifically to avoid renaming the Prometheus metrics its own alerts depended on. The alert rewrite that had to accompany this closed that trade-off; see the 2.2 revision-history entry for the one precision loss (the 503-specific catalog-unavailable alert can no longer key on the exact status code, only `status_class="5xx"` scoped to its route). |
+
+---
+
+## 20. Appendix B — Glossary
+
+- **JIT provisioning** — the just-in-time creation/update of a user's department and tenant-level role assignments, triggered by a SAML/OIDC group assertion at login time and resolved via this service's three mapping tables (§8).
+- **Keycloak group** — an administrator-managed group name in the federated identity provider, asserted at login and matched against this service's `keycloak_group_name` columns; never itself a stored user identity (§15.1).
+- **Full-replacement reconcile** — the write model shared by GM-2/GM-4/GM-5: a `PUT` whose body is the tenant's *entire* desired mapping set for that table; rows present are upserted, rows absent are physically deleted, in one transaction (§4, §5.4).
+- **Additive-only grant** — the JIT resolution's tenant-role semantics (GTRM-4): a matched `group_tenant_role_mappings` row only ever grants a role in Core's `tenant_roles`, never revokes one; revocation requires an explicit admin action (P-28) in Core.
+- **`gm:departments`** — this service's own local cache of the Catalog Service's department catalog, consulted only at GM-4 write time (§6).
+- **`om:grm` / `om:gdm` / `om:gtrm`** — Core's consumer-side caches of this service's three mapping tables, populated via GM-I1 on a miss (§6). `om:gtrm` is new as of this extraction (GM-D4).
+- **Stale-if-error** — the 24-hour-TTL fallback cache key Core maintains for each of `om:grm`/`om:gdm`/`om:gtrm`, served only when the primary key has expired **and** a live GM-I1 call fails (§6, §9.3).
+- **GUC bridge** — the `platform-pgcommon`-provided mechanism binding `app.tenant_id` transaction-locally via `SET LOCAL`, safe under PgBouncer transaction pooling; the one genuinely new piece of infrastructure this wave builds (§3.3.2, §4.3, GM-D1).
+- **Cascade-delete (tenant-offboarding)** — this service's asynchronous, idempotent removal of a tenant's rows from all three mapping tables on a `TenantOffboarded` signal, replacing the cross-database `ON DELETE CASCADE` FK loss (§4.2.1, §7.1, §8.4).
+- **Document 1 / Document 2 / Document 3 / Document 4** — this decomposition's own shorthand: Document 1 is `01-hld-delta-decomposition.md`; Document 2 is the Catalog / Admin Config Service LLD (Wave 1); Document 3 is this document (Wave 2); Document 4 is the Tender ACL Service LLD (Wave 3).
+
+---
+
+## 21. Appendix C — Operational Runbooks
+
+### C.1 Recovering a stalled or failing tenant-offboarding cleanup
+
+Trigger: the §11.5 "`tenant-lifecycle-groupmap-q-dlq` depth > 0" alert firing. Procedure: (1) inspect the DLQ'd message(s) to identify the failing tenant ID and the underlying error; (2) if transient, redrive the message from the DLQ back onto the primary queue — the cascade-delete is idempotent (GM-EVT-3), so redelivery is always safe; (3) if a genuine defect, fix and deploy before redriving; (4) confirm via the `group_mapping_tenant_offboarding_cascade_total` metric (§11.2) that the tenant's rows are now zero across all three tables before closing the incident (non-security-bearing, GM-FAIL-4).
+
+### C.2 Forcing a `gm:departments` cache refresh ahead of its TTL
+
+Trigger: a tenant admin's GM-4 write is being rejected with `department_not_in_catalog` for a department the Catalog Service shows as active. Procedure: (1) confirm this is genuinely time-sensitive — most catalog changes can tolerate the documented 600 s window (§6, GM-D3/GM-Q4); (2) if not, use this service's own operational tooling to manually evict the `gm:departments` key; (3) confirm the next GM-4 write succeeds; (4) document the manual evict in the change log.
+
+### C.3 Rolling back a Wave-2 cutover before the Contract step
+
+Trigger: a defect discovered in this service's own behavior after the read or write cutover (§18 steps 2–3) but before the Contract step (§18 step 4) has run. Procedure: (1) repoint I-10 and the GM-1 through GM-6 admin endpoints back at Core's original tables and handlers, which remain live and authoritative until Contract runs; (2) confirm Core's original P-14/15/16/17/29 handlers are still serving correctly; (3) file the defect against this service before attempting cutover again — this rollback path does not exist once Contract has executed.
+
+### C.4 Group Mapping database credential rotation
+
+This service has no third-party credential (§12) — only the standard RDS Postgres connection string. Rotation follows the platform's standard External Secrets Operator rotation hook identically to every sibling service; no service-specific runbook step exists beyond confirming (via §11.4's dashboards) at least one successful RLS-scoped query using the new credential before considering rotation complete.
