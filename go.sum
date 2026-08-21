@@ -36,8 +36,8 @@ github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events v1.4.0 h1:5cMum6oSaZiqhF8vtmU0
 github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events v1.4.0/go.mod h1:BhR5b8ugdBoWRxeKMSafTSHp8455B93REa+MjdOqfsU=
 github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon v1.2.1 h1:paQLZYcqdCer4lwT7bSVMiHv23bii/EdCcEB4LeW3go=
 github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon v1.2.1/go.mod h1:r5pfSBAnADcKv+6S5Ih/hGEbLr08iu9fywko5k1KLA8=
-github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon v1.1.2 h1:0DqZ1/HTBRDXnk6hgZ8RwJQDLU7Ua5XdqY1Jst//K6k=
-github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon v1.1.2/go.mod h1:+PVVhiuBNSf1apuJUjoNNG4Y0Uduko/ikzzkfK/kido=
+github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon v1.2.1 h1:OWWG0KMqStcR0fZuLmeCKv82Mlbu4aOYx7H/HDB262A=
+github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon v1.2.1/go.mod h1:tCu7lX3RiggJDALCHbkn9i1hIkee9Z8/XGRHFVxnXqc=
 github.com/BurntSushi/toml v0.3.1/go.mod h1:xHWCNGjB5oqiDr8zfno3MHue2Ht5sIBksp03qcyfWMU=
 github.com/BurntSushi/toml v1.6.0 h1:dRaEfpa2VI55EwlIW72hMRHdWouJeRF7TPYhI+AUQjk=
 github.com/BurntSushi/toml v1.6.0/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=

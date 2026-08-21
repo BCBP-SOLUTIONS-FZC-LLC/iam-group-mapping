@@ -1,11 +1,11 @@
 module github.com/bcbp/group-mapping-jit-config
 
-go 1.26.5
+go 1.26.6
 
 require (
 	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events v1.4.0
 	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon v1.2.1
-	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon v1.1.2
+	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon v1.2.1
 	github.com/gin-gonic/gin v1.12.0
 	github.com/golang-migrate/migrate/v4 v4.19.1
 	github.com/google/uuid v1.6.0
