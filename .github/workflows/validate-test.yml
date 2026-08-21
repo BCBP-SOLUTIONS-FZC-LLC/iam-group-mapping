@@ -96,7 +96,7 @@ jobs:
       # .go-arch-lint.yml. Prevents adapter code from being imported by
       # internal/core/domain or internal/core/service.
       - name: Cache go-arch-lint binary
-        uses: actions/cache@v6.0.0
+        uses: actions/cache@v6.1.0
         with:
           path: ~/go/bin
           key: go-arch-lint-${{ runner.os }}-v1.15.0
