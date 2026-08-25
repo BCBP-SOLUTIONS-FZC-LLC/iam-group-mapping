@@ -48,6 +48,11 @@ func (h *handlers) putTenantRoleMappings(c *gin.Context) {
 		desired = append(desired, m)
 	}
 
+	if err := checkNoDuplicateTenantRoleKeys(desired); err != nil {
+		respondDomainError(c, err)
+		return
+	}
+
 	result, err := h.svc.ReplaceTenantRoleMappings(c.Request.Context(), tenantID, desired)
 	if err != nil {
 		respondDomainError(c, err)

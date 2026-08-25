@@ -7,6 +7,31 @@ import (
 	"github.com/google/uuid"
 )
 
+// maxGroupNameLen is the maximum allowed byte length of a keycloak_group_name.
+// Postgres TEXT has no inherent limit, but unbounded lengths serve no
+// operational purpose and waste index space; 255 bytes covers every realistic
+// Keycloak group name.
+const maxGroupNameLen = 255
+
+// validateGroupName enforces the three character-level invariants that apply
+// to every keycloak_group_name before it is persisted:
+//   - non-empty after whitespace trim
+//   - no null bytes (U+0000) — pgx rejects them with a driver error that
+//     surfaces as an unhandled 500 without this guard (EDGE-08)
+//   - at most 255 bytes — prevents unbounded-length inputs (EDGE-09)
+func validateGroupName(name string) error {
+	if strings.TrimSpace(name) == "" {
+		return NewError(ErrCodeInvalidRequest, "keycloak_group_name is required")
+	}
+	if strings.IndexByte(name, 0) >= 0 {
+		return NewError(ErrCodeInvalidRequest, "keycloak_group_name must not contain null bytes")
+	}
+	if len(name) > maxGroupNameLen {
+		return NewError(ErrCodeInvalidRequest, "keycloak_group_name must not exceed 255 characters")
+	}
+	return nil
+}
+
 // Base holds the fields common to every entity owned by this service:
 // identity, tenant scoping, optimistic-concurrency versioning, and
 // timestamps. touch_row() (a PostgreSQL trigger) is the sole writer of
@@ -33,8 +58,8 @@ type GroupDeptRoleMapping struct {
 // Validate checks field-level invariants that must hold before a
 // GroupDeptRoleMapping is persisted.
 func (m GroupDeptRoleMapping) Validate() error {
-	if strings.TrimSpace(m.KeycloakGroupName) == "" {
-		return NewError(ErrCodeInvalidRequest, "keycloak_group_name is required")
+	if err := validateGroupName(m.KeycloakGroupName); err != nil {
+		return err
 	}
 	if !m.RoleCode.Valid() {
 		return NewError(ErrCodeInvalidRequest, "role_code is invalid")
@@ -53,8 +78,8 @@ type GroupTenantRoleMapping struct {
 // Validate checks field-level invariants, including the business rule that
 // "member" can never be assigned via a group mapping.
 func (m GroupTenantRoleMapping) Validate() error {
-	if strings.TrimSpace(m.KeycloakGroupName) == "" {
-		return NewError(ErrCodeInvalidRequest, "keycloak_group_name is required")
+	if err := validateGroupName(m.KeycloakGroupName); err != nil {
+		return err
 	}
 	if !m.RoleCode.Valid() {
 		return NewError(ErrCodeInvalidRequest, "role_code is invalid")
@@ -79,8 +104,8 @@ type GroupDeptMapping struct {
 // GroupDeptMapping is persisted. Catalog existence/activeness is checked
 // separately by the service layer, since it requires an outbound call.
 func (m GroupDeptMapping) Validate() error {
-	if strings.TrimSpace(m.KeycloakGroupName) == "" {
-		return NewError(ErrCodeInvalidRequest, "keycloak_group_name is required")
+	if err := validateGroupName(m.KeycloakGroupName); err != nil {
+		return err
 	}
 	if m.DepartmentID == uuid.Nil {
 		return NewError(ErrCodeInvalidRequest, "department_id is required")

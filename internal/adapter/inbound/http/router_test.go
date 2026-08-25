@@ -309,7 +309,7 @@ func TestGetDeptRoleMappings_EmptyReturnsEmptyArrayNotNull(t *testing.T) {
 	tenantID := uuid.New()
 	handler := newTestRouter(t, &fakeService{deptRoleMappings: []domain.GroupDeptRoleMapping{}})
 
-	rec := doRequest(t, handler, http.MethodGet, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", nil, tenantID, "owner")
+	rec := doRequest(t, handler, http.MethodGet, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", nil, tenantID, "tenant_owner")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rec.Code)
 	}
@@ -345,7 +345,7 @@ func TestPutDeptRoleMappings_InvalidDeptRole(t *testing.T) {
 	body := httpadapter.DeptRoleMappingListRequest{
 		Mappings: []httpadapter.DeptRoleMappingInput{{KeycloakGroupName: "x", RoleCode: "ceo"}},
 	}
-	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", body, tenantID, "owner")
+	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", body, tenantID, "tenant_owner")
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -497,7 +497,7 @@ func TestPutDeptRoleMappings_Success(t *testing.T) {
 	body := httpadapter.DeptRoleMappingListRequest{
 		Mappings: []httpadapter.DeptRoleMappingInput{{KeycloakGroupName: "reviewers", RoleCode: "reviewer"}},
 	}
-	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", body, tenantID, "owner")
+	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", body, tenantID, "tenant_owner")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -538,7 +538,7 @@ func TestPutTenantRoleMappings_Success(t *testing.T) {
 	body := httpadapter.TenantRoleMappingListRequest{
 		Mappings: []httpadapter.TenantRoleMappingInput{{KeycloakGroupName: "owners", RoleCode: "tenant_owner"}},
 	}
-	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/tenant-roles", body, tenantID, "owner")
+	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/tenant-roles", body, tenantID, "tenant_owner")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}

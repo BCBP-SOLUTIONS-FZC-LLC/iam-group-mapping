@@ -78,6 +78,11 @@ func (h *handlers) putDeptMappings(c *gin.Context) {
 		desired = append(desired, m)
 	}
 
+	if err := checkNoDuplicateDeptKeys(desired); err != nil {
+		respondDomainError(c, err)
+		return
+	}
+
 	result, err := h.svc.ReplaceDeptMappings(c.Request.Context(), tenantID, desired)
 	if err != nil {
 		respondDomainError(c, err)

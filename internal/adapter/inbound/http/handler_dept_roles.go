@@ -75,6 +75,11 @@ func (h *handlers) putDeptRoleMappings(c *gin.Context) {
 		desired = append(desired, m)
 	}
 
+	if err := checkNoDuplicateDeptRoleKeys(desired); err != nil {
+		respondDomainError(c, err)
+		return
+	}
+
 	result, err := h.svc.ReplaceDeptRoleMappings(c.Request.Context(), tenantID, desired)
 	if err != nil {
 		respondDomainError(c, err)

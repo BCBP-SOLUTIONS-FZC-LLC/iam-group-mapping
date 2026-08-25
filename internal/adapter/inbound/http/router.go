@@ -168,7 +168,7 @@ func (d DocsConfig) active() bool {
 
 // requiredPublicRoles are the RequestContext roles allowed to call every
 // GM-1..GM-6 tenant-admin configuration endpoint.
-var requiredPublicRoles = []string{"tenant_admin", "owner"}
+var requiredPublicRoles = []string{"tenant_admin", "tenant_owner"}
 
 // requestTimeout bounds every GM-1..GM-6 / GM-I1 handler to a per-request
 // context deadline, independent of and well under the HTTP server's own

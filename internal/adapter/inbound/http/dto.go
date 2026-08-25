@@ -176,6 +176,54 @@ func toTenantRoleMappingDTOs(mappings []domain.GroupTenantRoleMapping) []TenantR
 	return out
 }
 
+// checkNoDuplicateDeptRoleKeys returns invalid_request if any
+// keycloak_group_name appears more than once in a GM-2 request body.
+// The DB unique constraint on (tenant_id, keycloak_group_name) would catch
+// this too, but surfaces as an unhandled 500 unique_violation without this
+// pre-check (GM2-VAL-07).
+func checkNoDuplicateDeptRoleKeys(mappings []domain.GroupDeptRoleMapping) error {
+	seen := make(map[string]struct{}, len(mappings))
+	for _, m := range mappings {
+		if _, dup := seen[m.KeycloakGroupName]; dup {
+			return domain.NewError(domain.ErrCodeInvalidRequest,
+				"duplicate keycloak_group_name in request: "+m.KeycloakGroupName)
+		}
+		seen[m.KeycloakGroupName] = struct{}{}
+	}
+	return nil
+}
+
+// checkNoDuplicateDeptKeys returns invalid_request if any
+// (keycloak_group_name, department_id) pair appears more than once in a GM-4
+// request body, matching the DB unique constraint on
+// (tenant_id, keycloak_group_name, department_id) (GM2-VAL-07 equivalent).
+func checkNoDuplicateDeptKeys(mappings []domain.GroupDeptMapping) error {
+	seen := make(map[string]struct{}, len(mappings))
+	for _, m := range mappings {
+		key := m.KeycloakGroupName + "|" + m.DepartmentID.String()
+		if _, dup := seen[key]; dup {
+			return domain.NewError(domain.ErrCodeInvalidRequest,
+				"duplicate (keycloak_group_name, department_id) pair in request: "+m.KeycloakGroupName)
+		}
+		seen[key] = struct{}{}
+	}
+	return nil
+}
+
+// checkNoDuplicateTenantRoleKeys returns invalid_request if any
+// keycloak_group_name appears more than once in a GM-5 request body.
+func checkNoDuplicateTenantRoleKeys(mappings []domain.GroupTenantRoleMapping) error {
+	seen := make(map[string]struct{}, len(mappings))
+	for _, m := range mappings {
+		if _, dup := seen[m.KeycloakGroupName]; dup {
+			return domain.NewError(domain.ErrCodeInvalidRequest,
+				"duplicate keycloak_group_name in request: "+m.KeycloakGroupName)
+		}
+		seen[m.KeycloakGroupName] = struct{}{}
+	}
+	return nil
+}
+
 func fromDeptRoleMappingInput(in DeptRoleMappingInput) (domain.GroupDeptRoleMapping, error) {
 	role, err := domain.ParseDeptRole(in.RoleCode)
 	if err != nil {

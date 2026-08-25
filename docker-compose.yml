@@ -14,7 +14,10 @@ services:
       POSTGRES_USER: group_mapping
       POSTGRES_PASSWORD: group_mapping
     ports:
-      - "5432:5432"
+      # Host 5535 → container 5432. 5432 is claimed by native Postgres.app /
+      # PostgreSQL 18 system install on this dev machine; 5536 is
+      # iam-tender-acl. Use 5535 so all can coexist.
+      - "5535:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
