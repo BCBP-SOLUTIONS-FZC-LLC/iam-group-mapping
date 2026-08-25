@@ -65,10 +65,16 @@ const internalDepartmentsPath = "/api/v1/internal/departments"
 
 // setInternalHeaders authenticates as the reserved iam-system principal,
 // which CAT-I1's RequireSystemRole middleware checks for — the mesh-only
-// boundary is authorization + NetworkPolicy, not the URL shape.
+// boundary is authorization + NetworkPolicy, not the URL shape. Catalog
+// Service's IdentityBridgeMiddleware requires lowercase x-user-id/
+// x-tenant-roles headers and a well-formed UUID in x-tenant-id — that
+// service has no tenant concept, but its identity-bridge middleware still
+// requires a well-formed UUID in x-tenant-id; uuid.Nil is the placeholder
+// value, ignored server-side.
 func setInternalHeaders(req *http.Request) {
-	req.Header.Set("X-User-Id", "iam-system")
-	req.Header.Set("X-User-Roles", "iam-system")
+	req.Header.Set("x-user-id", "iam-system")
+	req.Header.Set("x-tenant-id", uuid.Nil.String())
+	req.Header.Set("x-tenant-roles", "iam-system")
 }
 
 // injectTraceContext writes the W3C traceparent (and baggage, if any) from

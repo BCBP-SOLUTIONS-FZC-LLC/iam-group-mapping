@@ -83,8 +83,14 @@ func TestValidateDepartments_CacheMissFetchesAndCaches(t *testing.T) {
 		if r.URL.Path != "/api/v1/internal/departments" {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
-		if r.Header.Get("X-User-Roles") != "iam-system" {
-			t.Errorf("expected X-User-Roles: iam-system, got %q", r.Header.Get("X-User-Roles"))
+		if r.Header.Get("x-user-id") != "iam-system" {
+			t.Errorf("expected x-user-id: iam-system, got %q", r.Header.Get("x-user-id"))
+		}
+		if r.Header.Get("x-tenant-id") != uuid.Nil.String() {
+			t.Errorf("expected x-tenant-id: %s, got %q", uuid.Nil.String(), r.Header.Get("x-tenant-id"))
+		}
+		if r.Header.Get("x-tenant-roles") != "iam-system" {
+			t.Errorf("expected x-tenant-roles: iam-system, got %q", r.Header.Get("x-tenant-roles"))
 		}
 		_ = json.NewEncoder(w).Encode(departmentsBody(
 			map[string]any{"id": financeID, "code": "FINANCE", "name": "Finance", "is_active": true},

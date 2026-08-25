@@ -22,7 +22,7 @@ const consumerName = "offboarding_consumer"
 // ProcessedEventsRepository implements port.IdempotencyStore against the
 // processed_events table. Unlike the mapping repositories, this table is
 // not tenant-scoped and carries no Row-Level Security policy (see
-// migrations/0006_processed_events.up.sql), so it uses WithConn directly
+// migrations/0001_init.up.sql), so it uses WithConn directly
 // rather than going through withTenantTx — no GUCSet is ever bound on ctx
 // here, so pgcommon injects no GUCs (see tenanttx.go).
 type ProcessedEventsRepository struct {

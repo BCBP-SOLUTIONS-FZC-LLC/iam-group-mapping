@@ -1,9 +1,16 @@
 // Package consumer implements the inbound adapter for this service's ONLY
-// event-driven behavior: consuming TenantOffboarded from
+// event-driven behavior: consuming TenantMembershipsPurged from
 // tenant-lifecycle-groupmap-q and cascading the deletion of every mapping
 // owned by that tenant. This service publishes zero events — there is no
 // outbox, no SNS producer, and no glue registration anywhere in this
 // codebase.
+//
+// TenantMembershipsPurged is iam-org-membership's tenant-scoped cascade
+// signal on iam.membership.events (renamed from TenantOffboarded so it no
+// longer collides with Realm Provisioner's own, differently-scoped
+// TenantOffboarded event, which Core only consumes, never re-emits). This
+// consumer was originally built against the pre-rename name — updated here
+// to match Core's current contract.
 package consumer
 
 import (
@@ -32,14 +39,15 @@ import (
 // the processedEventRetention constant and CleanupExpired call in
 // cmd/group-mapping/main.go, not here at MarkProcessed time.
 
-const tenantOffboardedEventType = "TenantOffboarded"
+const tenantMembershipsPurgedEventType = "TenantMembershipsPurged"
 
 // OffboardingConsumer implements a platform-events Handler for
 // tenant-lifecycle-groupmap-q. The envelope's own ID/Type/TenantID fields
 // (the canonical platform-events wire format — see api/asyncapi.yaml) carry
-// everything this cascade needs; TenantOffboarded has no additional payload
-// fields to unmarshal (mirrors iam-org-membership's MembershipEventConsumer
-// handling of the same event type).
+// everything this cascade needs; TenantMembershipsPurged's payload
+// (tenant_id, actor_id) has no additional fields this cascade needs beyond
+// the envelope's own TenantID (mirrors iam-org-membership's
+// MembershipEventConsumer handling of the same event type).
 type OffboardingConsumer struct {
 	service     port.TenantOffboardingService
 	idempotency port.IdempotencyStore
@@ -73,7 +81,7 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 	ctx, span := c.tracer.Start(ctx, "OffboardingConsumer.Handle")
 	defer span.End()
 
-	if env.Type != "" && env.Type != tenantOffboardedEventType {
+	if env.Type != "" && env.Type != tenantMembershipsPurgedEventType {
 		c.logger.WarnContext(ctx, "ignoring unexpected event type on tenant-lifecycle-groupmap-q",
 			slog.String("event_type", env.Type),
 			slog.String("event_id", env.ID),
@@ -100,7 +108,7 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 		return fmt.Errorf("offboardingconsumer: check idempotency for event %s: %w", eventID, err)
 	}
 	if processed {
-		logger.InfoContext(ctx, "duplicate TenantOffboarded delivery, skipping cascade")
+		logger.InfoContext(ctx, "duplicate TenantMembershipsPurged delivery, skipping cascade")
 		return nil
 	}
 
@@ -112,6 +120,6 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 		return fmt.Errorf("offboardingconsumer: mark event %s processed: %w", eventID, err)
 	}
 
-	logger.InfoContext(ctx, "TenantOffboarded cascade complete")
+	logger.InfoContext(ctx, "TenantMembershipsPurged cascade complete")
 	return nil
 }

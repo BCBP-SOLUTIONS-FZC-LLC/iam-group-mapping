@@ -690,8 +690,8 @@ func TestAsyncAPICatalog_Renders(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
-	if !bytes.Contains(rec.Body.Bytes(), []byte("TenantOffboarded")) {
-		t.Fatalf("expected the catalog page to mention TenantOffboarded, got %s", rec.Body.String())
+	if !bytes.Contains(rec.Body.Bytes(), []byte("TenantMembershipsPurged")) {
+		t.Fatalf("expected the catalog page to mention TenantMembershipsPurged, got %s", rec.Body.String())
 	}
 }
 

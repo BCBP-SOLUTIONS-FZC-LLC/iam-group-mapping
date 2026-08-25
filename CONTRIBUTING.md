@@ -81,11 +81,11 @@ For full design detail see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ### Adding a new repository migration
 
-1. Add `NNNN_description.up.sql` and `NNNN_description.down.sql` to `migrations/`. **Numbering is monotonic** — the latest is `0007`, so the next new migration starts at `0008`. Never reuse a number and never re-order existing ones.
+1. Add `NNNN_description.up.sql` and `NNNN_description.down.sql` to `migrations/`. **Numbering is monotonic** — the latest is `0001` (this service has not been deployed anywhere yet, so history was squashed to a single init migration; see `migrations/0001_init.up.sql`), so the next new migration starts at `0002`. Never reuse a number and never re-order existing ones. Once this service has a real deployed environment, stop squashing — from that point on, migrations are additive only.
 2. Verify: `make docker-up && make migrate-up && make run`.
-3. If the migration adds a tenant-scoped table, it **must** have both `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY`, plus a fail-closed policy using the `NULLIF(current_setting('app.tenant_id', true), '')::uuid` pattern (see `migrations/0003_group_dept_role_mappings.up.sql`) — not a bare `current_setting(...)::uuid`, which raises on an empty GUC instead of failing closed.
+3. If the migration adds a tenant-scoped table, it **must** have both `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY`, plus a fail-closed policy using the `NULLIF(current_setting('app.tenant_id', true), '')::uuid` pattern (see `migrations/0001_init.up.sql`) — not a bare `current_setting(...)::uuid`, which raises on an empty GUC instead of failing closed.
 4. Add or update RLS policy tests in `test/rls/` if the migration touches a tenant-scoped table.
-5. Grant only what `group_mapping_app` actually needs (`SELECT, INSERT, UPDATE, DELETE`) — **never** `BYPASSRLS`, and never via `ALTER ROLE` in a migration that also creates the role (see `migrations/0007_app_role.up.sql`'s comment on why the migration/superuser role is provisioned externally).
+5. Grant only what `group_mapping_app` actually needs (`SELECT, INSERT, UPDATE, DELETE`) — **never** `BYPASSRLS`, and never via `ALTER ROLE` in a migration that also creates the role (see `migrations/0001_init.up.sql`'s comment on why the migration/superuser role is provisioned externally).
 
 ### Extending the event consumer
 

@@ -6,14 +6,14 @@ info:
     Event contract for the Group Mapping & JIT Config Service.
 
     This service is **receive-only** on the event bus: it consumes exactly
-    one event type, `TenantOffboarded`, and publishes **zero** events.
+    one event type, `TenantMembershipsPurged`, and publishes **zero** events.
     There is no outbox table and no SNS/EventBridge producer in this
     service — its entire event-driven footprint is the single consumer
     operation defined below.
 
     ## Consumer behavior
 
-    On receipt of a `TenantOffboarded` event, the service:
+    On receipt of a `TenantMembershipsPurged` event, the service:
 
       1. Deletes all rows scoped to the event's `tenant_id` from
          `group_dept_role_mappings`, `group_tenant_role_mappings`, and
@@ -28,7 +28,7 @@ info:
 
     ## Delivery semantics
 
-    SQS delivers `TenantOffboarded` with **at-least-once** semantics: the
+    SQS delivers `TenantMembershipsPurged` with **at-least-once** semantics: the
     same message can be redelivered after a successful cascade if the
     consumer crashes (or the network drops) before the `DeleteMessage`
     ack reaches SQS, and after any transient processing failure. No
@@ -70,7 +70,7 @@ info:
           producer-side defect or an out-of-contract change upstream —
           escalate to the producer team before redriving.
         - An unrelated event type reaching this queue (`type !=
-          "TenantOffboarded"`) is already logged and acked as a no-op by
+          "TenantMembershipsPurged"`) is already logged and acked as a no-op by
           `Handle` — it should never reach the DLQ, so its presence there
           indicates a different failure worth investigating on its own.
       Close the incident only after `group_mapping_tenant_offboarding_
@@ -85,7 +85,7 @@ info:
     (above) is the only replay mechanism available, and it is only useful
     within the DLQ's 8-day retention window. No REST backfill endpoint
     exists, and none is needed — the cascade-delete's only input is
-    `tenant_id`, so if a `TenantOffboarded` event is ever lost past the
+    `tenant_id`, so if a `TenantMembershipsPurged` event is ever lost past the
     redrive window, an operator can recover by re-issuing the identical
     `DELETE ... WHERE tenant_id = $1` statements directly (LLD Appendix
     C.1). There is no derived read model to reconstruct, unlike a
@@ -97,14 +97,14 @@ info:
     (`platform-events` v1.4.0's canonical wire format) and reads only
     `id`, `type`, and `tenant_id` from it (`offboarding_consumer.go`) — it
     never calls `json.Decoder.DisallowUnknownFields()` or an equivalent
-    strict-mode decoder, and `TenantOffboardedPayload` below declares
+    strict-mode decoder, and `TenantMembershipsPurgedPayload` below declares
     `additionalProperties: true`. A producer-side backward-compatible
     change (a new optional envelope field, a widened enum elsewhere in
     the producer's own schema) is therefore never a breaking change for
     this consumer — it is silently ignored, exactly as the platform-wide
     forward-compatibility convention requires.
   x-consumer-behavior:
-    TenantOffboarded:
+    TenantMembershipsPurged:
       on_receipt:
         - "Delete all rows scoped to tenant_id from group_dept_role_mappings"
         - "Delete all rows scoped to tenant_id from group_tenant_role_mappings"
@@ -161,12 +161,12 @@ channels:
     description: >-
       Inbound-only channel over which this service receives tenant
       lifecycle events. Currently carries exactly one message type,
-      `TenantOffboarded`.
+      `TenantMembershipsPurged`.
     servers:
       - $ref: "#/servers/tenantLifecycleQueue"
     messages:
-      TenantOffboarded:
-        $ref: "#/components/messages/TenantOffboarded"
+      TenantMembershipsPurged:
+        $ref: "#/components/messages/TenantMembershipsPurged"
     bindings:
       sqs:
         queue:
@@ -178,16 +178,16 @@ channels:
           retentionPeriodSeconds: 691200
 
 operations:
-  receiveTenantOffboarded:
+  receiveTenantMembershipsPurged:
     action: receive
     channel:
       $ref: "#/channels/tenant-lifecycle-groupmap-q"
     tags:
       - $ref: '#/components/tags/consumed'
-    title: Receive TenantOffboarded
-    summary: Consume a TenantOffboarded event and purge the tenant's group mappings.
+    title: Receive TenantMembershipsPurged
+    summary: Consume a TenantMembershipsPurged event and purge the tenant's group mappings.
     description: >-
-      Receives a `TenantOffboarded` event from
+      Receives a `TenantMembershipsPurged` event from
       `tenant-lifecycle-groupmap-q` and, if `id` has not already
       been recorded in `processed_events`, deletes every row scoped to the
       event's `tenant_id` from `group_dept_role_mappings`,
@@ -197,7 +197,7 @@ operations:
 
       Processing order (`offboarding_consumer.go` / `offboarding_service.go`):
         1. Reject (log + ack as a no-op) any event whose `type` is set and
-           is not `TenantOffboarded` — defensive, since the SNS filter
+           is not `TenantMembershipsPurged` — defensive, since the SNS filter
            policy upstream should already narrow delivery to this one type.
         2. Parse and validate `id` and `tenant_id` as non-nil UUIDs;
            an invalid envelope is a processing error (message stays on
@@ -216,7 +216,7 @@ operations:
       See "Retry & DLQ behavior" and "Replay & recovery" in the top-level
       description for what happens when a delivery fails outright.
     messages:
-      - $ref: "#/channels/tenant-lifecycle-groupmap-q/messages/TenantOffboarded"
+      - $ref: "#/channels/tenant-lifecycle-groupmap-q/messages/TenantMembershipsPurged"
 
 components:
   tags:
@@ -225,9 +225,12 @@ components:
       description: |
         This service is a pure consumer, never a producer, of the tagged
         message/operation. Canonical schema ownership sits with the
-        producing service (the tenant-offboarding relay Core already
-        emits internally, ultimately rooted at the Realm Provisioner's own
-        tenant-lifecycle event) — everything tagged `consumed` here is
+        producing service — iam-org-membership ("Core"), which emits
+        `TenantMembershipsPurged` on `iam.membership.events` as its own
+        tenant-scoped cascade-delete relay. This is a distinct event from,
+        and not a re-emission of, Realm Provisioner's own `TenantOffboarded`
+        event (which Core only consumes internally, on `iam.tenant.events`,
+        for its own purposes) — everything tagged `consumed` here is
         this service's consumer-side documentation, kept in sync with
         upstream, not the source of truth for it. GM-EVT-5/GM-EVT-1
         (LLD §7.5): this service's asyncapi.yaml declares exactly one
@@ -270,9 +273,9 @@ components:
         offboarding_consumer.go decodes it directly.
 
   messages:
-    TenantOffboarded:
-      name: TenantOffboarded
-      title: Tenant Offboarded
+    TenantMembershipsPurged:
+      name: TenantMembershipsPurged
+      title: Tenant Memberships Purged
       summary: A tenant has been offboarded and all of its data must be purged.
       tags:
         - $ref: '#/components/tags/consumed'
@@ -280,20 +283,22 @@ components:
       traits:
         - $ref: '#/components/messageTraits/plainJsonEnvelope'
       payload:
-        $ref: "#/components/schemas/TenantOffboardedPayload"
+        $ref: "#/components/schemas/TenantMembershipsPurgedPayload"
       examples:
-        - name: TenantOffboardedExample
-          summary: A typical TenantOffboarded event payload.
+        - name: TenantMembershipsPurgedExample
+          summary: A typical TenantMembershipsPurged event payload.
           payload:
             id: "018f4c3e-a1b2-7000-9d3e-4f8c1a2b3d4e"
-            type: "TenantOffboarded"
-            source: "iam-realm-provisioner"
+            type: "TenantMembershipsPurged"
+            source: "iam-org-membership"
             specversion: "1"
             tenant_id: "a0f2a3c4-1111-4a2b-9c3d-000000000000"
             time: "2026-08-14T03:15:00Z"
-            data: null
+            data:
+              tenant_id: "a0f2a3c4-1111-4a2b-9c3d-000000000000"
+              actor_id: "00000000-0000-0000-0000-000000000001"
       x-consumer-schema-dependency:
-        # This service is a pure CONSUMER of TenantOffboarded — it does not
+        # This service is a pure CONSUMER of TenantMembershipsPurged — it does not
         # own, version, or register this schema. There is no Glue Schema
         # Registry integration here (no platform-schemagov, no GlueCodec):
         # SQS delivers plain JSON and offboarding_consumer.go decodes it
@@ -303,30 +308,31 @@ components:
         # otherwise catch a breaking upstream change.
         depends-on-shape:
           id: uuid
-          type: "TenantOffboarded (const)"
+          type: "TenantMembershipsPurged (const)"
           tenant_id: uuid
           time: date-time
         producer-lifecycle-status: unknown
         # We don't control the producer's x-lifecycle state and have no
         # automated visibility into it. If the producer ever deprecates
-        # TenantOffboarded in favor of a replacement event (e.g.
-        # TenantOffboarded.v2), this service needs a NEW consumer for that
+        # TenantMembershipsPurged in favor of a replacement event (e.g.
+        # TenantMembershipsPurged.v2), this service needs a NEW consumer for that
         # event type before the producer's retire-after deadline — see
         # ARCHITECTURE.md § Event consumer flow. Track any such notice as
         # a project memory / ticket the moment the producer team announces
         # it; there is no CI check that will surface it automatically.
 
   schemas:
-    TenantOffboardedPayload:
+    TenantMembershipsPurgedPayload:
       type: object
       description: >-
         The canonical platform-events (CloudEvents-style) envelope, as
         decoded by events.Envelope[json.RawMessage] and consumed field-by-
         field in offboarding_consumer.go. Only id/type/tenant_id are
         actually read by this service (time is required on the wire but
-        never referenced in code) — TenantOffboarded carries no `data`
-        payload fields (mirrors iam-org-membership's identical handling of
-        the same event type). additionalProperties is intentionally true:
+        never referenced in code). The producer (iam-org-membership) does
+        populate a `data` payload with `tenant_id`/`actor_id`, but this
+        consumer never parses it -- the tenant id it needs is already on
+        the envelope itself. additionalProperties is intentionally true:
         this is an extensible envelope, and a producer adding a new optional
         field (subject, actor, etc.) must never be a breaking change for a
         consumer that only reads the fields it needs.
@@ -347,7 +353,7 @@ components:
           examples: ["018f4c3e-a1b2-7000-9d3e-4f8c1a2b3d4e"]
         type:
           type: string
-          const: TenantOffboarded
+          const: TenantMembershipsPurged
           description: Discriminator identifying this event type.
         tenant_id:
           type: string
@@ -371,12 +377,11 @@ components:
         source:
           type: string
           description: >-
-            Publishing-service identifier. Expected "iam-realm-provisioner"
-            — the same relay Core (Org & Membership) already consumes
-            internally for tenant hard-delete/GDPR-wipe (LLD §7.1). Not
-            validated by this consumer; documented for operator triage
-            only.
-          examples: ["iam-realm-provisioner"]
+            Publishing-service identifier. Expected "iam-org-membership" —
+            Core's own tenant-scoped cascade-delete relay, emitted on a real
+            offboarded transition (LLD §7.1). Not validated by this
+            consumer; documented for operator triage only.
+          examples: ["iam-org-membership"]
         specversion:
           type: string
           description: Envelope format semantic version.
@@ -409,7 +414,8 @@ components:
           description: Producer schema-registry identifier, if the producer uses one.
         data:
           description: >-
-            Unused for TenantOffboarded — always null/empty. Present only
-            because the envelope's `data` field is not omitempty on the
-            wire.
+            The producer populates this with `{tenant_id, actor_id}` (Core's
+            TenantMembershipsPurgedPayload), but this consumer never parses
+            it — the tenant id it needs for the cascade delete is already on
+            the envelope's own `tenant_id` field.
       additionalProperties: true

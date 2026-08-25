@@ -257,7 +257,7 @@ sequenceDiagram
 
 > Source: [`docs/architecture/mermaid/reconcile-write-flow.mmd`](docs/architecture/mermaid/reconcile-write-flow.mmd)
 
-The natural key per table (see `migrations/0003..0005_*.up.sql`'s `UNIQUE` constraints, mirrored by each repository's `*Key` function):
+The natural key per table (see `migrations/0001_init.up.sql`'s `UNIQUE` constraints, mirrored by each repository's `*Key` function):
 
 | Table | Natural key |
 |---|---|

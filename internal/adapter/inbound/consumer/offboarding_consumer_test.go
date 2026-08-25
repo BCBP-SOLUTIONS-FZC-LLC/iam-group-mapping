@@ -63,8 +63,9 @@ func newTestConsumer(svc *fakeOffboardingService, store *fakeIdempotencyStore) *
 }
 
 // envelope builds a platform-events Envelope carrying only the fields
-// OffboardingConsumer.Handle actually reads (ID/Type/TenantID) — TenantOffboarded
-// has no additional payload fields (see offboarding_consumer.go).
+// OffboardingConsumer.Handle actually reads (ID/Type/TenantID) —
+// TenantMembershipsPurged has no additional payload fields this cascade
+// needs beyond TenantID (see offboarding_consumer.go).
 func envelope(eventID, eventType, tenantID string) events.Envelope[json.RawMessage] {
 	return events.Envelope[json.RawMessage]{
 		ID:        eventID,
@@ -82,7 +83,7 @@ func TestHandle_ProcessesNewEvent(t *testing.T) {
 	eventID := uuid.New()
 	tenantID := uuid.New()
 
-	err := c.Handle(context.Background(), envelope(eventID.String(), "TenantOffboarded", tenantID.String()))
+	err := c.Handle(context.Background(), envelope(eventID.String(), "TenantMembershipsPurged", tenantID.String()))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -101,7 +102,7 @@ func TestHandle_DuplicateEvent_SkipsCascade(t *testing.T) {
 
 	eventID := uuid.New()
 	tenantID := uuid.New()
-	env := envelope(eventID.String(), "TenantOffboarded", tenantID.String())
+	env := envelope(eventID.String(), "TenantMembershipsPurged", tenantID.String())
 
 	// First delivery: processes normally.
 	if err := c.Handle(context.Background(), env); err != nil {
@@ -127,7 +128,7 @@ func TestHandle_CascadeFailure_DoesNotMarkProcessed_AllowsRetry(t *testing.T) {
 
 	eventID := uuid.New()
 	tenantID := uuid.New()
-	env := envelope(eventID.String(), "TenantOffboarded", tenantID.String())
+	env := envelope(eventID.String(), "TenantMembershipsPurged", tenantID.String())
 
 	err := c.Handle(context.Background(), env)
 	if err == nil {
@@ -155,7 +156,7 @@ func TestHandle_CascadeFailure_DoesNotMarkProcessed_AllowsRetry(t *testing.T) {
 func TestHandle_InvalidEventID_ReturnsError(t *testing.T) {
 	c := newTestConsumer(&fakeOffboardingService{}, newFakeIdempotencyStore())
 
-	err := c.Handle(context.Background(), envelope("not-a-uuid", "TenantOffboarded", uuid.New().String()))
+	err := c.Handle(context.Background(), envelope("not-a-uuid", "TenantMembershipsPurged", uuid.New().String()))
 	if err == nil {
 		t.Fatal("expected error for a malformed envelope id")
 	}
@@ -168,7 +169,7 @@ func TestHandle_MissingIdentifiers_ReturnsError(t *testing.T) {
 	// uuid.Nil, so this exercises the explicit nil check rather than the
 	// parse-error branch covered by TestHandle_InvalidEventID_ReturnsError.
 	err := c.Handle(context.Background(), envelope(
-		"00000000-0000-0000-0000-000000000000", "TenantOffboarded", uuid.New().String(),
+		"00000000-0000-0000-0000-000000000000", "TenantMembershipsPurged", uuid.New().String(),
 	))
 	if err == nil {
 		t.Fatal("expected error for a nil event id")
@@ -181,7 +182,7 @@ func TestHandle_IsProcessedError_ReturnsError(t *testing.T) {
 	store.isProcessErr = errors.New("idempotency store unavailable")
 	c := newTestConsumer(svc, store)
 
-	env := envelope(uuid.New().String(), "TenantOffboarded", uuid.New().String())
+	env := envelope(uuid.New().String(), "TenantMembershipsPurged", uuid.New().String())
 	err := c.Handle(context.Background(), env)
 	if err == nil {
 		t.Fatal("expected the IsProcessed error to propagate")
@@ -198,7 +199,7 @@ func TestHandle_MarkProcessedError_ReturnsError(t *testing.T) {
 	c := newTestConsumer(svc, store)
 
 	eventID := uuid.New()
-	env := envelope(eventID.String(), "TenantOffboarded", uuid.New().String())
+	env := envelope(eventID.String(), "TenantMembershipsPurged", uuid.New().String())
 	err := c.Handle(context.Background(), env)
 	if err == nil {
 		t.Fatal("expected the MarkProcessed error to propagate so the message is redelivered")

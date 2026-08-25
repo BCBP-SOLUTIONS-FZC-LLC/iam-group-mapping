@@ -27,7 +27,7 @@ Unlike `iam-user-profile`, `PG_BOUNCER_MODE` defaults to `true` here (`getEnvBoo
 
 ## Table shapes
 
-### `group_dept_role_mappings` (migration 0003)
+### `group_dept_role_mappings`
 ```sql
 id uuid NOT NULL PRIMARY KEY DEFAULT gen_random_uuid()
 tenant_id uuid NOT NULL
@@ -41,10 +41,10 @@ CONSTRAINT uq_group_dept_role_mapping UNIQUE (tenant_id, keycloak_group_name)  -
 ```
 Indexes: `idx_gdrm_tenant (tenant_id)`, `idx_gdrm_tenant_group_lower (tenant_id, lower(keycloak_group_name))`. No FKs.
 
-### `group_tenant_role_mappings` (migration 0004)
+### `group_tenant_role_mappings`
 Same shape, `role_code tenant_role NOT NULL`, plus `CONSTRAINT chk_gtrm_no_member CHECK (role_code <> 'member')` — enforced at both the DB layer and the service layer (`ValidateAssignableTenantRole`). `uq_group_tenant_role_mapping UNIQUE (tenant_id, keycloak_group_name)`. Indexes mirror the dept-role table (`idx_gtrm_tenant`, `idx_gtrm_tenant_group_lower`).
 
-### `group_dept_mappings` (migration 0005)
+### `group_dept_mappings`
 ```sql
 id uuid NOT NULL PRIMARY KEY DEFAULT gen_random_uuid()
 tenant_id uuid NOT NULL
@@ -58,7 +58,7 @@ CONSTRAINT uq_group_dept_mapping UNIQUE (tenant_id, keycloak_group_name, departm
 ```
 Indexes: `idx_gdm_tenant`, `idx_gdm_tenant_group_lower`. No FK on `department_id` — it's validated against the Catalog Service over HTTP at write time (GM-4), not enforced by Postgres.
 
-### `processed_events` (migration 0006)
+### `processed_events`
 ```sql
 event_id uuid NOT NULL
 consumer text NOT NULL
@@ -68,14 +68,14 @@ CONSTRAINT processed_events_pkey PRIMARY KEY (event_id, consumer)  -- composite,
 ```
 Index: `idx_processed_events_processed_at (processed_at)` — backs the 8-day retention cleanup sweep. No `event_type`/`expires_at` column; retention is enforced by a batched delete against `processed_at`, not a per-row TTL.
 
-## Enum types (migration 0001)
+## Enum types
 
 - `dept_role`: `preparator`, `reviewer`, `approver`.
 - `tenant_role`: `tenant_owner`, `tenant_admin`, `tender_admin`, `member` (the `member` value exists in the enum for read/query purposes but is rejected by `chk_gtrm_no_member` and by domain validation on write).
 
 ## Triggers/functions
 
-`touch_row()` (migration 0002) — the only trigger function in this schema:
+`touch_row()` — the only trigger function in this schema:
 ```sql
 BEGIN
     NEW.updated_at := now();
@@ -85,17 +85,18 @@ END;
 ```
 `BEFORE UPDATE ... FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*)` on all three mapping tables (`trg_touch_gdrm`, `trg_touch_gtrm`, `trg_touch_gdm`) — the `WHEN` guard prevents a spurious version bump on a no-op update. **`record_version` is currently a pure audit column** — no write path in this service does an optimistic-locking `WHERE record_version = $n` compare (see `flows-and-concurrency.md`). The dept-role/tenant-role repositories' explicit `UPDATE ... SET role_code = ...` pass (for retained-key/changed-value rows) is the one write path that actually exercises this trigger today.
 
-## Migration-by-migration summary
+## Migration
 
-| # | Name | Purpose |
-|---|------|---------|
-| 0001 | `enums` | Creates `dept_role` and `tenant_role` enum types |
-| 0002 | `touch_row_function` | Creates the `touch_row()` trigger function used by all three mapping tables |
-| 0003 | `group_dept_role_mappings` | Creates the table (GDRM-1: at most one role per group per tenant); indexes, trigger, `ENABLE`/`FORCE ROW LEVEL SECURITY`, `REVOKE ALL FROM PUBLIC`, the `tenant_isolation` policy with the fail-closed `NULLIF(...,'')::uuid` pattern — **the first migration to introduce and document this hardening**, referenced by every later migration's comments |
-| 0004 | `group_tenant_role_mappings` | Same pattern; adds `chk_gtrm_no_member` |
-| 0005 | `group_dept_mappings` | Same pattern; natural key includes `department_id`; cross-service FK deliberately omitted |
-| 0006 | `processed_events` | Idempotency ledger for `TenantOffboarded` — explicitly **not** RLS-protected; composite PK `(event_id, consumer)` |
-| 0007 | `app_role` | Creates `group_mapping_app` (runtime role, `NOBYPASSRLS`), grants `USAGE` on schema `public` + `SELECT/INSERT/UPDATE/DELETE` on all four tables |
+A single migration, `0001_init` — this service has never been deployed, so the
+seven incremental migrations it originally shipped as (`enums`,
+`touch_row_function`, one per mapping table, `processed_events`, `app_role`)
+were squashed into one before first deploy. It creates, in order: the
+`dept_role`/`tenant_role` enums; the `touch_row()` trigger function; all
+three mapping tables (each with its indexes, touch trigger, `ENABLE`/`FORCE
+ROW LEVEL SECURITY`, `REVOKE ALL FROM PUBLIC`, and the fail-closed
+`tenant_isolation` policy using `NULLIF(...,'')::uuid`); `processed_events`
+(no RLS, composite PK `(event_id, consumer)`); and the `group_mapping_app`
+runtime role with its grants.
 
 ## RLS mechanics
 
@@ -120,15 +121,15 @@ func withTenantTx(ctx context.Context, pool *pgcommon.Pool, tenantID uuid.UUID, 
 ```
 With `PGBouncerMode: true`, `pgcommon.RunInTx` issues `SELECT set_config('app.tenant_id', $1, true)` (transaction-local) right after `BEGIN`.
 
-**Fail-closed, and why the `NULLIF` wrapper matters:** `current_setting('app.tenant_id', true)` returns NULL if the GUC was never referenced on this connection, but on a **reused pooled connection** Postgres reverts an already-registered custom GUC to `''` (empty string, not NULL) after `COMMIT` — exactly the pattern PgBouncer transaction-pooling connection reuse produces. `NULLIF(current_setting(...), '')` normalizes both the never-set and reverted-to-empty cases to NULL before the `::uuid` cast, so a missing/unbound GUC always evaluates `tenant_id = NULL` — never true — excluding every row on read and rejecting every write, rather than raising an `invalid input syntax for type uuid` error. This hardening (beyond a literal `current_setting(...)::uuid`) was proven necessary by `TestRLS_NoGUCLeakageAcrossPooledConnection` and is called out in the migration 0003 comment.
+**Fail-closed, and why the `NULLIF` wrapper matters:** `current_setting('app.tenant_id', true)` returns NULL if the GUC was never referenced on this connection, but on a **reused pooled connection** Postgres reverts an already-registered custom GUC to `''` (empty string, not NULL) after `COMMIT` — exactly the pattern PgBouncer transaction-pooling connection reuse produces. `NULLIF(current_setting(...), '')` normalizes both the never-set and reverted-to-empty cases to NULL before the `::uuid` cast, so a missing/unbound GUC always evaluates `tenant_id = NULL` — never true — excluding every row on read and rejecting every write, rather than raising an `invalid input syntax for type uuid` error. This hardening (beyond a literal `current_setting(...)::uuid`) was proven necessary by `TestRLS_NoGUCLeakageAcrossPooledConnection` and is called out in the migration's comments.
 
 `processed_events` has **no RLS policy at all**, by design — it's a global idempotency ledger, not tenant data.
 
-## App role / permissions (migration 0007)
+## App role / permissions
 
 - `group_mapping_app` — `LOGIN PASSWORD '...' NOBYPASSRLS`, created idempotently (`IF NOT EXISTS`). Grants: `USAGE ON SCHEMA public`, `SELECT, INSERT, UPDATE, DELETE` on all four tables. **No DDL grants, no `TRUNCATE`/`REFERENCES`.**
 - **Standing invariant: `group_mapping_app` never has `BYPASSRLS`. No migration may grant it, at any point.** Unlike `iam-user-profile`, this service has **no second BYPASSRLS pool** for cross-tenant reads — it doesn't need one, since its only cross-tenant operation (the offboarding cascade) deletes by an explicitly-supplied `tenant_id`, not by scanning across tenants.
-- Migration 0007 itself must be run by a role that already has superuser/BYPASSRLS (e.g. the docker-compose `postgres` superuser, or an externally provisioned migrator role) — provisioned outside this repo's migration set, to avoid the chicken-and-egg problem of a migration creating the very role required to run it.
+- The migration itself must be run by a role that already has superuser/BYPASSRLS (e.g. the docker-compose `postgres` superuser, or an externally provisioned migrator role) — provisioned outside this repo's migration set, to avoid the chicken-and-egg problem of a migration creating the very role required to run it.
 
 ## Repository implementation notes
 
@@ -152,6 +153,6 @@ All three mapping repositories (`group_dept_role_repository.go`, `group_tenant_r
 `test/testutil/postgres.go`'s `StartPostgres(ctx)`:
 - Launches `postgres:16-alpine` via `testcontainers.GenericContainer` (`POSTGRES_DB=group_mapping`), waits for the port then `waitForPing` (polls up to 30s).
 - Applies every migration via `golang-migrate/migrate/v4` against an **admin DSN** (superuser role).
-- Also builds an **app DSN** using the exact `group_mapping_app` dev credentials created by migration 0007 — so RLS tests exercise the same restricted, `NOBYPASSRLS` role production code uses, not a superuser.
+- Also builds an **app DSN** using the exact `group_mapping_app` dev credentials created by the migration — so RLS tests exercise the same restricted, `NOBYPASSRLS` role production code uses, not a superuser.
 - Returns `&PostgresFixture{AdminDSN, AppDSN}` + a `teardown func()`.
 - Contains no reference to `PGBouncerMode`/`MinConns`/`MaxConns` itself — it only produces raw DSN strings; the RLS/integration/e2e suites that consume the fixture open their own `pgcommon.Pool` with whatever `PGBouncerMode` they want to exercise.

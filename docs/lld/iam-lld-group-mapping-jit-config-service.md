@@ -9,8 +9,8 @@
 | Parent decision | ADR-0007 (Option B), extracted from `org_membership_lld_5.md` |
 | Subsystem | Identity & Access Management |
 | Wave | 2 of 3 (parallel with Wave 1; no cross-wave dependency) |
-| Version | 2.7 |
-| Date | 2026-08-13 (revision 2.4: 2026-08-21; revision 2.5: 2026-08-21; revision 2.6: 2026-08-21; revision 2.7: 2026-08-21) |
+| Version | 2.9 |
+| Date | 2026-08-13 (revision 2.4: 2026-08-21; revision 2.5: 2026-08-21; revision 2.6: 2026-08-21; revision 2.7: 2026-08-21; revision 2.8: 2026-08-25; revision 2.9: 2026-08-25) |
 | Status | Approved for implementation |
 | Audience | Core Org & Membership engineering (I-10 caller, §8), Catalog / Admin Config Service team (department-validity provider, §6), SRE |
 | Owner database | RDS PostgreSQL `group_mapping` |
@@ -29,6 +29,8 @@
 | 2.5 | 2026-08-21 | **§7.3 gained a direct link to `api/asyncapi.yaml`, matching `iam-lld-user-profile.md` §7.3's own "canonical spec is referenced here, not reproduced" convention.** Previously §7.3 described the spec's contents in prose without ever pointing a reader at the file itself. Added the same blockquote-link device the reference document uses — `📄 [api/asyncapi.yaml](../../api/asyncapi.yaml)`, with the path spelled out both relative to this file and from the repository root — plus a lead-in sentence stating the anti-duplication rationale explicitly (consult the file for the exact `TenantOffboarded` message shape, the `receiveTenantOffboarded` operation, and the `plainJsonEnvelope` trait, rather than trusting a paraphrase that could drift from it). No factual claim changed. |
 | 2.6 | 2026-08-21 | **§3's directory tree re-verified against the actual repository (`find` over every tracked directory) and corrected — it had drifted in several places, some since this document's first draft.** Additions: `api/`, `docs/` (`docs/lld/`, `docs/swagger/`, `docs/architecture/{README.md,mermaid/}` — none previously shown anywhere in the tree), `scripts/` (`init-localstack.sh`, `merge_coverage.py`, `patch-swagger-extensions.py` — entirely absent before), `deploy/monitoring/` and `deploy/iam/` (the tree previously showed only `deploy/helm/`, even though §11.5/§11.6 and §13.6 already reference the alert-rule and IAM-policy files those two directories hold), and the two `internal/adapter/inbound/http/` files backing the Swagger UI (`swagger_theme.go`, `swagger_initializer.go`) plus a named breakout of `internal/adapter/outbound/postgres/`'s five files (previously collapsed to "repository impls + tenanttx.go") and `internal/adapter/outbound/valkey/`'s two. **Correction:** `test/{postgres,rls,integration,e2e,fixtures}/` named two directories — `test/postgres/` and `test/fixtures/` — that do not exist in this repository; the actual layout is `test/{e2e,integration,rls,testutil}/`, where `testutil/` (not `fixtures/`) holds the shared testcontainers helpers, and RLS-specific Postgres fixtures live under `test/rls/` and `test/testutil/postgres.go`, not a separate `test/postgres/`. Also added the previously-unlisted top-level files (`go.sum`, `.go-arch-lint.yml`, `.env.example`, `.dockerignore`, `.docker-digests`, `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`) alongside the ones already shown. No package/adapter boundary, dependency rule, or invariant changed — this is a tree-accuracy correction only. |
 | 2.7 | 2026-08-21 | **Comprehensive gap check against the running code, line-by-line — not a structural diff against another LLD this time.** Read in full: every migration (`0001`–`0007`), `internal/core/domain/{mappings,errors,dept_role,tenant_role}.go`, `internal/observability/metrics.go`, `internal/adapter/inbound/http/{router,dto}.go`, `internal/core/service/{group_mapping_service,offboarding_service}.go`, `internal/adapter/outbound/postgres/group_dept_role_repository.go`, `internal/adapter/outbound/catalogclient/client.go`, `internal/adapter/outbound/valkey/cache.go`, `internal/adapter/inbound/consumer/offboarding_consumer.go`, and `cmd/group-mapping/{main,config,telemetry}.go`. **Result: no material discrepancy found** — every SQL constraint/index/trigger name in §4, every domain error code in §17, every metric name in §11.2, every DTO field and route path in §5, the exact reconcile/retained-role-code-update logic in §8.5.2, the exact Catalog-Service response shape and fail-closed branching in §8.5.3, and the exact cascade-delete order and idempotency ordering in §8.5.5 all match the as-built code verbatim (unsurprising in retrospect: several migration files' own SQL comments cite this LLD's section numbers directly, e.g. "GDRM-1 (LLD §4.2.1)" in `0003_group_dept_role_mappings.up.sql`). Two small, genuinely-missing operational facts were added rather than left as silent gaps: **§7.1** gained a `Polling` bullet (`events.SQSConfig{MaxMessages:10, WaitSeconds:20}`, `CONSUMER_CONCURRENCY`, the unset `WithVisibilityTimeout`) that `main.go`'s actual consumer wiring specifies but no prior revision mentioned; **§13.7 Graceful shutdown** (new) documents the HTTP/metrics server timeout constants (`ReadHeaderTimeout:5s`, `WriteTimeout:30s`, `IdleTimeout:120s`) and the full shutdown sequence (`httpServer.Shutdown` → `metricsServer.Shutdown` → `eventsConsumer.Stop()`, then deferred `pgPool.DrainAndClose` → `valkeyClient.Close()` → `tel.Shutdown`) — none of which appeared anywhere in this document before this revision, despite `iam-lld-user-profile.md`'s own LLD carrying an equivalent write-up. No invariant, error code, or endpoint behavior changed. |
+| 2.8 | 2026-08-25 | **Migration history squashed.** This service has never been deployed to any real environment, so the seven incremental migrations (`0001_enums` .. `0007_app_role`) were squashed into a single `0001_init` (up/down), with no environment left holding partial history to preserve. §3's tree and §4.4's migration table are updated to describe the one resulting migration; nothing else in §4 changed — the schema, RLS policies, indexes, triggers, and grants are byte-for-byte identical to what the seven migrations produced together. Once this service has a real deployed environment, migrations become additive only. |
+| 2.9 | 2026-08-25 | **§3's tree re-verified file-by-file against the actual working tree.** Every path in the tree was checked against the real filesystem; only one drift found: `.docker-digests` was listed as a top-level checked-in file alongside `.env.example`/`.dockerignore`, but `.gitignore` actually excludes it (it's regenerated locally by `make pin-base-images`) — despite the Makefile's own comment describing it as "a checked-in provenance record." Corrected to state it is not tracked. No other path, comment, or dependency-rule statement in §3 needed a change. |
 
 ---
 
@@ -176,7 +178,7 @@ group-mapping-jit-config/
 │           └── catalogclient/
 │               └── client.go              # CatalogClient impl — HTTP to the Catalog Service, cache-aside on gm:departments
 ├── migrations/                            # golang-migrate SQL pairs, repo root — not under internal/ (§4.4)
-│                                             0001_enums .. 0007_app_role (up/down), 7 migrations total
+│                                             0001_init (up/down), single migration — squashed pre-deploy
 ├── docs/
 │   ├── lld/
 │   │   └── iam-lld-group-mapping-jit-config-service.md   # this document
@@ -205,7 +207,11 @@ group-mapping-jit-config/
 │   └── testutil/                          # postgres.go, valkey.go — shared testcontainers helpers (dual admin/app DSN)
 ├── Dockerfile  docker-compose.yml  Makefile  go.mod  go.sum
 ├── .go-arch-lint.yml  .golangci.yml       # Clean Architecture import rules (§3.2); lint config
-├── .env.example  .dockerignore  .docker-digests
+├── .env.example  .dockerignore
+│                                             (.docker-digests is `.gitignore`d — `make pin-base-images`
+│                                              regenerates it locally; despite the Makefile's own comment
+│                                              calling it "a checked-in provenance record," it is not
+│                                              actually tracked in this repository)
 └── README.md  ARCHITECTURE.md  CHANGELOG.md  CONTRIBUTING.md
 ```
 
@@ -472,17 +478,11 @@ The `missing_ok = true` flag on `current_setting('app.tenant_id', true)` is the 
 
 ### 4.4 Migrations
 
-Migrations live in `migrations/` (repo root, not under `internal/`) and run via the external `golang-migrate/migrate` CLI (image `migrate/migrate:v4.17.1`) as a distinct pre-deploy/CI step — `docker-compose.yml`'s dedicated `migrate` service (`migrate -path=/migrations -database=$DATABASE_MIGRATION_URL up`) and the `Makefile`'s `migrate-up`/`migrate-down` targets, never invoked by the application binary itself at startup. `platform-pgcommon`'s `pkg/migrate.Runner` is not used by this service (§3.3.2). The initial migration set creates all three tables, their RLS policies, and their indexes in one release (the Wave-2 "Expand" step, §18); there is no legacy-schema baggage to migrate away from, since these tables' DDL is a byte-for-byte carry-over from `org_membership_lld_5.md` (§4.2), not a redesign.
+Migrations live in `migrations/` (repo root, not under `internal/`) and run via the external `golang-migrate/migrate` CLI (image `migrate/migrate:v4.17.1`) as a distinct pre-deploy/CI step — `docker-compose.yml`'s dedicated `migrate` service (`migrate -path=/migrations -database=$DATABASE_MIGRATION_URL up`) and the `Makefile`'s `migrate-up`/`migrate-down` targets, never invoked by the application binary itself at startup. `platform-pgcommon`'s `pkg/migrate.Runner` is not used by this service (§3.3.2). The full schema — enums, the `touch_row()` trigger function, all three mapping tables with their RLS policies and indexes, `processed_events`, and the `group_mapping_app` role grants — ships in one migration (revision 2.8: squashed from seven incremental steps, since this service has never been deployed and there is no environment holding partial history to preserve); there is no legacy-schema baggage to migrate away from, since these tables' DDL is a byte-for-byte carry-over from `org_membership_lld_5.md` (§4.2), not a redesign.
 
 | # | Name | Purpose |
 |---|---|---|
-| 0001 | `enums` | `dept_role` and `tenant_role` PostgreSQL enum types (§4.1) |
-| 0002 | `touch_row_function` | The `touch_row()` trigger function (§4.5); no table yet depends on it |
-| 0003 | `group_dept_role_mappings` | Creates the table, its indexes, `trg_touch_gdrm`, `ENABLE`/`FORCE ROW LEVEL SECURITY`, `REVOKE ALL FROM PUBLIC`, and the `tenant_isolation` policy (§4.3) — the first migration to introduce and document the fail-closed `NULLIF(...,'')::uuid` pattern every later migration's comments reference |
-| 0004 | `group_tenant_role_mappings` | Same pattern as 0003, plus `chk_gtrm_no_member` |
-| 0005 | `group_dept_mappings` | Same pattern as 0003; natural key includes `department_id` (§4.2.3); no local FK to the Catalog Service by design |
-| 0006 | `processed_events` | The tenant-offboarding consumer's idempotency ledger (§7.1) — explicitly **not** RLS-protected; composite PK `(event_id, consumer)` |
-| 0007 | `app_role` | Creates the runtime role `group_mapping_app` (`NOBYPASSRLS`), grants `SELECT, INSERT, UPDATE, DELETE` on all four tables — never `BYPASSRLS` (§4.3's standing invariant) |
+| 0001 | `init` | `dept_role`/`tenant_role` enums (§4.1); the `touch_row()` trigger function (§4.5); `group_dept_role_mappings`, `group_tenant_role_mappings`, `group_dept_mappings` — each with its indexes, touch trigger, `ENABLE`/`FORCE ROW LEVEL SECURITY`, `REVOKE ALL FROM PUBLIC`, and the fail-closed `tenant_isolation` policy using `NULLIF(...,'')::uuid` (§4.3); `processed_events`, the offboarding consumer's idempotency ledger — explicitly **not** RLS-protected, composite PK `(event_id, consumer)` (§7.1); and the runtime role `group_mapping_app` (`NOBYPASSRLS`), granted `SELECT, INSERT, UPDATE, DELETE` on all four tables — never `BYPASSRLS` (§4.3's standing invariant) |
 
 **RLS safety during migrations**, mirroring `iam-lld-user-profile v1.md` §4.4: `FORCE ROW LEVEL SECURITY` overrides ownership bypass, so the migrator role would otherwise be blocked by its own policies on any migration step that needs to read across tenants (e.g. the one-time export/replication load described in §18 step 1). The migrator role is therefore granted `BYPASSRLS` explicitly and narrowly:
 
@@ -699,7 +699,9 @@ This is the one new service in the decomposition with a genuine (if narrow) inbo
 
 | Inbound type | Triggered when | Payload (key fields) | Producer — mechanics detailed in |
 |---|---|---|---|
-| `TenantOffboarded` (SQS, `tenant-lifecycle-groupmap-q`) | Realm Provisioner verifies a tenant's Keycloak realm export+delete, relayed via the same tenant-offboarding signal Core already consumes internally | `tenant_id` | Realm Provisioner (ultimate producer) / Core (existing internal relay) — §8.4 (idempotent cascade-delete loop) |
+| `TenantMembershipsPurged` (SQS, `tenant-lifecycle-groupmap-q`) | Core (iam-org-membership) relays this on a real transition into `offboarded`, on topic `iam.membership.events` | `tenant_id`, `actor_id` (not read by this consumer — the envelope's own `tenant_id` is what drives the cascade) | Core (iam-org-membership) — §8.4 (idempotent cascade-delete loop) |
+
+> **Correction (post-2.5, completed):** this signal was originally named `TenantOffboarded` on `iam.tenant.events` in this document, matching what was then believed to be a direct relay of Realm Provisioner's own tenant-lifecycle event. Core (iam-org-membership) later renamed its own tenant-scoped cascade-delete relay to `TenantMembershipsPurged` on `iam.membership.events`, specifically to stop colliding with Realm Provisioner's own, separately-scoped `TenantOffboarded` event (which Core only consumes, never re-emits — "one producer per event name"). This service's consumer code dispatches on `TenantMembershipsPurged` (`internal/adapter/inbound/consumer/offboarding_consumer.go`), and this table, §8.5.5's sequence diagram, and `api/asyncapi.yaml`'s message/schema/operation names have all been updated to match.
 
 State change driven in this service: cascade-delete this tenant's rows from `group_dept_role_mappings`, `group_tenant_role_mappings`, `group_dept_mappings` — the replacement for the lost `ON DELETE CASCADE` FK to `tenants(id)`, §4.2.1/§8.4.
 
@@ -727,7 +729,7 @@ The table is kept, empty, rather than dropped, for the same reason `api/asyncapi
 
 This service **does** need a minimal `api/asyncapi.yaml` — not for anything it produces (§7.2), but as a `receive`-only operation declaring its subscription to the tenant-offboarding event, mirrored against the producer's (Core's) own `send` operation, per the platform-wide convention that every subscription is declared as an AsyncAPI operation on both sides (source LLD §7.3.2). `schema-gov register`/`diff` have nothing to do here since this service defines no schema of its own, only consumes an existing one. **`schema-gov extract --check`/`schema-gov validate` are not currently wired into this repo's CI** for this `receive` declaration (no `.github/workflows/*.yml` step invokes `schema-gov`) — tracked as **GM-Q7** (§16) rather than left as a silent gap.
 
-**The canonical spec is referenced here, not reproduced** — mirroring `iam-lld-user-profile.md` §7.3's own anti-duplication rationale: embedding or paraphrasing the channel/operation/message/schema definitions in this document would duplicate them and invite drift. Consult the file directly for the exact `TenantOffboarded` message shape, the `receiveTenantOffboarded` operation, the `plainJsonEnvelope` trait, and the `components.tags` `published`/`consumed` blocks discussed below.
+**The canonical spec is referenced here, not reproduced** — mirroring `iam-lld-user-profile.md` §7.3's own anti-duplication rationale: embedding or paraphrasing the channel/operation/message/schema definitions in this document would duplicate them and invite drift. Consult the file directly for the exact `TenantMembershipsPurged` message shape, the `receiveTenantMembershipsPurged` operation, the `plainJsonEnvelope` trait, and the `components.tags` `published`/`consumed` blocks discussed below.
 
 > **📄 [`api/asyncapi.yaml`](../../api/asyncapi.yaml)** — AsyncAPI 3.0, hand-authored, one `receive`-only operation, zero `send` operations (GM-EVT-5).
 >
@@ -735,7 +737,7 @@ This service **does** need a minimal `api/asyncapi.yaml` — not for anything it
 
 **Single source of truth, embedded once.** `api/asyncapi.yaml` is hand-maintained and embedded into the compiled binary exactly once, by `api/embed.go` (`//go:embed asyncapi.yaml` → `api.AsyncAPISpec`), mirroring `iam-tender-acl`'s own `api/embed.go` pattern — not a second, hand-synced copy under `internal/adapter/inbound/http/`, which this service's own earlier revision used and has since retired. `handler_docs.go`'s raw-spec handler and `asyncapi_catalog.go`'s rendered-catalog handler both import and read `api.AsyncAPISpec` directly.
 
-**Tags (`components.tags`, mirroring `iam-lld-user-profile.md` §7.3's identical `published`/`consumed` convention).** `api/asyncapi.yaml` defines two reusable tags: `consumed` (this service is the subscriber — carried by the `TenantOffboarded` message and the `receiveTenantOffboarded` operation) and `published` (carried by nothing today, GM-EVT-1 — declared anyway, for symmetry with every sibling service's spec and so the `GET /asyncapi` catalog viewer's Published/Consumed split has somewhere to render a message if that ever changes, exactly matching `iam-tender-acl`'s own stated rationale for the same empty tag). The `GET /asyncapi` viewer (`asyncapi_catalog.go`) reads these tags to render "Published Messages" and "Consumed Messages" as two independent sidebar groups and page sections — a section with no messages in that direction is omitted, so "Published Messages" does not appear today.
+**Tags (`components.tags`, mirroring `iam-lld-user-profile.md` §7.3's identical `published`/`consumed` convention).** `api/asyncapi.yaml` defines two reusable tags: `consumed` (this service is the subscriber — carried by the `TenantMembershipsPurged` message and the `receiveTenantMembershipsPurged` operation) and `published` (carried by nothing today, GM-EVT-1 — declared anyway, for symmetry with every sibling service's spec and so the `GET /asyncapi` catalog viewer's Published/Consumed split has somewhere to render a message if that ever changes, exactly matching `iam-tender-acl`'s own stated rationale for the same empty tag). The `GET /asyncapi` viewer (`asyncapi_catalog.go`) reads these tags to render "Published Messages" and "Consumed Messages" as two independent sidebar groups and page sections — a section with no messages in that direction is omitted, so "Published Messages" does not appear today.
 
 ### 7.4 AWS Glue Schema Registry and `platform-schemagov`
 
@@ -940,7 +942,7 @@ sequenceDiagram
     Router-->>Core: 200 OK
 ```
 
-#### 8.5.5 `TenantOffboarded` — cascade-delete consumer
+#### 8.5.5 `TenantMembershipsPurged` — cascade-delete consumer
 
 ```mermaid
 sequenceDiagram
@@ -953,8 +955,8 @@ sequenceDiagram
     participant PG as Postgres
     participant Valkey as Valkey
 
-    SQS->>Consumer: TenantOffboarded envelope {id, tenant_id, type}
-    Consumer->>Consumer: reject if type set and != "TenantOffboarded" — validate id/tenant_id as UUIDs
+    SQS->>Consumer: TenantMembershipsPurged envelope {id, tenant_id, type}
+    Consumer->>Consumer: reject if type set and != "TenantMembershipsPurged" — validate id/tenant_id as UUIDs
     Consumer->>Idem: IsProcessed(event_id, "offboarding_consumer")
     alt already processed
         Idem-->>Consumer: true
@@ -1080,7 +1082,7 @@ Prometheus scrape of this service's `/metrics` (platform-wide convention):
 - `group_mapping_writes_total{mapping_type, result}` — three tables' upserts and deletes, split by GM-2/GM-4/GM-5.
 - `group_mapping_resolution_calls_total{result}` — GM-I1 call volume and outcome.
 - `group_mapping_cache_hit_ratio{key}` — this service's own `gm:departments`/`gm:mappings:{tenant}:local` caches (§6).
-- `group_mapping_tenant_offboarding_cascade_total{result}` — the §7.1 cascade-delete's outcome per processed `TenantOffboarded` event.
+- `group_mapping_tenant_offboarding_cascade_total{result}` — the §7.1 cascade-delete's outcome per processed `TenantMembershipsPurged` event.
 - `pgcommon_query_total{operation, status}` / `pgcommon_query_duration_seconds{operation}` — `platform-pgcommon`'s own per-query instruments (§3.3.2's `Config.Tracer`).
 
 **No optimistic-lock-conflict metric is emitted, and this is deliberate** — see §9.1. **Consumer-side metrics this service does not itself emit:** `om:grm`/`om:gdm`/`om:gtrm` cache-miss rate and stale-if-error activation count are emitted by Core, not by this service.
@@ -1279,7 +1281,7 @@ Every migration in §18 is tested for forward-only application against a snapsho
 
 ### 14.7 Chaos and failure-injection tests
 
-Two scenarios worth deliberately injecting: (1) a GM-I1 call failure coinciding with Core's `om:grm`/`om:gdm`/`om:gtrm` primary **and** stale-if-error cache both being empty — verified as part of Core's own chaos-testing surface, since the fail-open assertion in §9.3/§9.5 lives in I-10's code; and (2) a redelivered `TenantOffboarded` event arriving after this service's own cascade-delete has already completed for that tenant — confirming the `processed_events` dedup ledger makes the redelivery a true no-op.
+Two scenarios worth deliberately injecting: (1) a GM-I1 call failure coinciding with Core's `om:grm`/`om:gdm`/`om:gtrm` primary **and** stale-if-error cache both being empty — verified as part of Core's own chaos-testing surface, since the fail-open assertion in §9.3/§9.5 lives in I-10's code; and (2) a redelivered `TenantMembershipsPurged` event arriving after this service's own cascade-delete has already completed for that tenant — confirming the `processed_events` dedup ledger makes the redelivery a true no-op.
 
 ---
 
@@ -1291,7 +1293,7 @@ None directly. All three tables hold Keycloak group *names* (administrator-chose
 
 ### 15.2 This service's role in tenant offboarding and GDPR erasure
 
-Real, and narrow. Unlike Document 2's Catalog Service (no tenant-scoped row at all), this service **does** hold tenant-scoped rows, and they are exactly what §8.4's cascade-delete removes on a `TenantOffboarded` signal. The rows carry no PII (§15.1), so their removal is a data-hygiene and FK-loss-mitigation concern, not itself a privacy-erasure obligation — but the cascade still runs unconditionally on offboarding.
+Real, and narrow. Unlike Document 2's Catalog Service (no tenant-scoped row at all), this service **does** hold tenant-scoped rows, and they are exactly what §8.4's cascade-delete removes on a `TenantMembershipsPurged` signal. The rows carry no PII (§15.1), so their removal is a data-hygiene and FK-loss-mitigation concern, not itself a privacy-erasure obligation — but the cascade still runs unconditionally on offboarding.
 
 ### 15.3 Data residency
 
@@ -1415,7 +1417,7 @@ Follows Document 1 §11/§19 Wave 2 at the cross-service level; table/endpoint d
 - **`om:grm` / `om:gdm` / `om:gtrm`** — Core's consumer-side caches of this service's three mapping tables, populated via GM-I1 on a miss (§6). `om:gtrm` is new as of this extraction (GM-D4).
 - **Stale-if-error** — the 24-hour-TTL fallback cache key Core maintains for each of `om:grm`/`om:gdm`/`om:gtrm`, served only when the primary key has expired **and** a live GM-I1 call fails (§6, §9.3).
 - **GUC bridge** — the `platform-pgcommon`-provided mechanism binding `app.tenant_id` transaction-locally via `SET LOCAL`, safe under PgBouncer transaction pooling; the one genuinely new piece of infrastructure this wave builds (§3.3.2, §4.3, GM-D1).
-- **Cascade-delete (tenant-offboarding)** — this service's asynchronous, idempotent removal of a tenant's rows from all three mapping tables on a `TenantOffboarded` signal, replacing the cross-database `ON DELETE CASCADE` FK loss (§4.2.1, §7.1, §8.4).
+- **Cascade-delete (tenant-offboarding)** — this service's asynchronous, idempotent removal of a tenant's rows from all three mapping tables on a `TenantMembershipsPurged` signal, replacing the cross-database `ON DELETE CASCADE` FK loss (§4.2.1, §7.1, §8.4).
 - **Document 1 / Document 2 / Document 3 / Document 4** — this decomposition's own shorthand: Document 1 is `01-hld-delta-decomposition.md`; Document 2 is the Catalog / Admin Config Service LLD (Wave 1); Document 3 is this document (Wave 2); Document 4 is the Tender ACL Service LLD (Wave 3).
 
 ---

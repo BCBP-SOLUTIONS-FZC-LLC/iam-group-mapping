@@ -134,7 +134,7 @@ iam-group-mapping/
 │   │   ├── README.md                  # index of mermaid diagrams
 │   │   └── mermaid/                   # layer-model, package-dependencies, request-flow, reconcile-write-flow, event-consumer-flow, cache-strategy, rls-guc-flow, observability-stack (.mmd)
 │   └── lld/iam-lld-group-mapping-jit-config-service.md   # the approved Low-Level Design document
-├── migrations/                        # golang-migrate SQL pairs, 7 numbered migrations (0001–0007)
+├── migrations/                        # golang-migrate SQL pairs, single squashed migration (0001_init)
 ├── scripts/                           # local dev + build tooling (no governance logic)
 │   ├── init-localstack.sh             # provisions the SQS queue + DLQ in LocalStack for local dev
 │   ├── merge_coverage.py              # merges unit/integration/rls coverage profiles
