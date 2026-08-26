@@ -17,7 +17,7 @@
 //
 // @title           Group Mapping & JIT Config Service
 // @version         1.0.0
-// @description     System of record for group_dept_role_mappings, group_tenant_role_mappings, and group_dept_mappings. Exposes tenant-admin configuration APIs (GM-1..GM-6) and an internal JIT group-resolution API (GM-I1). This service stores no memberships, makes no authorization decisions, and publishes zero events — it only consumes TenantOffboarded.
+// @description     System of record for group_dept_role_mappings, group_tenant_role_mappings, and group_dept_mappings. Exposes tenant-admin configuration APIs (GM-1..GM-6) and an internal JIT group-resolution API (GM-I1). This service stores no memberships, makes no authorization decisions, and publishes zero events — it only consumes TenantMembershipsPurged.
 // @description
 // @description     **Tenant isolation.** Every resource is scoped by the `:id` path parameter (tenant ID); cross-tenant access is blocked by PostgreSQL Row-Level Security, fail-closed on a missing tenant GUC.
 // @description

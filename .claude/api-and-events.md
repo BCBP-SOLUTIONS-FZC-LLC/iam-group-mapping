@@ -73,7 +73,7 @@ Plus HTTP-layer statuses not modeled as `domain.Error`: `unauthorized` (401, mis
 | Key | Value | TTL | Populated by | Invalidated by |
 |-----|-------|-----|---------------|-----------------|
 | `gm:departments` | Catalog Service department list (`[{id,code,name,is_active}]`) | 600 s | `catalogclient.Client.departments()` on a miss | **Never explicitly** — relies purely on TTL expiry; there is no delete/invalidate call for this key anywhere in the codebase |
-| `gm:mappings:{tenant}:local` | `{dept_mappings, dept_role_mappings, tenant_role_mappings}` snapshot for the tenant | 120 s | `GroupMappingService.mappingsSnapshot` on a miss (`loadFullSnapshot` → `SetMappings`) | `invalidateMappingsCache` after every successful GM-2/GM-4/GM-5 write, and after the `TenantOffboarded` cascade — best-effort (`DEL` failure is logged, not fatal; short TTL self-heals) |
+| `gm:mappings:{tenant}:local` | `{dept_mappings, dept_role_mappings, tenant_role_mappings}` snapshot for the tenant | 120 s | `GroupMappingService.mappingsSnapshot` on a miss (`loadFullSnapshot` → `SetMappings`) | `invalidateMappingsCache` after every successful GM-2/GM-4/GM-5 write, and after the `TenantMembershipsPurged` cascade — best-effort (`DEL` failure is logged, not fatal; short TTL self-heals) |
 
 **GM-1/GM-3/GM-6 read this cache. GM-I1 deliberately never does.** `ResolveGroups` (GM-I1) calls `loadFullSnapshot` directly — the same function GM-1/3/6 use on a cache *miss* — but never touches `cache.GetMappings`/`SetMappings`. This is documented explicitly in `internal/core/port/cache.go`'s port comment (LLD §6.2, invariant GM-D3): the JIT resolution path must always reflect the current DB state, since it drives login-time authorization decisions elsewhere.
 
@@ -94,12 +94,12 @@ GET gm:mappings:{tenant}:local
 
 **This service publishes zero events.** There is no outbox table, no SNS/EventBridge producer, no event-publisher port anywhere in this codebase. `api/asyncapi.yaml`'s top-level description states this explicitly, and it is restated in `main.go`'s and `offboarding_consumer.go`'s package docs. The AsyncAPI spec's `published` tag exists purely for structural symmetry with sibling IAM services and carries zero messages today. **Do not add a publisher without updating the AsyncAPI spec's `published` tag and this doc.**
 
-## Consuming — one event: `TenantOffboarded`
+## Consuming — one event: `TenantMembershipsPurged`
 
 - **Queue:** `tenant-lifecycle-groupmap-q` (SQS), configured via `SQS_QUEUE_URL`. **DLQ:** `tenant-lifecycle-groupmap-q-dlq`, `maxReceiveCount=5`, 8-day retention (691200 s).
-- **Wiring** (`cmd/group-mapping/main.go`): `events.NewSQSConsumer(events.SQSConfig{QueueURL, Region, MaxMessages:10, WaitSeconds:20}, offboardingConsumer.Handle, events.WithConcurrency(CONSUMER_CONCURRENCY, default 4), events.WithMaxReceiveCount(5), events.WithDeadLetterHandler(deadLetterHandler(logger)))`. The dead-letter handler is **observability-only** — it always returns a non-nil error, so it never itself deletes a message; the actual DLQ move is entirely SQS's own redrive policy. `WithVisibilityTimeout` is deliberately never set — SQS's own configured value is authoritative.
+- **Wiring** (`cmd/group-mapping/main.go`): `events.NewSQSConsumer(events.SQSConfig{QueueURL, Region, MaxMessages:10, WaitSeconds:20}, offboardingConsumer.Handle, events.WithConcurrency(CONSUMER_CONCURRENCY, default 4), events.WithMaxReceiveCount(5), events.WithDeadLetterHandler(deadLetterHandler(logger)))`. The dead-letter handler is **observability-only** — it always returns a non-nil error, so it never itself deletes a message; the actual DLQ move is entirely SQS's own redrive policy. `WithVisibilityTimeout` is deliberately never set — SQS's own configured value is authoritative. `events.Init(serviceName, buildVersion)` is called alongside `pgmetrics.Init` to register `platform-events`' own consume-side Prometheus collectors (`events_consumed_total`, `sqs_receive_errors_total`, etc.) — omitted before, closing the same class of dark-metrics gap `pgmetrics.Init` closed for `platform-pgcommon`.
 - **Processing (`OffboardingConsumer.Handle` → `OffboardingService.HandleTenantOffboarded`):**
-  1. Reject any envelope where `env.Type != "" && env.Type != "TenantOffboarded"` — logs a warning, returns `nil` (acked, ignored).
+  1. Reject any envelope where `env.Type != "" && env.Type != "TenantMembershipsPurged"` — logs a warning, returns `nil` (acked, ignored).
   2. Parse `env.ID` and `env.TenantID` as UUIDs; either invalid/missing → non-nil error (message stays on queue for redelivery).
   3. `idempotency.IsProcessed(ctx, eventID)` — composite key `(event_id, consumer)`, `consumer = "offboarding_consumer"` (hardcoded). Already processed → log + return `nil` (no cascade re-run).
   4. Cascade delete: `deptRoleRepo.DeleteTenantMappings`, `tenantRoleRepo.DeleteTenantMappings`, `deptRepo.DeleteTenantMappings` — **three independent statements**, each `DELETE ... WHERE tenant_id = $1` in its own `withTenantTx`, **not** one shared transaction (each is independently idempotent, which is exactly why partial-failure retry is safe).
@@ -114,19 +114,19 @@ GET gm:mappings:{tenant}:local
 
 **Server:** `tenantLifecycleQueue` — SQS, security scheme `iamRole` (IRSA), scoped to `sqs:ReceiveMessage`/`DeleteMessage`/`GetQueueAttributes`/`ChangeMessageVisibility` only on this queue's ARN. No Glue Schema Registry permissions — this service has no Glue client dependency at all.
 
-**Channel `tenant-lifecycle-groupmap-q`:** one message, `TenantOffboarded`. `bindings.sqs` declares `queue.name`, `fifoQueue: false`, `deadLetterQueue.name: tenant-lifecycle-groupmap-q-dlq`, `maxReceiveCount: 5`, `retentionPeriodSeconds: 691200`.
+**Channel `tenant-lifecycle-groupmap-q`:** one message, `TenantMembershipsPurged`. `bindings.sqs` declares `queue.name`, `fifoQueue: false`, `deadLetterQueue.name: tenant-lifecycle-groupmap-q-dlq`, `maxReceiveCount: 5`, `retentionPeriodSeconds: 691200`.
 
-**Operation `receiveTenantOffboarded`:** `action: receive`, tagged `consumed`. Documents the exact processing order from the section above.
+**Operation `receiveTenantMembershipsPurged`:** `action: receive`, tagged `consumed`. Documents the exact processing order from the section above.
 
 **Tags:** `consumed` ("this service is a pure consumer — declares exactly one receive operation and zero send operations") and an empty `published` tag kept for symmetry with sibling IAM services.
 
-**Message `TenantOffboarded`:** `contentType: application/json`, trait `plainJsonEnvelope` — **plain UTF-8 JSON, no Glue wire-format header/compression**, unlike SNS-fronted topics in sibling services. Payload is the canonical `events.Envelope[json.RawMessage]` (platform-events v1.4.0):
+**Message `TenantMembershipsPurged`:** `contentType: application/json`, trait `plainJsonEnvelope` — **plain UTF-8 JSON, no Glue wire-format header/compression**, unlike SNS-fronted topics in sibling services. Payload is the canonical `events.Envelope[json.RawMessage]` (platform-events v1.4.0):
 
 ```json
 {
   "id": "018f4c3e-a1b2-7000-9d3e-4f8c1a2b3d4e",
-  "type": "TenantOffboarded",
-  "source": "iam-realm-provisioner",
+  "type": "TenantMembershipsPurged",
+  "source": "iam-org-membership",
   "specversion": "1",
   "tenant_id": "a0f2a3c4-1111-4a2b-9c3d-000000000000",
   "time": "2026-08-14T03:15:00Z",
@@ -134,10 +134,10 @@ GET gm:mappings:{tenant}:local
 }
 ```
 
-Required fields: `id`, `type`, `tenant_id`, `time`. Fields actually read by code: `id` (dedup key), `type` (must equal `TenantOffboarded`), `tenant_id` (deletion scope). All other envelope fields (`source`, `specversion`, `trace_id`, `correlation_id`, `subject`, `actor`, `ip_address`, `user_agent`, `dataschema`, `data`) are present in the schema for forward compatibility but unused by this consumer — `data` is always null/empty for this event type. `additionalProperties: true` is intentional; the consumer never calls `DisallowUnknownFields()`.
+Required fields: `id`, `type`, `tenant_id`, `time`. Fields actually read by code: `id` (dedup key), `type` (must equal `TenantMembershipsPurged`), `tenant_id` (deletion scope). All other envelope fields (`source`, `specversion`, `trace_id`, `correlation_id`, `subject`, `actor`, `ip_address`, `user_agent`, `dataschema`, `data`) are present in the schema for forward compatibility but unused by this consumer — `data` is always null/empty for this event type. `additionalProperties: true` is intentional; the consumer never calls `DisallowUnknownFields()`.
 
 **Retry / DLQ / replay:** at-least-once delivery; `maxReceiveCount=5` before a poison message moves to the DLQ; `WithDeadLetterHandler` is observability-only. The spec's `x-consumer-behavior` narrative distinguishes transient failures (safe to redrive) from malformed messages (escalate to the producer). **There is no outbox/event store in this service**, so replaying an offboarding past the 8-day DLQ retention window means manually re-running the three `DELETE ... WHERE tenant_id = $1` statements — there is no automated re-derivation path.
 
-**Schema ownership:** `x-consumer-schema-dependency` records that this service does not own or version this schema; a future `TenantOffboarded.v2` would need a new consumer version deployed before the producer's retire-after deadline for `v1`.
+**Schema ownership:** `x-consumer-schema-dependency` records that this service does not own or version this schema; a future `TenantMembershipsPurged.v2` would need a new consumer version deployed before the producer's retire-after deadline for `v1`.
 
 **No Glue Schema Registry integration exists in this service** — no wire-format codec, no `GLUE_REGISTRY_*` config, no schema-gov CLI usage. If you're used to `iam-user-profile`'s Glue-header/`schema-gov` machinery, none of it applies here; this service is a pure JSON-envelope SQS consumer with zero outbound publishing.

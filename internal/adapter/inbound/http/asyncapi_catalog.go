@@ -172,7 +172,7 @@ func (h *asyncAPICatalogHandler) handle(c *gin.Context) {
 
 // ── Renderer ─────────────────────────────────────────────────────────────────
 
-// This service consumes exactly one event (TenantOffboarded, over SQS) and
+// This service consumes exactly one event (TenantMembershipsPurged, over SQS) and
 // publishes none, so the catalog has a single message/schema pair today —
 // but messages and schemas are both walked directly off s.Comps (via
 // splitAsyncMessagesByDirection and sortedKeys respectively), not off a

@@ -8,7 +8,7 @@ This service answers one question: **"given these IdP group names, what departme
 
 Tenant admins configure the mapping through six `GET`/`PUT` endpoints (GM-1..GM-6). Every `PUT` is a **full-replacement reconcile**: the request body is the complete desired state for that tenant and mapping type, and the service computes the minimal insert/delete diff against what's currently stored — omitting a row deletes it. Re-submitting the same body twice is a no-op the second time.
 
-The service consumes exactly one event, `TenantOffboarded`, to cascade-delete a tenant's mappings when the tenant leaves the platform, and publishes **zero** events — there is no outbox and no SNS/EventBridge producer anywhere in this codebase.
+The service consumes exactly one event, `TenantMembershipsPurged`, to cascade-delete a tenant's mappings when the tenant leaves the platform, and publishes **zero** events — there is no outbox and no SNS/EventBridge producer anywhere in this codebase.
 
 ## Why this service exists
 
@@ -85,18 +85,18 @@ Full design — request/write/event-consumer flows, RLS + GUC injection, cache s
 
 - **PostgreSQL**, three tenant-scoped tables with `FORCE ROW LEVEL SECURITY`, fail-closed on a missing tenant GUC, safe under PgBouncer-style transaction pooling. A fourth table, `processed_events`, is a global (non-tenant-scoped) idempotency ledger with no RLS policy.
 - **Valkey**, cache-aside for the tenant-admin read snapshot backing GM-1/GM-3/GM-6 (`gm:mappings:{tenant}:local`, 120s TTL — GM-I1's JIT resolution deliberately never reads or populates this) and the Catalog Service's department list (`gm:departments`, 600s TTL).
-- **AWS SQS**, receive-only: consumes `TenantOffboarded` from `tenant-lifecycle-groupmap-q`; a DLQ (`tenant-lifecycle-groupmap-q-dlq`, `maxReceiveCount=5`, 8-day retention) catches messages that fail repeatedly.
+- **AWS SQS**, receive-only: consumes `TenantMembershipsPurged` from `tenant-lifecycle-groupmap-q`; a DLQ (`tenant-lifecycle-groupmap-q-dlq`, `maxReceiveCount=5`, 8-day retention) catches messages that fail repeatedly.
 - **Catalog Service**, HTTP, for GM-4 department validation only.
 
 ### Shared library dependencies
 
-Real private `github.com/BCBP-SOLUTIONS-FZC-LLC` Go modules: `platform-gincommon` (tenant identity/RBAC, plus the full HTTP observability bundle — panic recovery, request-id, OTel tracing, Prometheus `http_*` metrics, structured request logging — via `gincommon.ObservabilityMiddlewares`, and tracing SDK bootstrap via `gincommon.InitTracing`), `platform-pgcommon` (`RunInTx`/`WithGUCSet` — the only way any tenant-scoped query binds `app.tenant_id`, wrapped by `internal/adapter/outbound/postgres.withTenantTx` — plus per-query OTel spans/metrics via `Config.Tracer`), `platform-events` (SQS consumer framework — `pkg/events`). `go mod download` needs read access to that private org (see `.github/dependabot.yml` and the Dockerfile's `go_private_token` build secret).
+Real private `github.com/BCBP-SOLUTIONS-FZC-LLC` Go modules: `platform-gincommon` (tenant identity/RBAC, the full HTTP observability bundle — panic recovery, request-id, OTel tracing, Prometheus `http_*` metrics, structured request logging — via `gincommon.ObservabilityMiddlewares`, tracing SDK bootstrap via `gincommon.InitTracing`, and the shared Zap-backed logger via `pkg/logger.NewLogger`, threaded through every layer of this service), `platform-pgcommon` (`ConfigFromEnv`/`NewPool` for DSN assembly and pool config, `RunInTx`/`WithGUCSet` — the only way any tenant-scoped query binds `app.tenant_id`, wrapped by `internal/adapter/outbound/postgres.withTenantTx` — per-query OTel spans/metrics via `Config.Tracer`, slow-query logging via `Config.Logger`, and `pkg/migrate.Runner` for this service's own embedded, in-process-at-startup schema migration), `platform-events` (SQS consumer framework — `pkg/events`, plus `events.Init` for its own consume-side Prometheus metrics; no outbox usage — this service publishes zero events). `go mod download` needs read access to that private org (see `.github/dependabot.yml` and the Dockerfile's `go_private_token` build secret).
 
 ## Local development
 
 ### Prerequisites
 
-- Go 1.26.5+ (matches `go.mod`)
+- Go 1.26.6+ (matches `go.mod`)
 - Docker (required for Postgres/Valkey integration+RLS tests via `testcontainers-go`, and for LocalStack SQS emulation)
 - `golangci-lint`, `swag`, and `govulncheck` are managed as Go tools — no separate install needed
 
@@ -107,8 +107,8 @@ git clone <this-repo>
 cd iam-group-mapping
 make setup       # copies .env.example -> .env, installs .githooks/pre-commit
 make docker-up   # start PostgreSQL + Valkey + LocalStack
-make migrate-up   # apply migrations against DATABASE_MIGRATION_URL
-make run          # start the service on :8080 (sources .env automatically)
+make run          # start the service on :8080 (sources .env automatically;
+                  # migrations run in-process at startup, see "Migrations" below)
 ```
 
 ### Common commands
@@ -128,7 +128,7 @@ make docs-serve          # run the service and print every doc URL
 ### Calling the API locally
 
 ```bash
-# After make docker-up, make migrate-up, and make build/run:
+# After make docker-up and make run:
 curl -H "X-Tenant-Id: <tenant-uuid>" -H "X-User-Id: <user-uuid>" -H "X-Roles: tenant_admin" \
   http://localhost:8080/api/v1/tenants/<tenant-uuid>/group-mappings/department-roles
 
@@ -160,12 +160,15 @@ make cover-func    # per-function coverage summary
 |---|---|---|---|
 | `HTTP_PORT` | No | `8080` | REST API port |
 | `METRICS_PORT` | No | `9090` | `/metrics` port, separate from `HTTP_PORT` |
-| `DATABASE_URL` | Yes | — | Runtime app-role DSN (`group_mapping_app`, `NOBYPASSRLS`) |
-| `DATABASE_MIGRATION_URL` | No (`make migrate-*` only) | — | BYPASSRLS-capable DSN for applying migrations |
+| `DATABASE_URL` | Yes | — | Runtime app-role DSN (`group_mapping_app`, `NOBYPASSRLS`); overrides the individual `PG_*` vars below. Parsed by `platform-pgcommon.ConfigFromEnv()`, not this service's own code |
+| `PG_HOST` / `PG_PORT` / `PG_USER` / `PG_PASSWORD` / `PG_DBNAME` / `PG_SSLMODE` | No | `localhost` / `5432` / — / — / — / `require` | DSN parts used only when `DATABASE_URL` is unset |
+| `PG_MAX_CONNS` / `PG_MIN_CONNS` | No | `10` / `2` | Pool sizing (LLD §3.3.2) |
+| `PG_SLOW_QUERY_THRESHOLD` | No | `200ms` | Queries slower than this are logged at WARN through the same Zap-backed logger as everything else |
+| `PG_BOUNCER_MODE` | No | `true` (this service's default; the library's own default is `false`) | Transaction-local vs. session-scoped RLS GUC binding — see `cmd/group-mapping/main.go` |
+| `MIGRATION_DATABASE_URL` | No (falls back to `DATABASE_URL`/`PG_*`) | — | DSN for the schema migrations this service applies to itself at startup (`internal/adapter/outbound/postgres`, via `platform-pgcommon/pkg/migrate.Runner`). Must bypass PgBouncer (session-scoped advisory lock) and point at a role with DDL privileges — never the runtime `group_mapping_app` role |
 | `VALKEY_ADDR` | No | `localhost:6379` | Valkey/Redis address |
 | `VALKEY_PASSWORD` | No | — | Valkey auth |
 | `CATALOG_SERVICE_BASE_URL` | Yes | — | Catalog Service base URL (GM-4 department validation) |
-| `PG_BOUNCER_MODE` | No | `true` | Transaction-local vs. session-scoped RLS GUC binding — see `cmd/group-mapping/config.go` |
 | `SQS_QUEUE_URL` | Yes | — | `tenant-lifecycle-groupmap-q` URL |
 | `AWS_REGION` | No | `us-east-1` | AWS region for the SQS client |
 | `AWS_ENDPOINT_URL` | No | — | Override for LocalStack in local dev |
@@ -174,8 +177,7 @@ make cover-func    # per-function coverage summary
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | No | — | OTLP/gRPC trace export target (bare `host:port`, no scheme); metrics are scraped via Prometheus, not exported here |
 | `OTEL_EXPORTER_OTLP_INSECURE` | No | `false` outside `APP_ENV=dev` | Set `true` for a plaintext (non-TLS) collector |
 | `OTEL_TRACES_SAMPLER_RATIO` | No | `0.1` outside `APP_ENV=dev` | Trace sampling ratio in `[0,1]`; this service sets `1` to preserve always-sample |
-| `LOG_LEVEL` | No | `info` | slog level |
-| `ENVIRONMENT` | No | `production` | Gates the docs surface: anything other than `production` always enables it |
+| `ENVIRONMENT` | No | `production` | Gates the docs surface (anything other than `production` always enables it) and selects the logger's dev-console vs. production-JSON format (`dev`/`development`/`local` → console) |
 | `DOCS_ENABLED` | No | `false` | Force-enable the docs surface in production |
 | `DOCS_AUTH_TOKEN` | No | — | If set (and `ENVIRONMENT=production`), the docs surface requires `Authorization: Bearer <token>` |
 
@@ -202,12 +204,11 @@ See [`.env.example`](.env.example) for the full, current list with local-dev def
 
 ```bash
 make docker-up     # start Postgres + Valkey + LocalStack
-make migrate-up     # apply migrations
 make build           # compile bin/group-mapping
-make run             # run against the local stack, sourcing .env
+make run             # run against the local stack, sourcing .env (migrations run in-process at startup)
 ```
 
-The bundled `docker-compose.yml` also has a `migrate` (one-shot) and `group-mapping` service for running the whole stack containerized:
+The bundled `docker-compose.yml` also has a `group-mapping` service for running the whole stack containerized:
 
 ```bash
 make compose-up     # start everything, including the service itself

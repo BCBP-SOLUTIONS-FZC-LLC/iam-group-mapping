@@ -20,14 +20,14 @@ graph LR
         ot2["OTLP/gRPC export\n→ OTEL_EXPORTER_OTLP_ENDPOINT\n(bootstrapped by gincommon.InitTracing, cmd/group-mapping/telemetry.go)"]
     end
 
-    subgraph logs["Structured Logs  (slog, JSON handler)"]
+    subgraph logs["Structured Logs  (Zap, via platform-gincommon)"]
         l1["http_request log (gincommon)\n· fields: trace_id, request_id, tenant_id, user_id, method,\n  route, status, duration_ms"]
         l2["panic recovered log (gincommon)\n· level: Error · fields: error_category, panic, stack, route"]
         l3["events: receive failed / duplicate delivery / cascade\ncomplete log lines (consumer + OffboardingService,\nobservability.LogField* constants)"]
     end
 
     subgraph db_obs["Database"]
-        db1["pgx pool (platform-pgcommon)\n· WithTenantTx wraps every tenant-scoped query\n· connection pooling safe under PgBouncer\n  transaction-pooling mode\n· Config.Tracer emits db.query spans +\n  pgcommon_query_total/_duration_seconds"]
+        db1["pgx pool (platform-pgcommon)\n· WithTenantTx wraps every tenant-scoped query\n· connection pooling safe under PgBouncer\n  transaction-pooling mode\n· Config.Tracer emits db.query spans +\n  pgcommon_query_total/_duration_seconds\n· Config.Logger (LoggerAdapter) routes slow-query\n  WARNs through the same Zap sink as everything else"]
     end
 
     subgraph bg["Background goroutine (cmd/group-mapping/main.go)"]

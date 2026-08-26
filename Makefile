@@ -51,14 +51,6 @@ TEST_UNIT_PKGS := ./...
 
 COVER_PKG_LIST := $(shell $(GO) list ./internal/... 2>/dev/null | tr '\n' ',' | sed 's/,$$//')
 
-# The migration role MAY have BYPASSRLS; in docker-compose that's simply the
-# postgres superuser (group_mapping). Production points this at a dedicated,
-# more privileged migration role provisioned by infrastructure tooling,
-# never at the runtime app role (group_mapping_app).
-DATABASE_MIGRATION_URL ?= postgres://group_mapping:group_mapping@localhost:5432/group_mapping?sslmode=disable
-MIGRATIONS_DIR := migrations
-MIGRATE_IMAGE  := migrate/migrate:v4.17.1
-
 .PHONY: all setup install-hooks help godoc pin-base-images \
         tidy fmt fmt-check vet mod-verify vuln-check lint \
         build run clean \
@@ -68,7 +60,6 @@ MIGRATE_IMAGE  := migrate/migrate:v4.17.1
         test-ci _test-unit-cov _test-integration-cov _test-rls-cov _merge-coverage \
         cover cover-func \
         docker-build docker-push docker-up docker-down compose-up compose-down \
-        migrate-up migrate-down migrate-create \
         swag swag-check docs-serve \
         generate ci
 
@@ -137,11 +128,8 @@ help:
 	@echo "  make docker-push     - push the container image"
 	@echo "  make docker-up       - start local Postgres + Valkey + LocalStack (for \`make run\` against a live stack)"
 	@echo "  make docker-down     - stop containers started by docker-up/compose-up"
-	@echo "  make compose-up      - start the full local dev stack (postgres, valkey, migrate, service)"
+	@echo "  make compose-up      - start the full local dev stack (postgres, valkey, service — migrations run in-process at startup)"
 	@echo "  make compose-down    - stop and remove the local dev stack, including volumes"
-	@echo "  make migrate-up      - apply all pending migrations against DATABASE_MIGRATION_URL"
-	@echo "  make migrate-down    - roll back one migration against DATABASE_MIGRATION_URL"
-	@echo "  make migrate-create  - create a new migration pair (NAME=add_foo_table)"
 	@echo "  make swag            - regenerate docs/swagger/ from handler annotations"
 	@echo "  make swag-check      - fail if Swagger regeneration would change docs/swagger/ (CI drift gate)"
 	@echo "  make docs-serve      - run the service and print the doc URLs (/, /swagger, /asyncapi.yaml)"
@@ -288,21 +276,11 @@ compose-up:
 compose-down:
 	docker compose down -v
 
-# -----------------------------
-# MIGRATIONS
-# -----------------------------
-
-migrate-up:
-	docker run --rm -v $(CURDIR)/$(MIGRATIONS_DIR):/migrations --network host \
-		$(MIGRATE_IMAGE) -path=/migrations -database="$(DATABASE_MIGRATION_URL)" up
-
-migrate-down:
-	docker run --rm -v $(CURDIR)/$(MIGRATIONS_DIR):/migrations --network host \
-		$(MIGRATE_IMAGE) -path=/migrations -database="$(DATABASE_MIGRATION_URL)" down 1
-
-migrate-create:
-	docker run --rm -v $(CURDIR)/$(MIGRATIONS_DIR):/migrations \
-		$(MIGRATE_IMAGE) create -ext sql -dir /migrations -seq $(NAME)
+# Migrations live under internal/adapter/outbound/postgres/migrations/,
+# embedded into the binary and applied in-process at startup via
+# platform-pgcommon's migrate.Runner (see cmd/group-mapping/main.go) —
+# there is no separate `make migrate-up`/`migrate-down` step. Add a new
+# migration pair by hand: NNNN_description.up.sql / .down.sql.
 
 # -----------------------------
 # DOCS

@@ -14,7 +14,7 @@
 #         "error" here is a genuine repository/database failure.
 #
 #  SLO-3  Tenant offboarding cascade convergence
-#         Target: every TenantOffboarded delivery's cascade succeeds
+#         Target: every TenantMembershipsPurged delivery's cascade succeeds
 #         (result="success"); the idempotent retry design means a
 #         transient failure should self-heal within a few redeliveries,
 #         not accumulate.

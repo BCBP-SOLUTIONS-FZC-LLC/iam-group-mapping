@@ -21,7 +21,7 @@ Describe the API or behaviour change you'd like.
 - [ ] Internal HTTP API (GM-I1 group resolution)
 - [ ] Domain model (new field or entity in `internal/core/domain`)
 - [ ] Database schema (new migration required)
-- [ ] Event contract (this service only ever *consumes* `TenantOffboarded` — it publishes zero events; a change here should not introduce a producer)
+- [ ] Event contract (this service only ever *consumes* `TenantMembershipsPurged` — it publishes zero events; a change here should not introduce a producer)
 - [ ] Cache strategy (gm:departments / gm:mappings TTLs or invalidation)
 - [ ] Catalog Service integration
 - [ ] Helm / deployment config

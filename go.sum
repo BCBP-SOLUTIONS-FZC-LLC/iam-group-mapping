@@ -36,8 +36,8 @@ github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events v1.4.0 h1:5cMum6oSaZiqhF8vtmU0
 github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events v1.4.0/go.mod h1:BhR5b8ugdBoWRxeKMSafTSHp8455B93REa+MjdOqfsU=
 github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon v1.2.1 h1:paQLZYcqdCer4lwT7bSVMiHv23bii/EdCcEB4LeW3go=
 github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon v1.2.1/go.mod h1:r5pfSBAnADcKv+6S5Ih/hGEbLr08iu9fywko5k1KLA8=
-github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon v1.1.2 h1:0DqZ1/HTBRDXnk6hgZ8RwJQDLU7Ua5XdqY1Jst//K6k=
-github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon v1.1.2/go.mod h1:+PVVhiuBNSf1apuJUjoNNG4Y0Uduko/ikzzkfK/kido=
+github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon v1.2.1 h1:OWWG0KMqStcR0fZuLmeCKv82Mlbu4aOYx7H/HDB262A=
+github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon v1.2.1/go.mod h1:tCu7lX3RiggJDALCHbkn9i1hIkee9Z8/XGRHFVxnXqc=
 github.com/BurntSushi/toml v0.3.1/go.mod h1:xHWCNGjB5oqiDr8zfno3MHue2Ht5sIBksp03qcyfWMU=
 github.com/BurntSushi/toml v1.6.0 h1:dRaEfpa2VI55EwlIW72hMRHdWouJeRF7TPYhI+AUQjk=
 github.com/BurntSushi/toml v1.6.0/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
@@ -377,6 +377,8 @@ github.com/hexops/gotextdiff v1.0.3 h1:gitA9+qJrrTCsiCl7+kh75nPqQt1cx4ZkudSTLoUq
 github.com/hexops/gotextdiff v1.0.3/go.mod h1:pSWU5MAI3yDq+fZBTazCSJysOMbxWL1BSow5/V2vxeg=
 github.com/inconshreveable/mousetrap v1.1.0 h1:wN+x4NVGpMsO7ErUn/mUI3vEoE6Jt13X2s0bqwp9tc8=
 github.com/inconshreveable/mousetrap v1.1.0/go.mod h1:vpF70FUmC8bwa3OWnCshd2FqLfsEA9PFc4w1p2J65bw=
+github.com/jackc/pgerrcode v0.0.0-20220416144525-469b46aa5efa h1:s+4MhCQ6YrzisK6hFJUX53drDT4UsSW3DEhKn0ifuHw=
+github.com/jackc/pgerrcode v0.0.0-20220416144525-469b46aa5efa/go.mod h1:a/s9Lp5W7n/DD0VrVoyJ00FbP2ytTPDVOivvn2bMlds=
 github.com/jackc/pgpassfile v1.0.0 h1:/6Hmqy13Ss2zCq62VdNG8tM1wchn8zjSGOBJ6icpsIM=
 github.com/jackc/pgpassfile v1.0.0/go.mod h1:CEx0iS5ambNFdcRtxPj5JhEz+xB6uRky5eyVu/W2HEg=
 github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 h1:iCEnooe7UlwOQYpKFhBabPMi4aNAfoODPEFNiAnClxo=

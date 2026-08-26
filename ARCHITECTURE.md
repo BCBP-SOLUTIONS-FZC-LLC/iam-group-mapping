@@ -6,15 +6,15 @@ For the public contract (endpoints, request/response shapes, environment variabl
 
 ## Mental model, in one paragraph
 
-`group-mapping-jit-config` is the system of record for three small tenant-scoped tables — `group_dept_role_mappings`, `group_tenant_role_mappings`, `group_dept_mappings` — that map an IdP (Keycloak) group name to a department/role for a tenant. It exposes six tenant-admin configuration endpoints (GM-1..GM-6, full-replacement reconcile semantics on every `PUT`, cache-aside reads backed by Valkey) and one internal, mTLS-only endpoint (GM-I1) that other services call at login/token-issuance time to resolve a caller's IdP groups into department/role assignments — GM-I1 is deliberately never cached, always a live read (GM-D3). It stores no memberships and makes no authorization decisions itself — it just answers "given these group names, what departments/roles do they map to for this tenant?" It consumes exactly one event, `TenantOffboarded`, to cascade-delete a tenant's mappings, and publishes zero events.
+`group-mapping-jit-config` is the system of record for three small tenant-scoped tables — `group_dept_role_mappings`, `group_tenant_role_mappings`, `group_dept_mappings` — that map an IdP (Keycloak) group name to a department/role for a tenant. It exposes six tenant-admin configuration endpoints (GM-1..GM-6, full-replacement reconcile semantics on every `PUT`, cache-aside reads backed by Valkey) and one internal, mTLS-only endpoint (GM-I1) that other services call at login/token-issuance time to resolve a caller's IdP groups into department/role assignments — GM-I1 is deliberately never cached, always a live read (GM-D3). It stores no memberships and makes no authorization decisions itself — it just answers "given these group names, what departments/roles do they map to for this tenant?" It consumes exactly one event, `TenantMembershipsPurged`, to cascade-delete a tenant's mappings, and publishes zero events.
 
 ## Layer model
 
 ```mermaid
 graph TD
     subgraph cmd["Composition Root  —  cmd/group-mapping/"]
-        main["main.go\nwire pgcommon.Pool + Valkey client + Catalog Service client\nrouter registration · SQS consumer goroutine\nbackground: runProcessedEventsCleanup (hourly)\ngraceful shutdown order: HTTP+metrics servers -> cancel errgroup ctx -> SQS Run returns"]
-        config["config.go\nenv-driven config, fails fast on missing\nDATABASE_URL / CATALOG_SERVICE_BASE_URL / SQS_QUEUE_URL"]
+        main["main.go\nbuild the shared gincommon-backed logger · pgcommon.ConfigFromEnv() + pgcommon.Pool\n(migrations applied in-process via pgmigrate.Runner) + Valkey client + Catalog Service client\nrouter registration · SQS consumer goroutine\nbackground: runProcessedEventsCleanup (hourly)\ngraceful shutdown order: HTTP+metrics servers -> cancel errgroup ctx -> SQS Run returns -> gincommon.Shutdown"]
+        config["config.go\nenv-driven config (non-Postgres settings), fails fast on missing\nCATALOG_SERVICE_BASE_URL / SQS_QUEUE_URL"]
         swagger_info["swagger_info.go\nSwaggo API metadata annotations"]
     end
 
@@ -24,7 +24,7 @@ graph TD
     end
 
     subgraph adapters_out["Outbound Adapters  —  internal/adapter/outbound/"]
-        postgres["postgres/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · ProcessedEventsRepository\nall tenant-scoped repos go through pgcommon.WithTenantTx"]
+        postgres["postgres/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · ProcessedEventsRepository\nall tenant-scoped repos go through pgcommon.WithTenantTx\nmigrations/ (embedded) · migrate.go (RunMigrations) · logger_adapter.go · dsn.go"]
         valkey["valkey/\nCache (go-redis/v9)\ngm:departments (600s) · gm:mappings:{tenant}:local (120s)"]
         catalogclient["catalogclient/\nClient — Catalog Service HTTP integration\nCache-Aside department validation (GM-4)"]
     end
@@ -38,7 +38,7 @@ graph TD
     end
 
     subgraph core["Core  —  internal/core/"]
-        service["service/\nGroupMappingService — GM-1..GM-6, GM-I1\nOffboardingService — cascade delete on TenantOffboarded"]
+        service["service/\nGroupMappingService — GM-1..GM-6, GM-I1\nOffboardingService — cascade delete on TenantMembershipsPurged"]
         port["port/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · Cache · CatalogClient\nIdempotencyStore · TenantOffboardingService"]
         domain["domain/\nGroupDeptRoleMapping · GroupTenantRoleMapping\nGroupDeptMapping · GroupResolution · DepartmentValidity\nDeptRole / TenantRole enums · DomainError\nReconcile[T any](current, desired, key) — generic diff algorithm"]
     end
@@ -257,7 +257,7 @@ sequenceDiagram
 
 > Source: [`docs/architecture/mermaid/reconcile-write-flow.mmd`](docs/architecture/mermaid/reconcile-write-flow.mmd)
 
-The natural key per table (see `migrations/0001_init.up.sql`'s `UNIQUE` constraints, mirrored by each repository's `*Key` function):
+The natural key per table (see `internal/adapter/outbound/postgres/migrations/0001_init.up.sql`'s `UNIQUE` constraints, mirrored by each repository's `*Key` function):
 
 | Table | Natural key |
 |---|---|
@@ -282,8 +282,8 @@ sequenceDiagram
 
     Note over SQS,DLQ: This service is receive-only on the event bus.<br/>It consumes exactly one event type and publishes zero — no outbox, no SNS producer.
 
-    SQS ->>+ C: TenantOffboarded{event_id, tenant_id, occurred_at}
-    C ->> C: json.Unmarshal + validate event_type/event_id/tenant_id present
+    SQS ->>+ C: TenantMembershipsPurged{id, type, tenant_id, time}
+    C ->> C: validate env.Type/env.ID (uuid)/env.TenantID (uuid) present
 
     C ->>+ Idem: IsProcessed(ctx, event_id)
     Idem -->>- C: true | false
@@ -307,7 +307,7 @@ sequenceDiagram
         SVC -->>- C: nil | error
 
         alt cascade succeeded
-            C ->>+ Idem: MarkProcessed(ctx, event_id, "TenantOffboarded", 8d retention)
+            C ->>+ Idem: MarkProcessed(ctx, event_id)
             Note over Idem: ON CONFLICT DO NOTHING — safe if a concurrent<br/>redelivery already recorded the same event_id
             Idem -->>- C: ok
             C -->> SQS: nil (ack — message deleted)
@@ -325,15 +325,15 @@ Idempotency is checked **before** doing any work and recorded **only after** the
 
 ### Schema dependency on the producer
 
-This service registers, versions, and governs nothing in a schema registry — it publishes zero events, so there is no `platform-schemagov`/Glue integration anywhere in this codebase (unlike sibling services that produce events, e.g. `iam-org-membership`). `api/asyncapi.yaml`'s `TenantOffboarded` message carries an `x-consumer-schema-dependency` block instead of the producer-side `x-lifecycle` annotation, documenting the exact shape (`id`, `type`, `tenant_id`, `time` — the real `platform-events` `Envelope[T]` wire field names, confirmed against `pkg/events/envelope.go`) this consumer depends on.
+This service registers, versions, and governs nothing in a schema registry — it publishes zero events, so there is no `platform-schemagov`/Glue integration anywhere in this codebase (unlike sibling services that produce events, e.g. `iam-org-membership`). `api/asyncapi.yaml`'s `TenantMembershipsPurged` message carries an `x-consumer-schema-dependency` block instead of the producer-side `x-lifecycle` annotation, documenting the exact shape (`id`, `type`, `tenant_id`, `time` — the real `platform-events` `Envelope[T]` wire field names, confirmed against `pkg/events/envelope.go`) this consumer depends on.
 
-We have no automated visibility into the producer's own schema lifecycle. If the producer ever deprecates `TenantOffboarded` in favor of a replacement event type, this service needs a **new consumer** for that replacement, added ahead of the producer's retirement deadline — nothing here will fail CI or page anyone automatically when that happens. Treat any deprecation notice from the producer team as a ticket the moment it's announced.
+We have no automated visibility into the producer's own schema lifecycle. If the producer ever deprecates `TenantMembershipsPurged` in favor of a replacement event type, this service needs a **new consumer** for that replacement, added ahead of the producer's retirement deadline — nothing here will fail CI or page anyone automatically when that happens. Treat any deprecation notice from the producer team as a ticket the moment it's announced.
 
 ### Single source of truth, embedded once
 
 `api/asyncapi.yaml` is hand-maintained and embedded into the compiled binary exactly once, by `api/embed.go` (`//go:embed asyncapi.yaml` → `api.AsyncAPISpec`) — mirroring `iam-tender-acl`'s own `api/embed.go` pattern. There is no second, hand-synced copy under `internal/adapter/inbound/http/` (an earlier revision of this service kept one, refreshed via a `make docs-sync` target that has since been removed): `handler_docs.go`'s raw-spec handler and `asyncapi_catalog.go`'s rendered-catalog handler both import and read `api.AsyncAPISpec` directly, so editing `api/asyncapi.yaml` and rebuilding is the entire workflow.
 
-`api/asyncapi.yaml` also declares two reusable `components.tags` — `consumed` (carried by the `TenantOffboarded` message and the `receiveTenantOffboarded` operation) and `published` (carried by nothing today, GM-EVT-1 — declared anyway, for symmetry with every sibling service's spec, exactly matching `iam-tender-acl`'s own stated rationale for the same empty tag). The `GET /asyncapi` catalog viewer (`asyncapi_catalog.go`) reads these tags to render "Published Messages" and "Consumed Messages" as two independent sidebar groups and page sections, each omitted when empty — so "Published Messages" does not appear today, and messages/schemas are walked directly off the parsed spec rather than a hand-maintained name list, so a future addition to `api/asyncapi.yaml` renders without a matching code change here.
+`api/asyncapi.yaml` also declares two reusable `components.tags` — `consumed` (carried by the `TenantMembershipsPurged` message and the `receiveTenantMembershipsPurged` operation) and `published` (carried by nothing today, GM-EVT-1 — declared anyway, for symmetry with every sibling service's spec, exactly matching `iam-tender-acl`'s own stated rationale for the same empty tag). The `GET /asyncapi` catalog viewer (`asyncapi_catalog.go`) reads these tags to render "Published Messages" and "Consumed Messages" as two independent sidebar groups and page sections, each omitted when empty — so "Published Messages" does not appear today, and messages/schemas are walked directly off the parsed spec rather than a hand-maintained name list, so a future addition to `api/asyncapi.yaml` renders without a matching code change here.
 
 ## Cache strategy
 
@@ -376,7 +376,7 @@ flowchart TD
     end
 
     subgraph offboard["Tenant Offboarding Cascade"]
-        O1(["TenantOffboarded consumed"]) --> O2["DELETE from all 3 tables"]
+        O1(["TenantMembershipsPurged consumed"]) --> O2["DELETE from all 3 tables"]
         O2 --> O3["InvalidateMappings(tenantID)\nsame DEL as the write path"]
     end
 
@@ -429,9 +429,9 @@ sequenceDiagram
 
 > Source: [`docs/architecture/mermaid/rls-guc-flow.mmd`](docs/architecture/mermaid/rls-guc-flow.mmd)
 
-All three mapping tables have both `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` (migrations `0003`–`0005`). `FORCE` matters: without it, RLS is bypassed for the table owner, which would silently defeat the policy for any migration or admin tooling that connects as the owning role. The runtime role, `group_mapping_app`, is created `NOBYPASSRLS` (migration `0007`) — it can never bypass RLS even by accident, and no migration may widen that grant.
+All three mapping tables have both `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` (`internal/adapter/outbound/postgres/migrations/0001_init.up.sql`). `FORCE` matters: without it, RLS is bypassed for the table owner, which would silently defeat the policy for any migration or admin tooling that connects as the owning role. The runtime role, `group_mapping_app`, is created `NOBYPASSRLS` in the same migration — it can never bypass RLS even by accident, and no future migration may widen that grant.
 
-`processed_events` (migration `0006`) intentionally carries **no** RLS policy — it is not tenant-scoped data, it is a global idempotency ledger keyed by `event_id`, so `ProcessedEventsRepository` talks to the pool directly rather than through `WithTenantTx`.
+`processed_events` (also `internal/adapter/outbound/postgres/migrations/0001_init.up.sql`) intentionally carries **no** RLS policy — it is not tenant-scoped data, it is a global idempotency ledger keyed by `event_id`, so `ProcessedEventsRepository` talks to the pool directly rather than through `WithTenantTx`.
 
 ## Observability stack
 
@@ -457,14 +457,14 @@ graph LR
         ot2["OTLP/gRPC export\n→ OTEL_EXPORTER_OTLP_ENDPOINT\n(bootstrapped by gincommon.InitTracing, cmd/group-mapping/telemetry.go)"]
     end
 
-    subgraph logs["Structured Logs  (slog, JSON handler)"]
+    subgraph logs["Structured Logs  (Zap, via platform-gincommon)"]
         l1["http_request log (gincommon)\n· fields: trace_id, request_id, tenant_id, user_id, method,\n  route, status, duration_ms"]
         l2["panic recovered log (gincommon)\n· level: Error · fields: error_category, panic, stack, route"]
         l3["events: receive failed / duplicate delivery / cascade\ncomplete log lines (consumer + OffboardingService,\nobservability.LogField* constants)"]
     end
 
     subgraph db_obs["Database"]
-        db1["pgx pool (platform-pgcommon)\n· WithTenantTx wraps every tenant-scoped query\n· connection pooling safe under PgBouncer\n  transaction-pooling mode\n· Config.Tracer emits db.query spans +\n  pgcommon_query_total/_duration_seconds"]
+        db1["pgx pool (platform-pgcommon)\n· WithTenantTx wraps every tenant-scoped query\n· connection pooling safe under PgBouncer\n  transaction-pooling mode\n· Config.Tracer emits db.query spans +\n  pgcommon_query_total/_duration_seconds\n· Config.Logger (LoggerAdapter) routes slow-query\n  WARNs through the same Zap sink as everything else"]
     end
 
     subgraph bg["Background goroutine (cmd/group-mapping/main.go)"]
@@ -485,7 +485,7 @@ graph LR
 
 ## Concurrency
 
-There is no per-row optimistic-locking `WHERE ... AND record_version = $n` anywhere in this codebase — reconcile writes never `UPDATE` an existing row (a row present in both `current` and `desired` is left untouched entirely). `record_version` exists purely as an audit column, bumped by the `touch_row()` trigger (migration `0002`) on any future `UPDATE` this service doesn't currently perform.
+There is no per-row optimistic-locking `WHERE ... AND record_version = $n` anywhere in this codebase — reconcile writes never `UPDATE` an existing row (a row present in both `current` and `desired` is left untouched entirely). `record_version` exists purely as an audit column, bumped by the `touch_row()` trigger (`internal/adapter/outbound/postgres/migrations/0001_init.up.sql`) on any future `UPDATE` this service doesn't currently perform.
 
 The actual concurrency control is the `SELECT ... FOR UPDATE` row lock taken inside `ReplaceMappings`'s transaction (see [Reconcile write flow](#reconcile-write-flow)): two concurrent `PUT`s for the same tenant and mapping type serialize on that lock rather than racing to compute conflicting `{toInsert, toDelete}` sets against a stale `current` snapshot.
 
@@ -506,7 +506,7 @@ The actual concurrency control is the `SELECT ... FOR UPDATE` row lock taken ins
 - **RLS is fail-closed, not fail-open.** A missing or unbound `app.tenant_id` GUC excludes every row on read and rejects every write — it can never accidentally return another tenant's data.
 - **`group_mapping_app` never has `BYPASSRLS`.** No migration may grant it, at any point.
 - **Zero events published.** This service has no outbox, no SNS producer, no Glue schema registration. If a future requirement needs it to publish, that is a new architectural component, not an extension of the existing consumer.
-- **Idempotent event consumption.** `processed_events` guarantees a redelivered `TenantOffboarded` never re-runs a completed cascade; `MarkProcessed` only happens after `HandleTenantOffboarded` returns `nil`.
+- **Idempotent event consumption.** `processed_events` guarantees a redelivered `TenantMembershipsPurged` never re-runs a completed cascade; `MarkProcessed` only happens after `HandleTenantOffboarded` returns `nil`.
 - **`role_code = "member"` can never be assigned via a group mapping** (`ErrInvalidRole`) — membership itself is owned by a different service; this one only maps groups to non-member roles.
 
 ## Threat model (brief)
@@ -518,14 +518,14 @@ The actual concurrency control is the `SELECT ... FOR UPDATE` row lock taken ins
 | A pooled connection (PgBouncer) leaking one tenant's GUC into the next tenant's transaction | `SELECT set_config(..., true)` binds the GUC as transaction-local, not session-local; verified by `TestRLS_NoGUCLeakageAcrossPooledConnection` |
 | Privilege escalation via the runtime DB role | `group_mapping_app` created `NOBYPASSRLS`; PR checklist requires confirming no migration widens this |
 | Escalating a group mapping to grant membership | `role_code = "member"` is rejected at the domain-validation layer, before any DB call |
-| Replayed/duplicated `TenantOffboarded` delivery | `processed_events` idempotency ledger, checked before and recorded after the cascade |
+| Replayed/duplicated `TenantMembershipsPurged` delivery | `processed_events` idempotency ledger, checked before and recorded after the cascade |
 | Unauthenticated access to the internal JIT resolution endpoint | mTLS-only network path (no RBAC check in-process — the network boundary is the control) |
 | Exposure of the interactive docs surface (Swagger UI / AsyncAPI catalog) in production | Off by default (`DOCS_ENABLED`), optional bearer-token gate (`DOCS_AUTH_TOKEN`), CSP + `X-Frame-Options` + `X-Content-Type-Options` on every docs response |
 
 ## Developer tools
 
 - **Swagger UI** at `/swagger/index.html` — BCBP-themed (dark, purple/magenta gradient), generated from handler annotations via `make swag`; the only REST API doc surface (no hand-maintained OpenAPI spec).
-- **AsyncAPI event catalog** at `/asyncapi` — same theme, renders `api.AsyncAPISpec` (the embedded `api/asyncapi.yaml`), grouped into "Published Messages"/"Consumed Messages" sections by the spec's `components.tags`; only "Consumed Messages" (`TenantOffboarded`) has any content today.
+- **AsyncAPI event catalog** at `/asyncapi` — same theme, renders `api.AsyncAPISpec` (the embedded `api/asyncapi.yaml`), grouped into "Published Messages"/"Consumed Messages" sections by the spec's `components.tags`; only "Consumed Messages" (`TenantMembershipsPurged`) has any content today.
 - **Landing page** at `/` — links to both UIs and the raw AsyncAPI spec (`/asyncapi.yaml`).
 - **`make docs-serve`** — runs the service and prints every doc URL.
 

@@ -24,7 +24,7 @@ A clear description of the bug.
 ## Affected area
 - [ ] Public HTTP API (endpoint: `METHOD /api/v1/tenants/:id/group-mappings/...`)
 - [ ] Internal HTTP API (`POST /internal/tenants/:id/group-resolution`)
-- [ ] TenantOffboarded consumer (tenant-lifecycle-groupmap-q)
+- [ ] TenantMembershipsPurged consumer (tenant-lifecycle-groupmap-q)
 - [ ] Cache (Valkey — gm:departments / gm:mappings)
 - [ ] Catalog Service client (GM-4 department validation)
 - [ ] Database / migrations / RLS

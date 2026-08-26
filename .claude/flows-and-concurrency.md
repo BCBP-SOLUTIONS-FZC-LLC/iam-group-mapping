@@ -60,11 +60,11 @@ The `SELECT ... FOR UPDATE` lock is the concurrency-control mechanism (see "Conc
 5. Response: `GroupResolutionResponse{DeptMappings, DeptRoleMappings, TenantRoleMappings}` — all three arrays always present, never null.
 6. Confirmed no cache interaction anywhere in this path — `metrics.RecordCacheHit` is never called here (only `mappingsSnapshot` calls it).
 
-# Offboarding (`TenantOffboarded`) Consumer Flow
+# Offboarding (`TenantMembershipsPurged`) Consumer Flow
 
-1. SQS delivers `events.Envelope[json.RawMessage]` to `OffboardingConsumer.Handle`.
+1. SQS delivers `events.Envelope[json.RawMessage]` to `OffboardingConsumer.Handle` — `events.NewSQSConsumer`'s dispatch loop has already bound `pgcommon.WithGUCSet(ctx, GUCSet{TenantID: env.TenantID})` onto `ctx` from the envelope before calling `Handle`, though the repository layer's own `withTenantTx` binding below remains the sanctioned path regardless.
 2. Reject wrong `env.Type` (log + ack/no-op); reject invalid/missing `id`/`tenant_id` UUIDs (error, left on queue).
-3. `idempotency.IsProcessed(ctx, eventID)` — composite key `(event_id, consumer="offboarding_consumer")`. Already processed → log "duplicate TenantOffboarded delivery, skipping cascade" + return `nil` (acked, no re-run).
+3. `idempotency.IsProcessed(ctx, eventID)` — composite key `(event_id, consumer="offboarding_consumer")`. Already processed → log "duplicate TenantMembershipsPurged delivery, skipping cascade" + return `nil` (acked, no re-run).
 4. `OffboardingService.HandleTenantOffboarded(ctx, tenantID)` — **three independent** repository calls, each its own `withTenantTx` transaction, **not** one shared transaction: `deptRoleRepo.DeleteTenantMappings`, `tenantRoleRepo.DeleteTenantMappings`, `deptRepo.DeleteTenantMappings`. Each is independently idempotent (deleting nonexistent rows is a no-op) — exactly why three separate transactions is safe under partial-failure retry.
 5. `cache.InvalidateMappings(ctx, tenantID)` — best-effort, logged on failure.
 6. Only after step 4 returns `nil`: `idempotency.MarkProcessed(ctx, eventID)`.
@@ -94,6 +94,6 @@ Every `ReplaceMappings` opens its transaction with `SELECT ... WHERE tenant_id =
 4. `runProcessedEventsCleanup` (hourly ticker)
 5. A shutdown-waiter goroutine: on `SIGINT`/`SIGTERM`, uses a **fresh** `context.Background()` with a 10s timeout (deliberately not derived from the already-canceled base context) to shut down HTTP, then metrics, then `eventsConsumer.Stop()` — in that explicit order.
 
-After `group.Wait()` returns: `pgPool.DrainAndClose` (10s, waits for in-flight `WithConn`/`RunInTx` callbacks rather than aborting them), `valkeyClient.Close()`, `tel.Shutdown` (5s, OTel).
+After `group.Wait()` returns, `main`'s `defer`s run in reverse registration order (as Go always does): `valkeyClient.Close()`, then `pgPool.DrainAndClose` (10s, waits for in-flight `WithConn`/`RunInTx` callbacks rather than aborting them), then `tel.Shutdown` last (5s — `gincommon.Shutdown(logger)` flushes tracing + the Zap logger, then the business-metrics `MeterProvider` shuts down).
 
 **There is deliberately no outbox, no SNS publisher, and no other background sweeper.** This confirms the zero-events-published design at the code level, not just the docs: the only DB-writing background loop besides request/event handling is the `processed_events` retention cleanup.

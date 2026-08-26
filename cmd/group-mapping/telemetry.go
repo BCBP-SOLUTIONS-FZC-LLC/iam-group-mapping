@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"log/slog"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/prometheus"
@@ -14,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
+	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
 )
 
 const serviceName = "group-mapping-jit-config"
@@ -21,10 +21,9 @@ const serviceName = "group-mapping-jit-config"
 // telemetry owns every OpenTelemetry provider this process creates, so
 // main can shut them down cleanly on exit.
 type telemetry struct {
-	shutdownTracing func()
-	MeterProvider   *sdkmetric.MeterProvider
-	Tracer          trace.Tracer
-	Meter           metric.Meter
+	MeterProvider *sdkmetric.MeterProvider
+	Tracer        trace.Tracer
+	Meter         metric.Meter
 }
 
 // setupTelemetry wires the OpenTelemetry SDK. Tracing is bootstrapped by
@@ -39,6 +38,14 @@ type telemetry struct {
 // MeterProvider for application-level instruments), so this service still
 // builds its own Prometheus-backed MeterProvider for cmd/group-mapping's
 // /metrics endpoint.
+//
+// InitTracing's returned shutdown closure is discarded here — it's just
+// the package-level gincommon/otel.Shutdown function (see
+// platform-gincommon/internal/adapter/outbound/otel/setup.go), which
+// (*telemetry).Shutdown below calls via gincommon.Shutdown(logger)
+// instead, so the tracer provider and the Zap logger's buffered writes
+// flush together in one call, matching iam-org-membership's own shutdown
+// sequence.
 //
 // OTEL_EXPORTER_OTLP_ENDPOINT must be a bare host:port (gincommon's
 // exporter uses otlptracegrpc.WithEndpoint, not WithEndpointURL — a
@@ -56,7 +63,7 @@ func setupTelemetry(cfg config) (*telemetry, error) {
 		return nil, fmt.Errorf("build otel resource: %w", err)
 	}
 
-	shutdownTracing := gincommon.InitTracing(serviceName, buildVersion, cfg.OTELExporterOTLPEndpoint)
+	gincommon.InitTracing(serviceName, buildVersion, cfg.OTELExporterOTLPEndpoint)
 
 	promExporter, err := prometheus.New()
 	if err != nil {
@@ -69,16 +76,22 @@ func setupTelemetry(cfg config) (*telemetry, error) {
 	otel.SetMeterProvider(meterProvider)
 
 	return &telemetry{
-		shutdownTracing: shutdownTracing,
-		MeterProvider:   meterProvider,
-		Tracer:          otel.Tracer(serviceName),
-		Meter:           meterProvider.Meter(serviceName),
+		MeterProvider: meterProvider,
+		Tracer:        otel.Tracer(serviceName),
+		Meter:         meterProvider.Meter(serviceName),
 	}, nil
 }
 
-func (t *telemetry) Shutdown(ctx context.Context) {
-	t.shutdownTracing()
+// Shutdown flushes tracing (via gincommon.Shutdown, which stops the active
+// TracerProvider) and the Zap logger's buffered log entries (Shutdown
+// calls logger.Sync() when the concrete logger implements it, which the
+// gincommon-backed logger built in main() does), then shuts down the
+// OTel MeterProvider gincommon has no equivalent for.
+func (t *telemetry) Shutdown(ctx context.Context, logger port.Logger) {
+	if err := gincommon.Shutdown(logger); err != nil {
+		logger.Error("logger/tracer flush error", map[string]any{"error": err.Error()})
+	}
 	if err := t.MeterProvider.Shutdown(ctx); err != nil {
-		slog.Error("meter provider shutdown failed", slog.String("error", err.Error()))
+		logger.Error("meter provider shutdown failed", map[string]any{"error": err.Error()})
 	}
 }

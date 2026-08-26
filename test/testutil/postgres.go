@@ -11,20 +11,14 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
-	"path/filepath"
-	"runtime"
 	"time"
 
-	"github.com/golang-migrate/migrate/v4"
-	migratepg "github.com/golang-migrate/migrate/v4/database/postgres"
-	// Registers the "file://" migration source scheme used by
-	// applyMigrations below.
-	_ "github.com/golang-migrate/migrate/v4/source/file"
-	// Registers the "postgres" database/sql driver used throughout this
-	// file.
+	// Registers the "postgres" database/sql driver used by waitForPing.
 	_ "github.com/lib/pq"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/postgres"
 )
 
 // PostgresFixture is a running PostgreSQL container with migrations
@@ -85,7 +79,7 @@ func StartPostgres(ctx context.Context) (*PostgresFixture, func(), error) {
 		return nil, nil, fmt.Errorf("wait for postgres readiness: %w", err)
 	}
 
-	if err := applyMigrations(adminDSN); err != nil {
+	if err := postgres.RunMigrations(ctx, adminDSN); err != nil {
 		teardown()
 		return nil, nil, fmt.Errorf("apply migrations: %w", err)
 	}
@@ -114,34 +108,4 @@ func waitForPing(ctx context.Context, dsn string) error {
 		time.Sleep(500 * time.Millisecond)
 	}
 	return fmt.Errorf("postgres never became ready: %w", lastErr)
-}
-
-func applyMigrations(dsn string) error {
-	_, thisFile, _, _ := runtime.Caller(0)
-	migrationsDir := filepath.Join(filepath.Dir(thisFile), "..", "..", "migrations")
-
-	db, err := sql.Open("postgres", dsn)
-	if err != nil {
-		return fmt.Errorf("open db for migrations: %w", err)
-	}
-	defer func() {
-		if closeErr := db.Close(); closeErr != nil {
-			fmt.Fprintln(os.Stderr, "testutil: close migration connection:", closeErr)
-		}
-	}()
-
-	driver, err := migratepg.WithInstance(db, &migratepg.Config{})
-	if err != nil {
-		return fmt.Errorf("build migrate driver: %w", err)
-	}
-
-	m, err := migrate.NewWithDatabaseInstance("file://"+migrationsDir, "postgres", driver)
-	if err != nil {
-		return fmt.Errorf("build migrator: %w", err)
-	}
-
-	if err := m.Up(); err != nil && err != migrate.ErrNoChange {
-		return fmt.Errorf("run migrations: %w", err)
-	}
-	return nil
 }

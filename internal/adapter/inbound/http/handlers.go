@@ -1,8 +1,6 @@
 package http
 
 import (
-	"log/slog"
-
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/trace"
@@ -12,7 +10,6 @@ import (
 
 type handlers struct {
 	svc    port.GroupMappingService
-	logger *slog.Logger
 	tracer trace.Tracer
 }
 

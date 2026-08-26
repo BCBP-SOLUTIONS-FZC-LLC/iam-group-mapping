@@ -4,7 +4,7 @@ This is an internal IAM microservice for the XpertPMS platform. This guide cover
 
 ## Prerequisites
 
-- Go 1.26.5+ (matches `go.mod`)
+- Go 1.26.6+ (matches `go.mod`)
 - Docker (required for PostgreSQL + Valkey integration/RLS tests via `testcontainers-go`, and for LocalStack SQS emulation)
 - `golangci-lint`, `swag`, and `govulncheck` are managed as Go tools (`go.mod`'s `tool` directive) — no separate install needed
 - No private-registry credentials needed: `third_party/platform-*` are vendored stand-ins consumed via `replace` directives in `go.mod`, not fetched over the network
@@ -17,10 +17,9 @@ cd iam-group-mapping
 make setup          # copies .env.example -> .env, installs .githooks/pre-commit
 make tidy            # go mod tidy
 make docker-up       # start PostgreSQL + Valkey + LocalStack
-make migrate-up       # apply migrations against DATABASE_MIGRATION_URL
 make lint             # verify the linter passes
 make test             # run all tests (requires Docker)
-make run              # start the server on :8080
+make run              # start the server on :8080 — migrations run in-process at startup
 ```
 
 To run only unit tests (no Docker required):
@@ -43,13 +42,13 @@ internal/
     http/             ← Gin handlers, router, docs surface (Swagger theme, AsyncAPI catalog, landing page)
     consumer/         ← OffboardingConsumer — the service's ONLY event-driven behavior
   adapter/outbound/
-    postgres/         ← Repository implementations, all through withTenantTx (platform-pgcommon's RunInTx + WithGUCSet)
+    postgres/         ← Repository implementations, all through withTenantTx (platform-pgcommon's RunInTx + WithGUCSet);
+                         migrations/ (embedded golang-migrate SQL, applied in-process at startup via pgmigrate.Runner)
     valkey/           ← Cache adapter (go-redis/v9) — gm:departments, gm:mappings:{tenant}:local
     catalogclient/    ← Catalog Service HTTP client (GM-4 department validation)
 internal/observability/ ← OTel metrics + shared slog field-name constants
 api/asyncapi.yaml       ← AsyncAPI 3.0 events contract (the one consumed event; hand-maintained, source of truth)
 docs/swagger/           ← Auto-generated Swagger 2.0 spec (make swag) — the only REST API doc surface
-migrations/             ← golang-migrate SQL, monotonically numbered
 test/                   ← All tests live here, not beside production code, except unit tests
 ```
 
@@ -81,15 +80,18 @@ For full design detail see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ### Adding a new repository migration
 
-1. Add `NNNN_description.up.sql` and `NNNN_description.down.sql` to `migrations/`. **Numbering is monotonic** — the latest is `0001` (this service has not been deployed anywhere yet, so history was squashed to a single init migration; see `migrations/0001_init.up.sql`), so the next new migration starts at `0002`. Never reuse a number and never re-order existing ones. Once this service has a real deployed environment, stop squashing — from that point on, migrations are additive only.
-2. Verify: `make docker-up && make migrate-up && make run`.
-3. If the migration adds a tenant-scoped table, it **must** have both `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY`, plus a fail-closed policy using the `NULLIF(current_setting('app.tenant_id', true), '')::uuid` pattern (see `migrations/0001_init.up.sql`) — not a bare `current_setting(...)::uuid`, which raises on an empty GUC instead of failing closed.
+Migrations are embedded into the binary from `internal/adapter/outbound/postgres/migrations/` and applied in-process at startup via `platform-pgcommon/pkg/migrate.Runner` (see `cmd/group-mapping/main.go`) — matching `iam-user-profile`'s and `iam-org-membership`'s own wiring. There is no separate `make migrate-up`/`migrate-down` step.
+
+1. Add `NNNN_description.up.sql` and `NNNN_description.down.sql` to `internal/adapter/outbound/postgres/migrations/`. **Numbering is monotonic** — the latest is `0001` (this service has not been deployed anywhere yet, so history was squashed to a single init migration; see `0001_init.up.sql`), so the next new migration starts at `0002`. Never reuse a number and never re-order existing ones. Once this service has a real deployed environment, stop squashing — from that point on, migrations are additive only.
+2. Verify: `make docker-up && make run` — the app applies the new migration on startup; check the log for `migrations: applied up to version N`.
+3. If the migration adds a tenant-scoped table, it **must** have both `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY`, plus a fail-closed policy using the `NULLIF(current_setting('app.tenant_id', true), '')::uuid` pattern (see `0001_init.up.sql`) — not a bare `current_setting(...)::uuid`, which raises on an empty GUC instead of failing closed.
 4. Add or update RLS policy tests in `test/rls/` if the migration touches a tenant-scoped table.
-5. Grant only what `group_mapping_app` actually needs (`SELECT, INSERT, UPDATE, DELETE`) — **never** `BYPASSRLS`, and never via `ALTER ROLE` in a migration that also creates the role (see `migrations/0001_init.up.sql`'s comment on why the migration/superuser role is provisioned externally).
+5. Grant only what `group_mapping_app` actually needs (`SELECT, INSERT, UPDATE, DELETE`) — **never** `BYPASSRLS`, and never via `ALTER ROLE` in a migration that also creates the role (see `0001_init.up.sql`'s comment on why the migration/superuser role is provisioned externally, via `MIGRATION_DATABASE_URL`).
+6. New indexes on the mapping tables **must** use `CREATE INDEX CONCURRENTLY`, run outside a transaction (the SQL file must contain no explicit `BEGIN`/`COMMIT` — golang-migrate handles this automatically when none is present). A plain `CREATE INDEX` takes an `AccessExclusiveLock` and stalls writes on a large table.
 
 ### Extending the event consumer
 
-This service is receive-only — it consumes `TenantOffboarded` and publishes nothing. If a new inbound event type is ever needed:
+This service is receive-only — it consumes `TenantMembershipsPurged` and publishes nothing. If a new inbound event type is ever needed:
 
 1. Add the payload struct and its unmarshal logic near `internal/adapter/inbound/consumer/offboarding_consumer.go`'s `tenantOffboardedPayload` pattern.
 2. Preserve the check-then-mark idempotency order: check `processed_events` before doing any work, mark it processed only after the handler returns `nil`.

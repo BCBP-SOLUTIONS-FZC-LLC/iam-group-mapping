@@ -24,12 +24,12 @@
 - **New cache key:** add to `internal/adapter/outbound/valkey/cache.go`, add a `CacheKey*` constant to `internal/core/port/metrics.go`, wire invalidation into the write path **after** the transaction commits, never before.
 - **Adding a background sweeper:** follow `runProcessedEventsCleanup`'s shape in `main.go` — wire it into the top-level `errgroup`, make it read its interval from config (not hard-coded, unless there's a documented reason like the current one), and make sure the shutdown-waiter goroutine's explicit ordering still makes sense with the new goroutine added.
 - **If you're ever asked to publish an event from this service:** stop and confirm that's actually intended — it's a deliberate, documented architectural choice that this service publishes zero events. If genuinely needed, update `api/asyncapi.yaml`'s `published` tag (currently empty, kept only for symmetry), add a real outbox/publisher (there is none today, nothing to extend), and update `api-and-events.md`'s "Publishing — none" section.
-- **Replace logger/tracer:** both are wired directly via `gincommon`/`pgcommon`/local `sdkmetric` setup in `cmd/group-mapping/telemetry.go` and `main.go`; there's no `port.Logger`/`port.Tracer` abstraction to satisfy in `internal/core/port/` (this service's core layer takes a `*slog.Logger` and OTel `tracer`/`meter` directly, not its own port interfaces).
+- **Replace logger/tracer:** the logger is `internal/core/port.Logger` (Debug/Info/Warn/Error(msg, map[string]any)), matching `platform-gincommon`'s and `platform-events`' own Logger shape exactly — built once via `platform-gincommon/pkg/logger.NewLogger` in `main.go` and threaded through every layer with no adapter code; `port.SlogStyleLogger` wraps it for slog-style call sites. The core layer's `tracer`/`meter` fields stay plain OTel `trace.Tracer`/`metric.Meter`, wired via `gincommon`/`pgcommon`/local `sdkmetric` setup in `cmd/group-mapping/telemetry.go` and `main.go` — there's no `port.Tracer` abstraction, only `port.Logger`.
 
 # Development Workflow
 
 1. **New feature:** write a failing unit test beside the production code (no `test/unit/` dir — unit tests live next to what they test) or in `test/rls/`/`test/integration/` → implement in `internal/core/service/` → wire in the handler → update swaggo annotations + `make swag` → run `make test-rls` if the change touches RLS/tenant-scoped queries.
-2. **DB schema change:** `make migrate-create NAME=...` → write the up/down SQL pair in `migrations/` → `make migrate-up` locally → `make test-rls` → verify the new/changed table follows the standard RLS pattern (`ENABLE`+`FORCE ROW LEVEL SECURITY`, `REVOKE ALL FROM PUBLIC`, the `NULLIF(...)::uuid` policy) unless it's deliberately global/non-tenant-scoped like `processed_events`.
+2. **DB schema change:** hand-write the `NNNN_description.up.sql`/`.down.sql` pair in `internal/adapter/outbound/postgres/migrations/` (no scaffold command — migrations are embedded and applied in-process at startup via `platform-pgcommon/pkg/migrate.Runner`, `postgres.RunMigrations`, matching `iam-user-profile`/`iam-org-membership`; there is no `make migrate-up`) → `make run` (or `make test-rls`/`test-integration`) to apply it and verify → confirm the new/changed table follows the standard RLS pattern (`ENABLE`+`FORCE ROW LEVEL SECURITY`, `REVOKE ALL FROM PUBLIC`, the `NULLIF(...)::uuid` policy) unless it's deliberately global/non-tenant-scoped like `processed_events`.
 3. **Cache invalidation change:** update both the cache writer (service method, post-commit) and the read-side cache-aside logic in `valkey/cache.go`; confirm GM-I1 still bypasses the cache entirely if you touch `ResolveGroups`.
 4. **Endpoint change:** update swaggo annotations first → `make swag` to regenerate `docs/swagger/` (checked in, `make swag-check` gates drift in CI) → implement handler + tests.
 5. **Reconcile-diff change:** any change to a `key` function used with `domain.Reconcile` needs a test proving both "add new row" and "same key, changed non-key field" behave correctly — the latter is the class of bug that shipped once already (see CHANGELOG).
@@ -71,7 +71,7 @@ See `operations.md`'s Appendix for the full table with HTTP status codes. Quick 
 
 ---
 
-**Document version:** 1.0 (aligned with platform-pgcommon v1.1.2, platform-gincommon v1.2.1, platform-events v1.4.0; post-GM-D9/GM-D10 hardening pass, LLD contract-conformance fixes)
+**Document version:** 1.1 (aligned with platform-pgcommon v1.2.1, platform-gincommon v1.2.1, platform-events v1.4.0; post-GM-D9/GM-D10 hardening pass, LLD contract-conformance fixes, self-migration + shared Zap logger + events.Init sibling-conformance pass)
 
 **Date:** August 2026
 

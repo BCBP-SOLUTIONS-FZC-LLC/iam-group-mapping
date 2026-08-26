@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"log/slog"
 	"testing"
 	"time"
 
@@ -57,9 +55,8 @@ func (f *fakeIdempotencyStore) MarkProcessed(_ context.Context, eventID uuid.UUI
 }
 
 func newTestConsumer(svc *fakeOffboardingService, store *fakeIdempotencyStore) *consumer.OffboardingConsumer {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	return consumer.NewOffboardingConsumer(svc, store, logger, tracer)
+	return consumer.NewOffboardingConsumer(svc, store, nil, tracer)
 }
 
 // envelope builds a platform-events Envelope carrying only the fields

@@ -2,17 +2,21 @@
 
 **Database:** `group_mapping` on PostgreSQL, run in PgBouncer-style transaction-pooling mode.
 
-**Pool configuration** (`cmd/group-mapping/main.go`):
+**Pool configuration** (`cmd/group-mapping/main.go`), matching `iam-user-profile`'s and `iam-org-membership`'s own wiring:
 ```go
-pgcommon.NewPool(ctx, pgcommon.Config{
-    PGBouncerMode: cfg.PGBouncerMode,  // env PG_BOUNCER_MODE, default true
-    GUCProvider:   pgcommon.GUCSetFromContext,
-    MaxConns:      10,                 // set explicitly per LLD §3.3.2, not pgcommon's library default
-    // MinConns left at the Go zero-value (0) — required under PgBouncer txn pooling
-    Tracer:        otelPgcommonTracer{tracer: tel.Tracer},
-})
+pgCfg, pgWarnings := pgcommon.ConfigFromEnv()  // DATABASE_URL/PG_* — one DSN/pool-sizing implementation
+// ... log pgWarnings ...
+pgCfg.GUCProvider = pgcommon.GUCSetFromContext
+if os.Getenv("PG_BOUNCER_MODE") == "" {
+    pgCfg.PGBouncerMode = true  // this service's safe default; library default is false
+}
+pgCfg.Logger = postgres.NewLoggerAdapter(logger)  // pgcommon v1.2.0+ domain.Logger — see below
+pgCfg.Tracer = otelPgcommonTracer{tracer: tel.Tracer}
+pgcommon.NewPool(ctx, pgCfg)
 ```
-Unlike `iam-user-profile`, `PG_BOUNCER_MODE` defaults to `true` here (`getEnvBool("PG_BOUNCER_MODE", true)` in `config.go`) — deliberately not pgcommon's own library default of `false` — because the RLS test suite depends on transaction-local GUC binding. `PGBouncerMode: true` forces `platform-pgcommon` to bind RLS GUCs **transaction-locally** (`set_config(..., true)`), never session-wide, so a pooled physical connection can never leak one tenant's GUC into the next transaction.
+`PGBouncerMode: true` forces `platform-pgcommon` to bind RLS GUCs **transaction-locally** (`set_config(..., true)`), never session-wide, so a pooled physical connection can never leak one tenant's GUC into the next transaction — the RLS test suite depends on this. `MaxConns`/`MinConns`/`SlowQueryThreshold` are no longer hardcoded here; they come from `ConfigFromEnv()`'s `PG_MAX_CONNS`/`PG_MIN_CONNS`/`PG_SLOW_QUERY_THRESHOLD` env vars, defaulting to the same values (10/2/200ms) this service previously hardcoded.
+
+**Logger** (`internal/adapter/outbound/postgres/logger_adapter.go`): `pgcommon.Config.Logger` was retyped in v1.2.0 against a public `pkg/domain.Logger` (previously an internal, externally-unimplementable interface) — `LoggerAdapter` wraps this service's own `port.Logger` to satisfy it, so pgcommon's slow-query WARN log now routes through the same Zap-backed sink as everything else, matching both sibling services' identical `LoggerAdapter`.
 
 **GUC for RLS tenant scoping:** `app.tenant_id` (custom GUC).
 
@@ -87,16 +91,38 @@ END;
 
 ## Migration
 
-A single migration, `0001_init` — this service has never been deployed, so the
-seven incremental migrations it originally shipped as (`enums`,
-`touch_row_function`, one per mapping table, `processed_events`, `app_role`)
-were squashed into one before first deploy. It creates, in order: the
-`dept_role`/`tenant_role` enums; the `touch_row()` trigger function; all
-three mapping tables (each with its indexes, touch trigger, `ENABLE`/`FORCE
-ROW LEVEL SECURITY`, `REVOKE ALL FROM PUBLIC`, and the fail-closed
-`tenant_isolation` policy using `NULLIF(...,'')::uuid`); `processed_events`
-(no RLS, composite PK `(event_id, consumer)`); and the `group_mapping_app`
-runtime role with its grants.
+A single migration, `0001_init`, embedded into the binary from
+`internal/adapter/outbound/postgres/migrations/` (`//go:embed`) and applied
+**in-process at startup** via `platform-pgcommon/pkg/migrate.Runner`
+(`postgres.RunMigrations`, called from `cmd/group-mapping/main.go` **before**
+`pgcommon.NewPool` opens the runtime app pool — load-bearing, not incidental:
+the migration creates the `group_mapping_app` role from scratch, and
+`NewPool` eagerly `Ping()`s the pool it opens, so opening the app pool first
+would fail on every genuinely fresh database) — matching `iam-user-profile`'s
+and `iam-org-membership`'s own wiring. There is no external `golang-migrate`
+CLI step; the tracking table is
+`pgcommon_migrations` (the runner's own, isolated table — never
+`schema_migrations`). The runner acquires a Postgres advisory lock with a
+30s `lock_timeout`, so concurrent pods starting during a rolling deploy
+serialize on it rather than double-applying.
+
+This service has never been deployed, so the seven incremental migrations
+it originally shipped as (`enums`, `touch_row_function`, one per mapping
+table, `processed_events`, `app_role`) were squashed into this one before
+first deploy. It creates, in order: the `dept_role`/`tenant_role` enums; the
+`touch_row()` trigger function; all three mapping tables (each with its
+indexes, touch trigger, `ENABLE`/`FORCE ROW LEVEL SECURITY`, `REVOKE ALL
+FROM PUBLIC`, and the fail-closed `tenant_isolation` policy using
+`NULLIF(...,'')::uuid`); `processed_events` (no RLS, composite PK
+`(event_id, consumer)`); and the `group_mapping_app` runtime role with its
+grants.
+
+`MigrationDSNFromEnv()` (`internal/adapter/outbound/postgres/dsn.go`) reads
+`MIGRATION_DATABASE_URL` — a role with DDL privileges, distinct from (and
+more privileged than) `DATABASE_URL`'s runtime `group_mapping_app` role —
+falling back to `DSNFromEnv()`/`DATABASE_URL` when unset. It MUST bypass
+PgBouncer: the advisory lock is session-scoped and breaks under transaction
+pooling.
 
 ## RLS mechanics
 
@@ -129,7 +155,7 @@ With `PGBouncerMode: true`, `pgcommon.RunInTx` issues `SELECT set_config('app.te
 
 - `group_mapping_app` — `LOGIN PASSWORD '...' NOBYPASSRLS`, created idempotently (`IF NOT EXISTS`). Grants: `USAGE ON SCHEMA public`, `SELECT, INSERT, UPDATE, DELETE` on all four tables. **No DDL grants, no `TRUNCATE`/`REFERENCES`.**
 - **Standing invariant: `group_mapping_app` never has `BYPASSRLS`. No migration may grant it, at any point.** Unlike `iam-user-profile`, this service has **no second BYPASSRLS pool** for cross-tenant reads — it doesn't need one, since its only cross-tenant operation (the offboarding cascade) deletes by an explicitly-supplied `tenant_id`, not by scanning across tenants.
-- The migration itself must be run by a role that already has superuser/BYPASSRLS (e.g. the docker-compose `postgres` superuser, or an externally provisioned migrator role) — provisioned outside this repo's migration set, to avoid the chicken-and-egg problem of a migration creating the very role required to run it.
+- The migration itself must be run by a role that already has superuser/BYPASSRLS (e.g. the docker-compose `postgres` superuser, or an externally provisioned migrator role, referenced via `MIGRATION_DATABASE_URL`) — provisioned outside this repo's migration set, to avoid the chicken-and-egg problem of a migration creating the very role required to run it.
 
 ## Repository implementation notes
 
@@ -152,7 +178,7 @@ All three mapping repositories (`group_dept_role_repository.go`, `group_tenant_r
 
 `test/testutil/postgres.go`'s `StartPostgres(ctx)`:
 - Launches `postgres:16-alpine` via `testcontainers.GenericContainer` (`POSTGRES_DB=group_mapping`), waits for the port then `waitForPing` (polls up to 30s).
-- Applies every migration via `golang-migrate/migrate/v4` against an **admin DSN** (superuser role).
+- Applies the migration via `postgres.RunMigrations` (the same function `cmd/group-mapping/main.go` calls in production) against an **admin DSN** (superuser role) — no direct `golang-migrate/migrate/v4` dependency in this file anymore.
 - Also builds an **app DSN** using the exact `group_mapping_app` dev credentials created by the migration — so RLS tests exercise the same restricted, `NOBYPASSRLS` role production code uses, not a superuser.
 - Returns `&PostgresFixture{AdminDSN, AppDSN}` + a `teardown func()`.
 - Contains no reference to `PGBouncerMode`/`MinConns`/`MaxConns` itself — it only produces raw DSN strings; the RLS/integration/e2e suites that consume the fixture open their own `pgcommon.Pool` with whatever `PGBouncerMode` they want to exercise.

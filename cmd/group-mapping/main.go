@@ -1,7 +1,7 @@
 // Command group-mapping runs the group-mapping-jit-config service: the
 // system of record for group_dept_role_mappings, group_tenant_role_mappings,
 // and group_dept_mappings, exposing tenant-admin configuration APIs and an
-// internal JIT group-resolution API, and consuming TenantOffboarded events
+// internal JIT group-resolution API, and consuming TenantMembershipsPurged events
 // to cascade-delete a tenant's mappings. It stores no memberships, makes no
 // authorization decisions, and publishes zero events.
 package main
@@ -19,6 +19,7 @@ import (
 	"time"
 
 	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
+	gincommonlogger "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/logger"
 	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 	pgmetrics "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgmetrics"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -31,6 +32,7 @@ import (
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/catalogclient"
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/postgres"
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/valkey"
+	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/service"
 	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
@@ -41,7 +43,7 @@ var buildVersion = "dev"
 
 func main() {
 	if err := run(); err != nil {
-		slog.Error("group-mapping exited with error", slog.String("error", err.Error()))
+		slog.Error("group-mapping exited with error", "error", err.Error())
 		os.Exit(1)
 	}
 }
@@ -52,8 +54,23 @@ func run() error {
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	logger := newLogger(cfg)
-	slog.SetDefault(logger)
+	// The shared, gincommon-backed Zap logger (development console format
+	// for APP_ENV=dev/development/local, JSON otherwise) — built once
+	// here and passed to every layer below (HTTP middleware via
+	// router.go, the SQS consumer via platform-events' Logger, the core
+	// services, and catalogclient), matching iam-user-profile's and
+	// iam-org-membership's own wiring. This replaces a hand-rolled
+	// slog.NewJSONHandler logger plus two bespoke slog-to-vendor-interface
+	// adapters (gincommonLogger, slogEventsLogger) that existed solely to
+	// satisfy those libraries' identical Debug/Info/Warn/Error(msg,
+	// map[string]any) shape — port.Logger now matches that shape exactly,
+	// so the concrete *ZapLogger this returns satisfies gincommon's,
+	// platform-events', and this service's own port.Logger with zero
+	// adapter code at any of those boundaries.
+	logger, err := gincommonlogger.NewLogger(cfg.Environment)
+	if err != nil {
+		return fmt.Errorf("init logger: %w", err)
+	}
 
 	baseCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -65,7 +82,7 @@ func run() error {
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		tel.Shutdown(shutdownCtx)
+		tel.Shutdown(shutdownCtx, logger)
 	}()
 
 	// pgmetrics.Init registers pgcommon's own pgcommon_query_total /
@@ -80,43 +97,73 @@ func run() error {
 	// documenting it — this service does, so its query metrics are real.
 	pgmetrics.Init(serviceName, buildVersion)
 
-	// PGBouncerMode (env: PG_BOUNCER_MODE, default true — see config.go)
-	// forces platform-pgcommon to bind RLS GUCs transaction-locally
-	// (set_config(..., true)) rather than session-wide on every connection
-	// acquire — the invariant this service's RLS test suite
-	// (TestRLS_NoGUCLeakageAcrossPooledConnection) depends on, matching the
-	// migrations' own transaction-local set_config calls. GUCProvider reads
-	// the domain.GUCSet bound per tenant-scoped repository call via
-	// withTenantTx (see internal/adapter/outbound/postgres/tenanttx.go).
-	pgPool, err := pgcommon.NewPool(baseCtx, pgcommon.Config{
-		DSN:           cfg.DatabaseURL,
-		GUCProvider:   pgcommon.GUCSetFromContext,
-		PGBouncerMode: cfg.PGBouncerMode,
-		// MinConns: 0 (Go zero-value) and MaxConns: 10 are the values
-		// specified in LLD §3.3.2 — MaxConns is set explicitly rather than
-		// relying on pgcommon's library default, which may differ.
-		MaxConns: 10,
-		// Tracer activates pgcommon's own per-query OTel spans (db.query)
-		// and, now that pgmetrics.Init has run above, its
-		// pgcommon_query_total/pgcommon_query_duration_seconds Prometheus
-		// metrics (see pgcommon/pool.go's otelQueryTracer) — otherwise
-		// every Postgres call is invisible in traces and unmeasured,
-		// despite every other component in this service (catalogClient,
-		// the services, router, consumer) already receiving tel.Tracer.
-		//
-		// Logger is deliberately NOT set here: pgcommon.Config.Logger is
-		// typed port.Logger, an unexported interface from
-		// platform-pgcommon's internal/core/port package whose methods take
-		// ...port.Field (also unexported) — an external module cannot
-		// construct a value satisfying it (Go requires identical named
-		// types for interface method parameters, and that type cannot be
-		// spelled outside the module). Confirmed by grepping the v1.1.2
-		// module tree: the only real implementation is a Mock in
-		// test/fixtures, not suitable for production. This disables
-		// pgcommon's built-in slow-query WARN log only — the OTel span and
-		// Prometheus metrics paths above are unaffected.
-		Tracer: otelPgcommonTracer{tracer: tel.Tracer},
-	})
+	// events.Init registers platform-events' own consume-side Prometheus
+	// collectors (events_consumed_total, events_consume_duration_seconds,
+	// sqs_receive_errors_total, sqs_delete_errors_total,
+	// sqs_visibility_extension_errors_total, events_codec_decode_total/
+	// _duration_seconds, platform_events_build_info — its outbox_*
+	// collectors stay permanently at zero, this service publishes none)
+	// on the same default Prometheus registry promhttp.Handler() below
+	// reads from. Without this call those metrics stay dark on /metrics —
+	// matching iam-org-membership's own events.Init call.
+	events.Init(serviceName, buildVersion)
+
+	// pgCfg — pgcommon.ConfigFromEnv() reads DATABASE_URL/PG_* directly so
+	// DSN assembly and pool sizing have exactly one implementation instead
+	// of a second one hand-rolled here, matching iam-user-profile's and
+	// iam-org-membership's own wiring. Warnings describe invalid/insecure
+	// env values that were replaced by safe defaults.
+	pgCfg, pgWarnings := pgcommon.ConfigFromEnv()
+	for _, w := range pgWarnings {
+		logger.Warn("postgres config warning", map[string]any{"key": w.Key, "reason": w.Reason})
+	}
+	pgCfg.GUCProvider = pgcommon.GUCSetFromContext
+	// PG_BOUNCER_MODE's library default is false; this service's RLS test
+	// suite (TestRLS_NoGUCLeakageAcrossPooledConnection) and its
+	// migrations' fail-closed design both depend on transaction-local GUC
+	// binding, so the safe choice has to be the default here, with
+	// PG_BOUNCER_MODE=false available only as a deliberate, explicit
+	// opt-out — see .env.example/values.yaml, which both set it to true
+	// explicitly for exactly this reason.
+	if os.Getenv("PG_BOUNCER_MODE") == "" {
+		pgCfg.PGBouncerMode = true
+	}
+	// pgcommon v1.2.0 retyped Config.Logger against a public domain.Logger
+	// (previously typed against an internal, externally-unimplementable
+	// interface) — slow-query warnings now route through the same
+	// Zap-backed sink as everything else, at the SlowQueryThreshold already
+	// resolved by ConfigFromEnv above.
+	pgCfg.Logger = postgres.NewLoggerAdapter(logger)
+	// Tracer activates pgcommon's own per-query OTel spans (db.query) and,
+	// now that pgmetrics.Init has run above, its
+	// pgcommon_query_total/pgcommon_query_duration_seconds Prometheus
+	// metrics (see pgcommon/pool.go's otelQueryTracer) — otherwise every
+	// Postgres call is invisible in traces and unmeasured, despite every
+	// other component in this service (catalogClient, the services,
+	// router, consumer) already receiving tel.Tracer.
+	pgCfg.Tracer = otelPgcommonTracer{tracer: tel.Tracer}
+
+	// Migrations MUST run before pgcommon.NewPool below opens the app pool.
+	// This service's own migration creates the runtime group_mapping_app
+	// role from scratch (CREATE ROLE ... IF NOT EXISTS); pgcommon.NewPool
+	// eagerly Pings the pool it opens, so on a genuinely fresh database
+	// opening the app pool first would fail every time — group_mapping_app
+	// wouldn't exist yet for it to authenticate as. Migrations ship
+	// embedded in this binary (internal/adapter/outbound/postgres/
+	// migrations) and run here via platform-pgcommon's migrate.Runner,
+	// matching iam-user-profile's and iam-org-membership's own wiring —
+	// replacing the external golang-migrate CLI step this service
+	// previously required before every deploy. MigrationDSNFromEnv bypasses
+	// PgBouncer (the runner's advisory lock is session-scoped) and should
+	// point at a role with DDL privileges, never the runtime
+	// group_mapping_app role. Concurrent callers (two pods starting during
+	// a rolling deploy) serialize on the advisory lock; the runner's own
+	// 30s lock_timeout keeps a stuck deploy from blocking indefinitely.
+	if migErr := postgres.RunMigrations(baseCtx, postgres.MigrationDSNFromEnv(), logger); migErr != nil {
+		return fmt.Errorf("run migrations: %w", migErr)
+	}
+
+	pgPool, err := pgcommon.NewPool(baseCtx, pgCfg)
 	if err != nil {
 		return fmt.Errorf("connect to postgres: %w", err)
 	}
@@ -128,14 +175,14 @@ func run() error {
 		drainCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if drainErr := pgPool.DrainAndClose(drainCtx); drainErr != nil {
-			logger.Error("postgres pool drain failed", slog.String("error", drainErr.Error()))
+			logger.Error("postgres pool drain failed", map[string]any{"error": drainErr.Error()})
 		}
 	}()
 
 	valkeyClient := valkey.NewClient(valkey.ClientConfig{Addr: cfg.ValkeyAddr, Password: cfg.ValkeyPassword})
 	defer func() {
 		if closeErr := valkeyClient.Close(); closeErr != nil {
-			logger.Error("valkey client close failed", slog.String("error", closeErr.Error()))
+			logger.Error("valkey client close failed", map[string]any{"error": closeErr.Error()})
 		}
 	}()
 	cache := valkey.NewCache(valkeyClient)
@@ -184,7 +231,7 @@ func run() error {
 		Region:      cfg.AWSRegion,
 		MaxMessages: 10,
 		WaitSeconds: 20,
-		Logger:      slogEventsLogger{logger},
+		Logger:      logger,
 	}, offboardingConsumer.Handle,
 		events.WithConcurrency(getEnvInt("CONSUMER_CONCURRENCY", 4)),
 		// WithMaxReceiveCount matches tenant-lifecycle-groupmap-q-dlq's own
@@ -211,7 +258,7 @@ func run() error {
 	group, gctx := errgroup.WithContext(baseCtx)
 
 	group.Go(func() error {
-		logger.Info("http server listening", slog.String("addr", httpServer.Addr))
+		logger.Info("http server listening", map[string]any{"addr": httpServer.Addr})
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return fmt.Errorf("http server: %w", err)
 		}
@@ -219,7 +266,7 @@ func run() error {
 	})
 
 	group.Go(func() error {
-		logger.Info("metrics server listening", slog.String("addr", metricsServer.Addr))
+		logger.Info("metrics server listening", map[string]any{"addr": metricsServer.Addr})
 		if err := metricsServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return fmt.Errorf("metrics server: %w", err)
 		}
@@ -247,18 +294,18 @@ func run() error {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := httpServer.Shutdown(shutdownCtx); err != nil { //nolint:contextcheck // see above
-			logger.Error("http server shutdown failed", slog.String("error", err.Error()))
+			logger.Error("http server shutdown failed", map[string]any{"error": err.Error()})
 		}
 		if err := metricsServer.Shutdown(shutdownCtx); err != nil { //nolint:contextcheck // see above
-			logger.Error("metrics server shutdown failed", slog.String("error", err.Error()))
+			logger.Error("metrics server shutdown failed", map[string]any{"error": err.Error()})
 		}
 		if err := eventsConsumer.Stop(); err != nil {
-			logger.Error("events consumer stop failed", slog.String("error", err.Error()))
+			logger.Error("events consumer stop failed", map[string]any{"error": err.Error()})
 		}
 		return nil
 	})
 
-	logger.Info("group-mapping started", slog.String("environment", cfg.Environment), slog.String("build_version", buildVersion))
+	logger.Info("group-mapping started", map[string]any{"environment": cfg.Environment, "build_version": buildVersion})
 	return group.Wait()
 }
 
@@ -272,13 +319,13 @@ func run() error {
 // line — with the tenant id that's about to fail cascade-delete — before
 // the CloudWatch DLQ-depth alert (deploy/monitoring/app-alerts.yml) would
 // otherwise be the first signal an operator sees.
-func deadLetterHandler(logger *slog.Logger) events.Handler {
+func deadLetterHandler(logger port.Logger) events.Handler {
 	return func(_ context.Context, env events.Envelope[json.RawMessage]) error {
-		logger.Error("tenant-lifecycle-groupmap-q: message exhausted retries, SQS will move it to the DLQ",
-			slog.String("event_id", env.ID),
-			slog.String("event_type", env.Type),
-			slog.String(observability.LogFieldTenantID, env.TenantID),
-		)
+		logger.Error("tenant-lifecycle-groupmap-q: message exhausted retries, SQS will move it to the DLQ", map[string]any{
+			"event_id":                     env.ID,
+			"event_type":                   env.Type,
+			observability.LogFieldTenantID: env.TenantID,
+		})
 		return errors.New("deadLetterHandler: observability-only, leaving DLQ routing to SQS's own redrive policy")
 	}
 }
@@ -295,42 +342,6 @@ func (t otelPgcommonTracer) StartSpan(ctx context.Context, name string) (spanCtx
 	return spanCtx, func() { span.End() }
 }
 
-// slogEventsLogger adapts *slog.Logger to platform-events' internal
-// port.Logger interface (Debug/Info/Warn/Error(msg string, fields
-// map[string]any)), which uses only exported/built-in types so it's
-// satisfiable from outside the module despite living under internal/.
-type slogEventsLogger struct{ logger *slog.Logger }
-
-func (l slogEventsLogger) log(level slog.Level, msg string, fields map[string]any) {
-	attrs := make([]slog.Attr, 0, len(fields))
-	for k, v := range fields {
-		attrs = append(attrs, slog.Any(k, v))
-	}
-	l.logger.LogAttrs(context.Background(), level, msg, attrs...)
-}
-
-func (l slogEventsLogger) Debug(msg string, fields map[string]any) {
-	l.log(slog.LevelDebug, msg, fields)
-}
-func (l slogEventsLogger) Info(msg string, fields map[string]any) {
-	l.log(slog.LevelInfo, msg, fields)
-}
-func (l slogEventsLogger) Warn(msg string, fields map[string]any) {
-	l.log(slog.LevelWarn, msg, fields)
-}
-func (l slogEventsLogger) Error(msg string, fields map[string]any) {
-	l.log(slog.LevelError, msg, fields)
-}
-
-func newLogger(cfg config) *slog.Logger {
-	var level slog.Level
-	if err := level.UnmarshalText([]byte(cfg.LogLevel)); err != nil {
-		level = slog.LevelInfo
-	}
-	handler := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level})
-	return slog.New(handler)
-}
-
 // processedEventRetention is how long a processed_events row is kept
 // before it becomes eligible for cleanup (LLD EVENTS section: 8 days),
 // matching the SQS DLQ's own message retention so a dedup record never
@@ -339,7 +350,7 @@ func newLogger(cfg config) *slog.Logger {
 // stored as a per-row expires_at.
 const processedEventRetention = 8 * 24 * time.Hour
 
-func runProcessedEventsCleanup(ctx context.Context, repo *postgres.ProcessedEventsRepository, interval time.Duration, logger *slog.Logger) {
+func runProcessedEventsCleanup(ctx context.Context, repo *postgres.ProcessedEventsRepository, interval time.Duration, logger port.Logger) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -349,11 +360,11 @@ func runProcessedEventsCleanup(ctx context.Context, repo *postgres.ProcessedEven
 		case <-ticker.C:
 			deleted, err := repo.CleanupExpired(ctx, processedEventRetention)
 			if err != nil {
-				logger.Error("processed_events cleanup failed", slog.String("error", err.Error()))
+				logger.Error("processed_events cleanup failed", map[string]any{"error": err.Error()})
 				continue
 			}
 			if deleted > 0 {
-				logger.Info("processed_events cleanup complete", slog.Int64("deleted", deleted))
+				logger.Info("processed_events cleanup complete", map[string]any{"deleted": deleted})
 			}
 		}
 	}

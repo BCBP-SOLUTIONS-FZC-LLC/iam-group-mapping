@@ -24,13 +24,12 @@ import (
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/catalogclient"
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/postgres"
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/valkey"
+	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/service"
 	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 	"github.com/bcbp/group-mapping-jit-config/test/testutil"
 
 	"encoding/json"
-	"io"
-	"log/slog"
 
 	noopmetric "go.opentelemetry.io/otel/metric/noop"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
@@ -98,7 +97,7 @@ func runTestMain(m *testing.M) int {
 	}))
 	defer catalogSrv.Close()
 
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	var logger port.Logger
 	tracer := nooptrace.NewTracerProvider().Tracer("e2e")
 	metrics, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("e2e"))
 	if err != nil {

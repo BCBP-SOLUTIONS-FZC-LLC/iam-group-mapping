@@ -36,7 +36,7 @@ flowchart TD
     end
 
     subgraph offboard["Tenant Offboarding Cascade"]
-        O1(["TenantOffboarded consumed"]) --> O2["DELETE from all 3 tables"]
+        O1(["TenantMembershipsPurged consumed"]) --> O2["DELETE from all 3 tables"]
         O2 --> O3["InvalidateMappings(tenantID)\nsame DEL as the write path"]
     end
 

@@ -9,7 +9,7 @@ import (
 )
 
 // serveAsyncAPISpec returns the raw AsyncAPI 3.0 spec documenting the one
-// event this service ever consumes (TenantOffboarded). This service
+// event this service ever consumes (TenantMembershipsPurged). This service
 // publishes zero events, so there is nothing else to describe here. The
 // spec itself is embedded exactly once, at compile time, by api/embed.go —
 // see that file's doc comment for why (single source of truth, no
@@ -43,7 +43,7 @@ const docsLandingPageHTML = `<!doctype html>
   <p class="lead">System of record for group_dept_role_mappings, group_tenant_role_mappings, and group_dept_mappings. Stores no memberships, makes no authorization decisions, publishes zero events.</p>
   <ul>
     <li><a href="/swagger/index.html">Swagger UI</a><span class="tag">REST — try it out</span><br>Interactive docs for GM-1..GM-6 and GM-I1, generated from handler annotations — the only REST API doc surface.</li>
-    <li><a href="/asyncapi">Event catalog</a><span class="tag">Events — browsable</span><br>Interactive catalog of the one event this service ever consumes (<code>TenantOffboarded</code>). This service publishes nothing.</li>
+    <li><a href="/asyncapi">Event catalog</a><span class="tag">Events — browsable</span><br>Interactive catalog of the one event this service ever consumes (<code>TenantMembershipsPurged</code>). This service publishes nothing.</li>
     <li><a href="/asyncapi.yaml">/asyncapi.yaml</a><span class="tag">Events — raw spec</span><br>The underlying AsyncAPI 3.0 spec, as YAML.</li>
   </ul>
 </body>

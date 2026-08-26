@@ -1,7 +1,7 @@
 graph TD
     subgraph cmd["Composition Root  —  cmd/group-mapping/"]
-        main["main.go\nwire pgcommon.Pool + Valkey client + Catalog Service client\nrouter registration · SQS consumer goroutine\nbackground: runProcessedEventsCleanup (hourly)\ngraceful shutdown order: HTTP+metrics servers -> cancel errgroup ctx -> SQS Run returns"]
-        config["config.go\nenv-driven config, fails fast on missing\nDATABASE_URL / CATALOG_SERVICE_BASE_URL / SQS_QUEUE_URL"]
+        main["main.go\nbuild the shared gincommon-backed logger · pgcommon.ConfigFromEnv() + pgcommon.Pool\n(migrations applied in-process via pgmigrate.Runner) + Valkey client + Catalog Service client\nrouter registration · SQS consumer goroutine\nbackground: runProcessedEventsCleanup (hourly)\ngraceful shutdown order: HTTP+metrics servers -> cancel errgroup ctx -> SQS Run returns -> gincommon.Shutdown"]
+        config["config.go\nenv-driven config (non-Postgres settings), fails fast on missing\nCATALOG_SERVICE_BASE_URL / SQS_QUEUE_URL"]
         swagger_info["swagger_info.go\nSwaggo API metadata annotations"]
     end
 
@@ -11,7 +11,7 @@ graph TD
     end
 
     subgraph adapters_out["Outbound Adapters  —  internal/adapter/outbound/"]
-        postgres["postgres/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · ProcessedEventsRepository\nall tenant-scoped repos go through pgcommon.WithTenantTx"]
+        postgres["postgres/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · ProcessedEventsRepository\nall tenant-scoped repos go through pgcommon.WithTenantTx\nmigrations/ (embedded) · migrate.go (RunMigrations) · logger_adapter.go · dsn.go"]
         valkey["valkey/\nCache (go-redis/v9)\ngm:departments (600s) · gm:mappings:{tenant}:local (120s)"]
         catalogclient["catalogclient/\nClient — Catalog Service HTTP integration\nCache-Aside department validation (GM-4)"]
     end
@@ -25,7 +25,7 @@ graph TD
     end
 
     subgraph core["Core  —  internal/core/"]
-        service["service/\nGroupMappingService — GM-1..GM-6, GM-I1\nOffboardingService — cascade delete on TenantOffboarded"]
+        service["service/\nGroupMappingService — GM-1..GM-6, GM-I1\nOffboardingService — cascade delete on TenantMembershipsPurged"]
         port["port/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · Cache · CatalogClient\nIdempotencyStore · TenantOffboardingService"]
         domain["domain/\nGroupDeptRoleMapping · GroupTenantRoleMapping\nGroupDeptMapping · GroupResolution · DepartmentValidity\nDeptRole / TenantRole enums · DomainError\nReconcile[T any](current, desired, key) — generic diff algorithm"]
     end

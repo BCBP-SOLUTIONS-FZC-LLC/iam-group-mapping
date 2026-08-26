@@ -11,12 +11,88 @@ matching `## [X.Y.Z]` section before a version tag can be released.
 ## [Unreleased]
 
 ### Changed
+- `events.Init(serviceName, buildVersion)` is now called at startup
+  (alongside `pgmetrics.Init`), registering `platform-events`' own
+  consume-side Prometheus collectors (`events_consumed_total`,
+  `events_consume_duration_seconds`, `sqs_receive_errors_total`,
+  `sqs_delete_errors_total`, `sqs_visibility_extension_errors_total`,
+  `events_codec_decode_total`/`_duration_seconds`,
+  `platform_events_build_info`) — previously dark on `/metrics` despite the
+  SQS consumer being fully wired, matching `iam-org-membership`'s own
+  `events.Init` call. Audited the rest of this service's events/outbox/dedup
+  usage against `iam-user-profile`/`iam-org-membership` and confirmed it
+  already conforms: the `IdempotencyStore` port matches `iam-user-profile`'s
+  canonical shape one-for-one, the outbox pattern genuinely doesn't apply
+  (this service publishes zero events), and the extra
+  `WithDeadLetterHandler`/`WithMaxReceiveCount(5)` observability (neither
+  sibling sets these) was kept as a deliberate superset, not stripped.
+- Fixed a stale `TenantOffboarded` → `TenantMembershipsPurged` rename that
+  never fully propagated past the code/AsyncAPI-spec/LLD when it was first
+  made: `README.md`, `ARCHITECTURE.md` (including two sequence-diagram
+  message/call-signature corrections and its `.mmd` mirrors),
+  `CONTRIBUTING.md`, `cmd/group-mapping/{main.go,swagger_info.go}` doc
+  comments (regenerated `docs/swagger/`), `internal/core/port/idempotency.go`,
+  `internal/adapter/inbound/http/{asyncapi_catalog.go,handler_docs.go}`
+  (including the live docs-landing-page HTML), `deploy/iam/README.md`,
+  `deploy/monitoring/{app-alerts.yml,slo-rules.yml}`,
+  `deploy/helm/group-mapping/{values.yaml,templates/prometheusrule.yaml}`,
+  and every `.github/` issue/PR template and `SECURITY.md`.
+- Database connection, configuration, and migration execution now pass
+  through `platform-pgcommon` the same way `iam-user-profile` and
+  `iam-org-membership` do. Upgraded `platform-pgcommon` v1.1.2 → v1.2.1
+  (retypes `Config.Logger`/`migrate.Runner.Logger` against a public
+  `pkg/domain.Logger`, previously an internal, externally-unimplementable
+  interface). `main.go` now builds `pgcommon.Config` via
+  `pgcommon.ConfigFromEnv()` instead of hand-parsing `DATABASE_URL`
+  (`config.go`'s `DatabaseURL`/`PGBouncerMode` fields are removed); a new
+  `LoggerAdapter` (`internal/adapter/outbound/postgres/logger_adapter.go`)
+  activates pgcommon's slow-query `SlowQueryTracer` through this service's
+  own Zap-backed sink; and this service now self-migrates — its migration
+  (moved from repo-root `migrations/` to
+  `internal/adapter/outbound/postgres/migrations/`) is embedded into the
+  binary and applied in-process at startup via
+  `platform-pgcommon/pkg/migrate.Runner`, replacing the external
+  `golang-migrate` CLI step (the `docker-compose.yml` `migrate` service and
+  the `Makefile`'s `migrate-up`/`migrate-down`/`migrate-create` targets are
+  removed). New env var `MIGRATION_DATABASE_URL`, mirroring both siblings.
+  `test/testutil/postgres.go` now calls the same migration-application
+  function production uses. Also corrects a long-standing inaccurate LLD
+  claim that `IsUniqueViolation`/`IsCheckViolation`/`IsForeignKeyViolation`
+  map to HTTP codes in the error taxonomy — no code path ever called them.
+- Logging now goes through the same Zap-backed logger `iam-user-profile`
+  and `iam-org-membership` build via `platform-gincommon/pkg/logger.NewLogger`,
+  replacing a hand-rolled `slog.NewJSONHandler` logger plus two bespoke
+  slog-to-vendor-interface adapters. `internal/core/port.Logger` now matches
+  `platform-gincommon`'s and `platform-events`' own Logger shape exactly, so
+  the single logger built in `main.go` satisfies both directly; a new
+  `port.SlogStyleLogger` preserves every existing slog-style call site and
+  adds OTel `trace_id` correlation those calls previously lacked. Removed
+  the now-dead `LOG_LEVEL` env var (`config.go`, `.env.example`,
+  `docker-compose.yml`, `values.yaml`) — the logger's format is now
+  controlled solely by `ENVIRONMENT` (dev-console vs. production-JSON),
+  matching gincommon's own convention.
 - Squashed the seven incremental migrations (`0001_enums` .. `0007_app_role`)
   into a single `0001_init` — this service has never been deployed, so there
   is no environment with partial history to preserve. Resulting schema is
   identical.
 
 ### Fixed
+- Fixed a startup-ordering bug introduced by the self-migration change above:
+  `main.go` opened the app-role `pgcommon.Pool` (`DATABASE_URL`,
+  `group_mapping_app`) before running `postgres.RunMigrations`, but the
+  migration itself is what creates the `group_mapping_app` role via
+  `CREATE ROLE ... IF NOT EXISTS`. `pgcommon.NewPool` eagerly `Ping()`s the
+  pool it opens, so on a genuinely fresh database (no prior deploy, no
+  pre-existing role) startup failed every time with `password
+  authentication failed for user "group_mapping_app"` — this service has
+  never been deployed, so every real first deploy would have hit this. Only
+  surfaced now because earlier verification of self-migration used the same
+  superuser role for both `DATABASE_URL` and `MIGRATION_DATABASE_URL`,
+  masking the ordering dependency. Fixed by running
+  `postgres.RunMigrations` before `pgcommon.NewPool` in `main.go`. Verified
+  against a wiped Postgres volume: `migrations: applied up to version 1`
+  now logs before the app pool opens, followed by a clean
+  `group-mapping started`.
 - `catalogclient` now sends lowercase `x-user-id`/`x-tenant-id`/`x-tenant-roles`
   headers to Catalog Service (previously `X-User-Id`/`X-User-Roles` only),
   fixing every department-validation call.

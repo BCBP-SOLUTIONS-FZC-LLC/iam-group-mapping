@@ -9,7 +9,6 @@ package service
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"strings"
 
 	"github.com/google/uuid"
@@ -29,13 +28,16 @@ type GroupMappingService struct {
 	cache          port.Cache
 	catalog        port.CatalogClient
 	metrics        *observability.Metrics
-	logger         *slog.Logger
+	logger         port.SlogStyleLogger
 	tracer         trace.Tracer
 }
 
 var _ port.GroupMappingService = (*GroupMappingService)(nil)
 
-// NewGroupMappingService wires a GroupMappingService from its ports.
+// NewGroupMappingService wires a GroupMappingService from its ports. logger
+// is the shared gincommon-backed Logger built once in main() (see
+// cmd/group-mapping/main.go) — wrapped here so every call site below keeps
+// its existing slog-style syntax.
 func NewGroupMappingService(
 	deptRoleRepo port.GroupDeptRoleRepository,
 	tenantRoleRepo port.GroupTenantRoleRepository,
@@ -43,7 +45,7 @@ func NewGroupMappingService(
 	cache port.Cache,
 	catalog port.CatalogClient,
 	metrics *observability.Metrics,
-	logger *slog.Logger,
+	logger port.Logger,
 	tracer trace.Tracer,
 ) *GroupMappingService {
 	return &GroupMappingService{
@@ -53,7 +55,7 @@ func NewGroupMappingService(
 		cache:          cache,
 		catalog:        catalog,
 		metrics:        metrics,
-		logger:         logger,
+		logger:         port.NewSlogStyleLogger(logger),
 		tracer:         tracer,
 	}
 }
@@ -205,7 +207,7 @@ func (s *GroupMappingService) ReplaceTenantRoleMappings(ctx context.Context, ten
 func (s *GroupMappingService) mappingsSnapshot(ctx context.Context, tenantID uuid.UUID) (domain.GroupResolution, error) {
 	snapshot, hit, err := s.cache.GetMappings(ctx, tenantID)
 	if err != nil {
-		s.logger.WarnContext(ctx, "mappings cache read failed, falling back to database", slog.String("error", err.Error()))
+		s.logger.WarnContext(ctx, "mappings cache read failed, falling back to database", "error", err.Error())
 		hit = false
 	}
 	s.metrics.RecordCacheHit("gm:mappings", hit)
@@ -218,7 +220,7 @@ func (s *GroupMappingService) mappingsSnapshot(ctx context.Context, tenantID uui
 		return domain.GroupResolution{}, fmt.Errorf("load mappings snapshot: %w", err)
 	}
 	if cacheErr := s.cache.SetMappings(ctx, tenantID, snapshot); cacheErr != nil {
-		s.logger.WarnContext(ctx, "mappings cache population failed", slog.String("error", cacheErr.Error()))
+		s.logger.WarnContext(ctx, "mappings cache population failed", "error", cacheErr.Error())
 	}
 	return snapshot, nil
 }
@@ -277,7 +279,7 @@ func (s *GroupMappingService) loadFullSnapshot(ctx context.Context, tenantID uui
 
 func (s *GroupMappingService) invalidateMappingsCache(ctx context.Context, tenantID uuid.UUID) {
 	if err := s.cache.InvalidateMappings(ctx, tenantID); err != nil {
-		s.logger.WarnContext(ctx, "mappings cache invalidation failed", slog.String("error", err.Error()))
+		s.logger.WarnContext(ctx, "mappings cache invalidation failed", "error", err.Error())
 	}
 }
 

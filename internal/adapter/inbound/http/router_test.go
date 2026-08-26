@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -65,9 +64,8 @@ func (p fakePinger) Ping(context.Context) error { return p.err }
 
 func newTestRouter(t *testing.T, svc *fakeService) http.Handler {
 	t.Helper()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(svc, fakePinger{}, fakePinger{}, fakePinger{}, logger, tracer, "test-version", httpadapter.DocsConfig{Environment: "test"})
+	router := httpadapter.NewRouter(svc, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, "test-version", httpadapter.DocsConfig{Environment: "test"})
 	return router.Handler()
 }
 
@@ -398,18 +396,16 @@ func TestResolveGroups_NoRoleRequired(t *testing.T) {
 
 func newRouterWithPingers(t *testing.T, postgres, cache, catalog Pinger) http.Handler {
 	t.Helper()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, postgres, cache, catalog, logger, tracer, "test-version", httpadapter.DocsConfig{Environment: "test"})
+	router := httpadapter.NewRouter(&fakeService{}, postgres, cache, catalog, nil, tracer, "test-version", httpadapter.DocsConfig{Environment: "test"})
 	return router.Handler()
 }
 
 type Pinger = httpadapter.Pinger
 
 func TestReadyz_ReportsFailureWhenDependencyDown(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{err: context.DeadlineExceeded}, fakePinger{}, logger, tracer, "test-version", httpadapter.DocsConfig{Environment: "test"})
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{err: context.DeadlineExceeded}, fakePinger{}, nil, tracer, "test-version", httpadapter.DocsConfig{Environment: "test"})
 
 	rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, "/readyz")
 	if rec.Code != http.StatusServiceUnavailable {
@@ -611,9 +607,8 @@ func TestUnmatchedRoute_Returns404(t *testing.T) {
 }
 
 func TestDocsSurface_DisabledInProductionByDefault(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, logger, tracer, "test-version", httpadapter.DocsConfig{Environment: "production"})
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, "test-version", httpadapter.DocsConfig{Environment: "production"})
 
 	for _, path := range []string{"/", "/docs", "/asyncapi", "/asyncapi.yaml", "/swagger/index.html"} {
 		rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, path)
@@ -624,9 +619,8 @@ func TestDocsSurface_DisabledInProductionByDefault(t *testing.T) {
 }
 
 func TestDocsSurface_EnabledInProductionViaFlag(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, logger, tracer, "test-version", httpadapter.DocsConfig{Environment: "production", Enabled: true})
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, "test-version", httpadapter.DocsConfig{Environment: "production", Enabled: true})
 
 	rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, "/")
 	if rec.Code != http.StatusOK {
@@ -635,9 +629,8 @@ func TestDocsSurface_EnabledInProductionViaFlag(t *testing.T) {
 }
 
 func TestDocsSurface_AuthTokenRequiredInProduction(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, logger, tracer, "test-version", httpadapter.DocsConfig{
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, "test-version", httpadapter.DocsConfig{
 		Environment: "production", Enabled: true, AuthToken: "s3cr3t",
 	})
 

@@ -34,7 +34,7 @@ Plus gincommon-provided RED metrics from `ObservabilityMiddlewares`, scraped on 
 - OTel tracing bootstrapped by `gincommon.InitTracing(serviceName, buildVersion, cfg.OTELExporterOTLPEndpoint)` (OTLP/gRPC; endpoint must be a bare `host:port`, no scheme) — also installs the global W3C propagator.
 - Metrics use a **separately built** OTel `MeterProvider` (`telemetry.go`) — a Prometheus-backed `sdkmetric.MeterProvider` registered globally via `otel.SetMeterProvider`, since gincommon doesn't provide one for app-level instruments.
 - Span sources: gincommon's HTTP server span per request, child spans per service method (`GroupMappingService`/`OffboardingService`/`OffboardingConsumer`), and pgcommon's own `db.query` spans via `Config.Tracer`.
-- Logging: `log/slog` JSON handler to stdout, level from `LOG_LEVEL` (default `info`). Structured field constants: `LogFieldTraceID="trace_id"`, `LogFieldRequestID="request_id"`, `LogFieldTenantID="tenant_id"`, `LogFieldUserID="user_id"`. Gincommon's `http_request` log line carries `trace_id, request_id, tenant_id, user_id, method, route, status, duration_ms`. No dedicated PII-redaction/scrubbing logic exists — logging here is field-based (IDs, not free-text bodies), which is the implicit mitigation.
+- Logging: one Zap-backed `port.Logger` built via `platform-gincommon/pkg/logger.NewLogger(cfg.Environment)` in `main.go` — dev-console format for `ENVIRONMENT=dev`/`development`/`local`, JSON otherwise — matching `iam-user-profile`'s and `iam-org-membership`'s own wiring. It's passed into every layer (HTTP middleware via `gincommon.Config.Logger`, the SQS consumer via `events.SQSConfig.Logger`, the core services, `catalogclient`) with zero adapter code at any boundary, since `internal/core/port.Logger` (Debug/Info/Warn/Error(msg, map[string]any)) matches gincommon's and platform-events' own Logger shape exactly. `port.SlogStyleLogger` wraps it for call sites written in slog's alternating-key/value style (services, the consumer, catalogclient), attaching the OTel `trace_id` on every `*Context` call. Structured field constants: `LogFieldTraceID="trace_id"`, `LogFieldRequestID="request_id"`, `LogFieldTenantID="tenant_id"`, `LogFieldUserID="user_id"`. Gincommon's `http_request` log line carries `trace_id, request_id, tenant_id, user_id, method, route, status, duration_ms`. No dedicated PII-redaction/scrubbing logic exists — logging here is field-based (IDs, not free-text bodies), which is the implicit mitigation. `gincommon.Shutdown(logger)` (in `telemetry.Shutdown`) flushes the Zap logger's buffered writes and the TracerProvider together on exit.
 
 ## Health
 
@@ -50,8 +50,11 @@ Plus gincommon-provided RED metrics from `ObservabilityMiddlewares`, scraped on 
 |---|---|---|
 | `HTTP_PORT` | `8080` | Public API server port |
 | `METRICS_PORT` | `9090` | `/metrics` server, separate port |
-| `DATABASE_URL` | — (**required**) | Postgres DSN for the `group_mapping_app` runtime role |
-| `PG_BOUNCER_MODE` | `true` | Forces transaction-local RLS GUC binding — required for correct RLS under a pooled connection; deliberately not pgcommon's own `false` default |
+| `DATABASE_URL` | — (**required**) | Postgres DSN for the `group_mapping_app` runtime role. Read by `pgcommon.ConfigFromEnv()` in `main.go`, not `config.go` — no explicit "required" check remains; an empty/invalid DSN fails clearly at `pgcommon.NewPool` instead |
+| `PG_HOST`/`PG_PORT`/`PG_USER`/`PG_PASSWORD`/`PG_DBNAME`/`PG_SSLMODE` | `localhost`/`5432`/—/—/—/`require` | DSN parts used only when `DATABASE_URL` is unset (`ConfigFromEnv()`) |
+| `PG_MAX_CONNS`/`PG_MIN_CONNS`/`PG_SLOW_QUERY_THRESHOLD` | `10`/`2`/`200ms` | Pool sizing + the threshold above which pgcommon logs a query at WARN through `LoggerAdapter` |
+| `MIGRATION_DATABASE_URL` | — (falls back to `DATABASE_URL`/`PG_*`) | DSN this service uses to apply its own migrations at startup (`postgres.RunMigrations`) — must bypass PgBouncer and point at a role with DDL privileges, never `group_mapping_app` |
+| `PG_BOUNCER_MODE` | `true` | Forces transaction-local RLS GUC binding — required for correct RLS under a pooled connection; deliberately not pgcommon's own `false` default. Applied in `main.go` (not `config.go`) as an override on top of `ConfigFromEnv()` |
 | `VALKEY_ADDR` | `localhost:6379` | Valkey/Redis address |
 | `VALKEY_PASSWORD` | `""` | Valkey auth password |
 | `CATALOG_SERVICE_BASE_URL` | — (**required**) | Base URL of the Catalog Service (GM-4 department validation) |
@@ -59,12 +62,11 @@ Plus gincommon-provided RED metrics from `ObservabilityMiddlewares`, scraped on 
 | `AWS_REGION` | `us-east-1` | Region for the SQS client |
 | `CONSUMER_CONCURRENCY` | `4` | Read directly in `main.go` (not `config.go`); `events.WithConcurrency` for the SQS consumer |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `""` | OTLP/gRPC collector endpoint, bare `host:port` |
-| `LOG_LEVEL` | `info` | slog level |
-| `ENVIRONMENT` | `production` | Gates the docs-surface default + OTel resource attribute |
+| `ENVIRONMENT` | `production` | Gates the docs-surface default, the OTel resource attribute, and the logger's dev-console vs. production-JSON format |
 | `DOCS_ENABLED` | `false` | Exposes the docs surface when `ENVIRONMENT=production` (always on otherwise) |
 | `DOCS_AUTH_TOKEN` | `""` | If set (and in production), requires `Authorization: Bearer <token>` on all docs routes |
 
-Not read by Go code, but present in `.env.example` for infra tooling: `AWS_ENDPOINT_URL` (LocalStack override), `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` (dummy LocalStack creds), `DATABASE_MIGRATION_URL` (used only by `make migrate-up`/`migrate-down`, outside the app binary). `ProcessedEventsCleanupInterval` is hard-coded to `time.Hour` in `main.go`, not env-driven. **No `SQS_DLQ_URL` exists** — the DLQ is configured entirely via the source queue's SQS redrive policy, not by this service.
+Not read by Go code, but present in `.env.example` for infra tooling: `AWS_ENDPOINT_URL` (LocalStack override), `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` (dummy LocalStack creds). `ProcessedEventsCleanupInterval` is hard-coded to `time.Hour` in `main.go`, not env-driven. **No `SQS_DLQ_URL` exists** — the DLQ is configured entirely via the source queue's SQS redrive policy, not by this service.
 
 See `.env.example` for the full list.
 
@@ -94,7 +96,7 @@ GitHub Actions (`.github/workflows/`):
 
 **`Dockerfile`** — builder `golang:1.26.6-bookworm` (digest-pinned), sets `GOPRIVATE`/`GONOSUMDB` for `BCBP-SOLUTIONS-FZC-LLC/*`, uses a `go_private_token` **build secret** (a GitHub PAT, used transiently to rewrite git URL insteadOf, never baked into a layer) — the build fails if the secret is missing. `CGO_ENABLED=0`, `-trimpath -ldflags="-s -w -X main.buildVersion=..."`. Runtime: `gcr.io/distroless/static-debian12:nonroot` (digest-pinned) — no shell, bundled CA certs, preconfigured `nonroot` uid/gid 65532. `EXPOSE 8080 9090`. `make pin-base-images` maintains `.docker-digests`; CI rejects any un-pinned `FROM`.
 
-**`docker-compose.yml`** (local dev only) — `postgres` (16-alpine), `valkey` (7-alpine), `migrate` (runs migrations once postgres is healthy), `localstack` (`SERVICES: sqs` only — no SNS/Glue, since this service publishes nothing), `group-mapping` (built locally, depends on the three infra services being healthy).
+**`docker-compose.yml`** (local dev only) — `postgres` (16-alpine), `valkey` (7-alpine), `localstack` (`SERVICES: sqs` only — no SNS/Glue, since this service publishes nothing), `group-mapping` (built locally, depends on the three infra services being healthy; applies its own migrations in-process at startup — no separate `migrate` service).
 
 **`deploy/` directory:**
 - `deploy/helm/group-mapping/` — full Helm chart: `deployment`, `service`, `serviceaccount`, `hpa` (CPU/memory always on, optional RPS-based), `pdb` (`minAvailable: 1`), `networkpolicy` (ingress restricted to the gateway namespace + monitoring namespace for `/metrics`), `servicemonitor`+`prometheusrule` (gated on `serviceMonitor.enabled`), `httproute`/`ingress`/`securitypolicy` (Gateway API `HTTPRoute` recommended; classic `Ingress` as fallback; `ingress.enabled: false` by default — normally reached only in-cluster), `secret` (renders from `secretValues` unless `existingSecret` is set). **No CronJob template** — this service has no reconciler binary, no scheduled batch job; the deployment topology is one pod running the HTTP API + in-process SQS consumer together.

@@ -3,8 +3,6 @@ package service_test
 import (
 	"context"
 	"errors"
-	"io"
-	"log/slog"
 	"testing"
 
 	"github.com/google/uuid"
@@ -12,12 +10,16 @@ import (
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/service"
 	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
 
-func testLogger() *slog.Logger {
-	return slog.New(slog.NewTextHandler(io.Discard, nil))
+// testLogger returns nil, which port.SlogStyleLogger treats identically to
+// a real Logger's zero value — falling back to the top-level slog
+// functions, exactly like the discard logger this replaced.
+func testLogger() port.Logger {
+	return nil
 }
 
 func testMetrics(t *testing.T) *observability.Metrics {

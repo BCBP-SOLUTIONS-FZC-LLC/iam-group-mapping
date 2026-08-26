@@ -17,7 +17,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/trace"
@@ -51,21 +50,23 @@ const tenantMembershipsPurgedEventType = "TenantMembershipsPurged"
 type OffboardingConsumer struct {
 	service     port.TenantOffboardingService
 	idempotency port.IdempotencyStore
-	logger      *slog.Logger
+	logger      port.SlogStyleLogger
 	tracer      trace.Tracer
 }
 
-// NewOffboardingConsumer builds an OffboardingConsumer.
+// NewOffboardingConsumer builds an OffboardingConsumer. logger is the
+// shared gincommon-backed Logger built once in main() — see
+// service.NewGroupMappingService's doc comment.
 func NewOffboardingConsumer(
 	service port.TenantOffboardingService,
 	idempotency port.IdempotencyStore,
-	logger *slog.Logger,
+	logger port.Logger,
 	tracer trace.Tracer,
 ) *OffboardingConsumer {
 	return &OffboardingConsumer{
 		service:     service,
 		idempotency: idempotency,
-		logger:      logger,
+		logger:      port.NewSlogStyleLogger(logger),
 		tracer:      tracer,
 	}
 }
@@ -83,8 +84,8 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 
 	if env.Type != "" && env.Type != tenantMembershipsPurgedEventType {
 		c.logger.WarnContext(ctx, "ignoring unexpected event type on tenant-lifecycle-groupmap-q",
-			slog.String("event_type", env.Type),
-			slog.String("event_id", env.ID),
+			"event_type", env.Type,
+			"event_id", env.ID,
 		)
 		return nil
 	}
@@ -98,17 +99,13 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 		return fmt.Errorf("offboardingconsumer: envelope %s has invalid or missing tenant_id %q", env.ID, env.TenantID)
 	}
 
-	logger := c.logger.With(
-		slog.String(observability.LogFieldTenantID, tenantID.String()),
-		slog.String("event_id", eventID.String()),
-	)
-
 	processed, err := c.idempotency.IsProcessed(ctx, eventID)
 	if err != nil {
 		return fmt.Errorf("offboardingconsumer: check idempotency for event %s: %w", eventID, err)
 	}
 	if processed {
-		logger.InfoContext(ctx, "duplicate TenantMembershipsPurged delivery, skipping cascade")
+		c.logger.InfoContext(ctx, "duplicate TenantMembershipsPurged delivery, skipping cascade",
+			observability.LogFieldTenantID, tenantID.String(), "event_id", eventID.String())
 		return nil
 	}
 
@@ -120,6 +117,7 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 		return fmt.Errorf("offboardingconsumer: mark event %s processed: %w", eventID, err)
 	}
 
-	logger.InfoContext(ctx, "TenantMembershipsPurged cascade complete")
+	c.logger.InfoContext(ctx, "TenantMembershipsPurged cascade complete",
+		observability.LogFieldTenantID, tenantID.String(), "event_id", eventID.String())
 	return nil
 }

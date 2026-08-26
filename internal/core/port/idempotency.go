@@ -7,7 +7,7 @@ import (
 )
 
 // IdempotencyStore is the persistence port backing the processed_events
-// table, used to make TenantOffboarded event handling safe under
+// table, used to make TenantMembershipsPurged event handling safe under
 // at-least-once delivery and consumer retries.
 //
 // The store is deliberately split into a read (IsProcessed) and a write

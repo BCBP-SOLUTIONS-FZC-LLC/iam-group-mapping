@@ -245,7 +245,7 @@ groups:
         annotations:
           summary: "group-mapping tenant offboarding cascade is failing"
           description: |
-            One or more TenantOffboarded deliveries failed to complete the
+            One or more TenantMembershipsPurged deliveries failed to complete the
             cascade delete. Since the idempotency record is only written
             after success, the message stays on tenant-lifecycle-groupmap-q
             for redelivery — check consumer logs for the underlying Postgres
@@ -266,7 +266,7 @@ groups:
           summary: "tenant-lifecycle-groupmap-q-dlq has messages"
           description: |
             {{ $value }} message(s) on the dead-letter queue. Each one is a
-            TenantOffboarded delivery that failed 5 consecutive processing
+            TenantMembershipsPurged delivery that failed 5 consecutive processing
             attempts. Inspect the DLQ payloads and, once the underlying
             issue is fixed, redrive them back to tenant-lifecycle-groupmap-q.
           runbook: "group-mapping-jit-config/offboarding-dlq-growing"

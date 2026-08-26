@@ -9,7 +9,7 @@ This file provides guidance to Claude Code when working with the **Group Mapping
 **Key responsibilities:**
 - Six tenant-admin `GET`/`PUT` endpoints (GM-1..GM-6) — every `PUT` is a **full-replacement reconcile**: the request body is the complete desired state, and the service computes the minimal insert/delete/update diff.
 - One internal, mTLS-only JIT resolution endpoint (GM-I1) — called by other services at login/token-issuance time to resolve a caller's groups into mappings. Deliberately never cached.
-- Consumes exactly one event (`TenantOffboarded`) to cascade-delete a tenant's mappings when it leaves the platform.
+- Consumes exactly one event (`TenantMembershipsPurged`) to cascade-delete a tenant's mappings when it leaves the platform.
 
 **Does NOT own:** group *membership* itself (some other service does), authorization decisions (this service only reports what a group maps to; the caller applies it), department data (Catalog Service owns that — this service only validates IDs against it).
 
@@ -23,10 +23,8 @@ make docker-up         # Start PostgreSQL + Valkey + LocalStack (Docker required
 make docker-down       # Stop containers
 make compose-up        # Full stack incl. the service itself, built fresh
 make compose-down      # Full stack down, drops volumes too
-make migrate-up        # Apply pending migrations against DATABASE_MIGRATION_URL (via migrate/migrate:v4.17.1 container)
-make migrate-down      # Roll back one migration
-make migrate-create NAME=add_foo_table  # Scaffold a new migration pair
 make run               # Kill anything on HTTP_PORT, source .env, run the service on :8080
+                        #   (migrations run in-process at startup — no separate migrate step)
 make build             # CGO_ENABLED=0 build to bin/group-mapping (+ tagged-build sanity check)
 make tidy              # go mod tidy
 make fmt               # gofmt -s -w .
@@ -71,11 +69,11 @@ Clean Architecture / ports & adapters — dependencies point inward; enforced in
 ```
 iam-group-mapping/
 ├── api/
-│   ├── asyncapi.yaml                  # AsyncAPI 3.0 spec — the ONE consumed event (TenantOffboarded); explicitly documents that this service publishes zero events
+│   ├── asyncapi.yaml                  # AsyncAPI 3.0 spec — the ONE consumed event (TenantMembershipsPurged); explicitly documents that this service publishes zero events
 │   └── embed.go                       # `//go:embed asyncapi.yaml` → AsyncAPISpec []byte — single embed point; GET /asyncapi(.yaml) serve this, not a disk read
 ├── cmd/group-mapping/
-│   ├── main.go                        # composition root: pgcommon.Pool (MaxConns:10), Valkey, CatalogClient, services, router, SQS consumer, hourly processed_events cleanup, graceful shutdown
-│   ├── config.go                      # env-driven config + loadConfig() — fails fast if DATABASE_URL / CATALOG_SERVICE_BASE_URL / SQS_QUEUE_URL are empty
+│   ├── main.go                        # composition root: shared logger, pgcommon.ConfigFromEnv()+Pool (migrations applied in-process), Valkey, CatalogClient, services, router, SQS consumer, hourly processed_events cleanup, graceful shutdown
+│   ├── config.go                      # env-driven config (non-Postgres settings) + loadConfig() — fails fast if CATALOG_SERVICE_BASE_URL / SQS_QUEUE_URL are empty
 │   ├── telemetry.go                   # OTel: gincommon.InitTracing for traces + propagator; own Prometheus-backed MeterProvider for metrics (gincommon doesn't provide one)
 │   └── swagger_info.go                # swaggo @title/@description/@securityDefinitions annotations; entry point for `make swag`
 ├── internal/
@@ -92,7 +90,8 @@ iam-group-mapping/
 │   │   │   ├── catalog.go              # CatalogClient — ValidateDepartments, Ping
 │   │   │   ├── idempotency.go          # IdempotencyStore — IsProcessed, MarkProcessed
 │   │   │   ├── metrics.go              # MetricsRecorder — RecordCacheHit; CacheKeyDepartments/CacheKeyMappings consts
-│   │   │   └── service.go              # inbound ports: GroupMappingService (GM-1..GM-6 + ResolveGroups), TenantOffboardingService{HandleTenantOffboarded}
+│   │   │   ├── service.go              # inbound ports: GroupMappingService (GM-1..GM-6 + ResolveGroups), TenantOffboardingService{HandleTenantOffboarded}
+│   │   │   └── logger.go               # Logger (matches platform-gincommon's/platform-events' own Logger shape exactly — zero adapters); SlogStyleLogger wraps it for slog-style call sites, attaching OTel trace_id on *Context calls
 │   │   └── service/                   # use cases — depends on domain, port, observability only
 │   │       ├── group_mapping_service.go   # GroupMappingService: Replace*Mappings (validate → [catalog check for depts] → repo.ReplaceMappings → metrics → cache invalidate); ResolveGroups (GM-I1, always live, never cached)
 │   │       └── offboarding_service.go     # OffboardingService.HandleTenantOffboarded — cascade delete across all three tables, three independent statements (not one transaction)
@@ -120,7 +119,11 @@ iam-group-mapping/
 │           │   ├── group_dept_role_repository.go
 │           │   ├── group_tenant_role_repository.go
 │           │   ├── group_dept_repository.go
-│           │   └── processed_events_repository.go   # IdempotencyStore impl — composite (event_id, consumer) PK, CleanupExpired (8-day retention)
+│           │   ├── processed_events_repository.go   # IdempotencyStore impl — composite (event_id, consumer) PK, CleanupExpired (8-day retention)
+│           │   ├── logger_adapter.go      # LoggerAdapter — port.Logger → pgcommon's pkg/domain.Logger (Config.Logger, migrate.Runner.Logger)
+│           │   ├── dsn.go                 # DSNFromEnv/MigrationDSNFromEnv — DSN assembly delegated to pgcommon.ConfigFromEnv()
+│           │   ├── migrate.go             # //go:embed migrations/*.sql + RunMigrations — applied in-process at startup via pgmigrate.Runner
+│           │   └── migrations/            # embedded SQL, single squashed migration (0001_init) — see database.md
 │           ├── valkey/
 │           │   ├── client.go              # NewClient(ClientConfig) — go-redis/v9
 │           │   └── cache.go               # Cache impl — gm:departments (600s TTL), gm:mappings:{tenant}:local (120s TTL)
@@ -134,7 +137,6 @@ iam-group-mapping/
 │   │   ├── README.md                  # index of mermaid diagrams
 │   │   └── mermaid/                   # layer-model, package-dependencies, request-flow, reconcile-write-flow, event-consumer-flow, cache-strategy, rls-guc-flow, observability-stack (.mmd)
 │   └── lld/iam-lld-group-mapping-jit-config-service.md   # the approved Low-Level Design document
-├── migrations/                        # golang-migrate SQL pairs, single squashed migration (0001_init)
 ├── scripts/                           # local dev + build tooling (no governance logic)
 │   ├── init-localstack.sh             # provisions the SQS queue + DLQ in LocalStack for local dev
 │   ├── merge_coverage.py              # merges unit/integration/rls coverage profiles
@@ -158,14 +160,14 @@ iam-group-mapping/
 ```go
 require (
     github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon  v1.2.1
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon   v1.1.2
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon   v1.2.1
     github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events     v1.4.0
 )
 ```
 
 - `platform-gincommon` — HTTP middleware (`ObservabilityMiddlewares`: panic recovery, request-id, OTel tracing, Prometheus `http_*` metrics, structured logging), RBAC/tenant-context extraction (`ProtectedMiddlewares`), `TimeoutMiddleware`, tracing SDK bootstrap (`InitTracing`), the `ErrorResponse` envelope.
-- `platform-pgcommon` — PostgreSQL pool (`pgx/v5`), RLS GUC injection (`WithGUCSet`, `GUCSetFromContext`), `RunInTx`, per-query OTel spans/metrics (`pgmetrics.Init`, `Config.Tracer`).
-- `platform-events` — SQS consumer framework only (`events.NewSQSConsumer`, `events.Handler`, `events.Envelope[T]`). **No outbox usage** — this service never publishes.
+- `platform-pgcommon` — PostgreSQL pool (`pgx/v5`) built from `ConfigFromEnv()`, RLS GUC injection (`WithGUCSet`, `GUCSetFromContext`), `RunInTx`, per-query OTel spans/metrics (`pgmetrics.Init`, `Config.Tracer`), slow-query logging (`Config.Logger`, v1.2.0+'s public `pkg/domain.Logger`), and embedded-migration execution (`pkg/migrate.Runner`).
+- `platform-events` — SQS consumer framework only (`events.NewSQSConsumer`, `events.Handler`, `events.Envelope[T]`), plus `events.Init` to register its own consume-side Prometheus collectors. **No outbox usage** — this service never publishes.
 
 No other `BCBP-SOLUTIONS-FZC-LLC` modules are imported. Notably **not a dependency:** anything Glue/Schema-Registry related — there is no wire-format codec, no `GLUE_REGISTRY_*` config, because this service publishes nothing to SNS.
 
@@ -183,8 +185,9 @@ Nothing in `core/` may import `adapter/`. `api/` (the embedded AsyncAPI package)
 
 ## Key Files to Know
 
-- **`cmd/group-mapping/main.go`** — composition root. Opens `pgcommon.Pool` with `MaxConns: 10`, `PGBouncerMode: cfg.PGBouncerMode` (default `true`), `GUCProvider: pgcommon.GUCSetFromContext`. Wires Valkey, `catalogclient.NewClient`, the four Postgres repositories, both services, the router, and `events.NewSQSConsumer(..., events.WithMaxReceiveCount(5), events.WithDeadLetterHandler(...))` — the dead-letter handler is observability-only (always returns a non-nil error; SQS's own redrive policy performs the actual DLQ move). Runs HTTP server, metrics server, SQS consumer, and hourly `runProcessedEventsCleanup` under an `errgroup`; shutdown order is HTTP+metrics shutdown → SQS `Stop()`.
-- **`cmd/group-mapping/config.go`** — fails fast if `DATABASE_URL`, `CATALOG_SERVICE_BASE_URL`, or `SQS_QUEUE_URL` are empty. `PGBouncerMode` defaults to `true` (not pgcommon's own `false` default) because the RLS test suite depends on transaction-local GUC binding.
+- **`cmd/group-mapping/main.go`** — composition root. Builds the one shared logger via `platform-gincommon/pkg/logger.NewLogger(cfg.Environment)` (Zap-backed; dev-console vs. production-JSON) and threads it into every layer — HTTP middleware, the SQS consumer, both services, `catalogclient` — with zero adapter code, since `internal/core/port.Logger` matches gincommon's and platform-events' own Logger shape exactly. Builds `pgcommon.Config` via `pgcommon.ConfigFromEnv()` (DATABASE_URL/PG_* — one DSN/pool-sizing implementation, matching `iam-user-profile`/`iam-org-membership`), then sets `GUCProvider`, `Logger` (`postgres.NewLoggerAdapter(logger)`, pgcommon v1.2.0+'s public `domain.Logger`), `Tracer`, and defaults `PGBouncerMode` to `true` when `PG_BOUNCER_MODE` is unset (the library's own default is `false`). Before opening the pool, calls `postgres.RunMigrations(baseCtx, postgres.MigrationDSNFromEnv(), logger)` — this service's own schema migration, embedded in the binary and applied in-process at startup via `platform-pgcommon/pkg/migrate.Runner`, replacing the external `golang-migrate` CLI step it previously required before every deploy. This ordering is required, not stylistic: the migration creates the `group_mapping_app` role from scratch, and `pgcommon.NewPool` eagerly `Ping()`s the pool it opens before returning, so opening the app pool first would fail on every genuinely fresh database. Calls `events.Init(serviceName, buildVersion)` alongside `pgmetrics.Init` to register `platform-events`' own consume-side Prometheus collectors (`events_consumed_total`, `sqs_receive_errors_total`, etc.) — otherwise dark on `/metrics` despite the consumer being fully wired. Wires Valkey, `catalogclient.NewClient`, the four Postgres repositories, both services, the router, and `events.NewSQSConsumer(..., events.WithMaxReceiveCount(5), events.WithDeadLetterHandler(...))` — the dead-letter handler is observability-only (always returns a non-nil error; SQS's own redrive policy performs the actual DLQ move). Runs HTTP server, metrics server, SQS consumer, and hourly `runProcessedEventsCleanup` under an `errgroup`; shutdown order is HTTP+metrics shutdown → SQS `Stop()` → `telemetry.Shutdown` (flushes the Zap logger and the TracerProvider via `gincommon.Shutdown`).
+- **`cmd/group-mapping/config.go`** — fails fast if `CATALOG_SERVICE_BASE_URL` or `SQS_QUEUE_URL` are empty. Postgres settings (`DATABASE_URL`/`PG_*`/`PGBouncerMode`) are no longer part of this struct — they're read directly by `pgcommon.ConfigFromEnv()` in `main.go` (see `internal/adapter/outbound/postgres/dsn.go`).
+- **`internal/adapter/outbound/postgres/{logger_adapter,dsn,migrate}.go`** — the pgcommon integration surface added to match `iam-user-profile`/`iam-org-membership`: `LoggerAdapter` (port.Logger → pgcommon's `domain.Logger`), `DSNFromEnv`/`MigrationDSNFromEnv`, and `RunMigrations` (embeds `migrations/*.sql`, applies via `pgmigrate.Runner` — tracking table `pgcommon_migrations`, never `schema_migrations`). `test/testutil/postgres.go` calls the same `RunMigrations` against its testcontainer, so tests and production share one migration-application code path.
 - **`internal/core/domain/reconcile.go`** — `Reconcile[T any]` is the single generic diff algorithm behind every `PUT`. It only computes insert/delete by key equality — see `flows-and-concurrency.md` for the important caveat about same-key/changed-value rows (role_code changes) that it does *not* catch on its own.
 - **`internal/core/service/group_mapping_service.go`** — `GroupMappingService`. `ReplaceDeptMappings` (GM-4) is the only write path that calls out to the Catalog Service (`validateDepartments`) before touching the repository. `ResolveGroups` (GM-I1) always calls `loadFullSnapshot` (three repos fetched concurrently via `errgroup`) and never touches the cache — this is a deliberate, documented invariant (GM-D3), not an oversight.
 - **`internal/core/service/offboarding_service.go`** — `HandleTenantOffboarded` deletes from all three mapping tables in three **independent**, individually-idempotent statements — not one shared transaction. Safe under partial-failure retry because each `DELETE ... WHERE tenant_id = $1` is a no-op on rows already gone.
@@ -194,7 +197,7 @@ Nothing in `core/` may import `adapter/`. `api/` (the embedded AsyncAPI package)
 - **`internal/adapter/outbound/postgres/processed_events_repository.go`** — `IdempotencyStore` impl backing the offboarding consumer. Composite PK `(event_id, consumer)`, `consumerName = "offboarding_consumer"` hardcoded. Does **not** use `withTenantTx` — this table has no RLS policy.
 - **`internal/adapter/inbound/consumer/offboarding_consumer.go`** — `Handle`: rejects wrong `env.Type`, validates `id`/`tenant_id` as UUIDs, checks `IsProcessed` before the cascade, calls `MarkProcessed` only after the cascade returns nil (so a crash mid-cascade safely reprocesses on redelivery).
 - **`internal/adapter/outbound/catalogclient/client.go`** — GM-4's only outbound HTTP dependency. Cache-aside on `gm:departments` (600s TTL); fails closed both ways — cold cache + unreachable catalog → `503 catalog_service_unavailable`; reachable but unknown/inactive department → `422 department_not_in_catalog`.
-- **`api/asyncapi.yaml`** / **`api/embed.go`** — the AsyncAPI 3.0 contract for the one event this service *consumes* (`TenantOffboarded`), plus an explicit statement that it publishes zero events. `embed.go` is the single embed point (a prior hand-synced duplicate copy was retired — see CHANGELOG).
+- **`api/asyncapi.yaml`** / **`api/embed.go`** — the AsyncAPI 3.0 contract for the one event this service *consumes* (`TenantMembershipsPurged`), plus an explicit statement that it publishes zero events. `embed.go` is the single embed point (a prior hand-synced duplicate copy was retired — see CHANGELOG).
 - **`internal/observability/metrics.go`** — custom OTel instruments: `group_mapping_writes_total{mapping_type,result}`, `group_mapping_resolution_calls_total{result}`, `group_mapping_tenant_offboarding_cascade_total{result}`, `group_mapping_cache_hit_ratio{key}` (observable gauge).
 - **`docs/swagger/`** — generated API spec (checked in); regenerate with `make swag`.
 - **`test/testutil/postgres.go`** — testcontainers Postgres fixture; returns both an admin DSN (superuser) and an app DSN (`group_mapping_app`, the real `NOBYPASSRLS` runtime role) so RLS tests exercise the actual restricted role, not a superuser.

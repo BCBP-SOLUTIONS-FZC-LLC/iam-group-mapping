@@ -5,8 +5,6 @@ package integration
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -19,6 +17,7 @@ import (
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/postgres"
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/valkey"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/service"
 	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
@@ -29,7 +28,7 @@ func newTestService(t *testing.T, catalogSrv *httptest.Server) *service.GroupMap
 	tenantRoleRepo := postgres.NewGroupTenantRoleRepository(pgPool)
 	deptRepo := postgres.NewGroupDeptRepository(pgPool)
 	cache := valkey.NewCache(redisC)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	var logger port.Logger
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
 	metrics, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("test"))
 	if err != nil {

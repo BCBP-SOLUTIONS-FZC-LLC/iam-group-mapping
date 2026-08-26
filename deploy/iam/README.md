@@ -19,7 +19,7 @@ serviceAccount:
 ## What group-mapping-jit-config needs (and does NOT need)
 
 This service is the system of record for three group-mapping tables and a
-receive-only consumer of `TenantOffboarded`. It does **not** publish any
+receive-only consumer of `TenantMembershipsPurged`. It does **not** publish any
 event (there is no outbox, no SNS producer, and no Glue schema
 registration anywhere in this codebase), does **not** store binary blobs,
 does **not** encrypt anything with a service-owned KMS key (RDS handles
@@ -37,7 +37,7 @@ stop — none of those belong to this service.
 ## Explicitly out of scope
 
 - **No SNS.** This service publishes zero events. It consumes
-  `TenantOffboarded` and nothing else.
+  `TenantMembershipsPurged` and nothing else.
 - **No Glue Schema Registry.** There is no schema governance step here —
   `api/asyncapi.yaml` documents the one consumed event by hand.
 - **No S3.** Never read, written, or listed.

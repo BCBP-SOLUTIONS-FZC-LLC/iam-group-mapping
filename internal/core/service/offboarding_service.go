@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"fmt"
-	"log/slog"
 
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/trace"
@@ -22,20 +21,22 @@ type OffboardingService struct {
 	deptRepo       port.GroupDeptRepository
 	cache          port.Cache
 	metrics        *observability.Metrics
-	logger         *slog.Logger
+	logger         port.SlogStyleLogger
 	tracer         trace.Tracer
 }
 
 var _ port.TenantOffboardingService = (*OffboardingService)(nil)
 
-// NewOffboardingService wires an OffboardingService from its ports.
+// NewOffboardingService wires an OffboardingService from its ports. logger
+// is the shared gincommon-backed Logger built once in main() — see
+// NewGroupMappingService's doc comment.
 func NewOffboardingService(
 	deptRoleRepo port.GroupDeptRoleRepository,
 	tenantRoleRepo port.GroupTenantRoleRepository,
 	deptRepo port.GroupDeptRepository,
 	cache port.Cache,
 	metrics *observability.Metrics,
-	logger *slog.Logger,
+	logger port.Logger,
 	tracer trace.Tracer,
 ) *OffboardingService {
 	return &OffboardingService{
@@ -44,7 +45,7 @@ func NewOffboardingService(
 		deptRepo:       deptRepo,
 		cache:          cache,
 		metrics:        metrics,
-		logger:         logger,
+		logger:         port.NewSlogStyleLogger(logger),
 		tracer:         tracer,
 	}
 }
@@ -79,14 +80,14 @@ func (s *OffboardingService) HandleTenantOffboarded(ctx context.Context, tenantI
 	}
 
 	if err := s.cache.InvalidateMappings(ctx, tenantID); err != nil {
-		s.logger.WarnContext(ctx, "mappings cache invalidation failed during offboarding", slog.String("error", err.Error()))
+		s.logger.WarnContext(ctx, "mappings cache invalidation failed during offboarding", "error", err.Error())
 	}
 
 	s.logger.InfoContext(ctx, "tenant offboarding cascade complete",
-		slog.String(observability.LogFieldTenantID, tenantID.String()),
-		slog.Int64("dept_role_deleted", deptRoleDeleted),
-		slog.Int64("tenant_role_deleted", tenantRoleDeleted),
-		slog.Int64("dept_deleted", deptDeleted),
+		observability.LogFieldTenantID, tenantID.String(),
+		"dept_role_deleted", deptRoleDeleted,
+		"tenant_role_deleted", tenantRoleDeleted,
+		"dept_deleted", deptDeleted,
 	)
 	s.metrics.RecordOffboardingCascade(ctx, "success")
 	return nil

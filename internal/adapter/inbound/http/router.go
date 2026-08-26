@@ -1,8 +1,6 @@
 package http
 
 import (
-	"context"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -26,33 +24,6 @@ import (
 // serviceName is the OTel tracer scope and Prometheus "service" const label
 // gincommon.ObservabilityMiddlewares registers everything under.
 const serviceName = "group-mapping-jit-config"
-
-// gincommonLogger adapts *slog.Logger to platform-gincommon's internal
-// port.Logger interface (Debug/Info/Warn/Error(msg string, fields
-// map[string]any)), which uses only exported/built-in types so
-// it's satisfiable from outside the module despite living under internal/.
-type gincommonLogger struct{ logger *slog.Logger }
-
-func (l gincommonLogger) log(level slog.Level, msg string, fields map[string]any) {
-	attrs := make([]slog.Attr, 0, len(fields))
-	for k, v := range fields {
-		attrs = append(attrs, slog.Any(k, v))
-	}
-	l.logger.LogAttrs(context.Background(), level, msg, attrs...)
-}
-
-func (l gincommonLogger) Debug(msg string, fields map[string]any) {
-	l.log(slog.LevelDebug, msg, fields)
-}
-func (l gincommonLogger) Info(msg string, fields map[string]any) {
-	l.log(slog.LevelInfo, msg, fields)
-}
-func (l gincommonLogger) Warn(msg string, fields map[string]any) {
-	l.log(slog.LevelWarn, msg, fields)
-}
-func (l gincommonLogger) Error(msg string, fields map[string]any) {
-	l.log(slog.LevelError, msg, fields)
-}
 
 // requireRoles rejects the request with 403 unless the caller's real
 // gincommon RequestContext carries at least one of the given roles.
@@ -216,7 +187,7 @@ func NewRouter(
 	postgres Pinger,
 	cache Pinger,
 	catalog Pinger,
-	logger *slog.Logger,
+	logger port.Logger,
 	tracer trace.Tracer,
 	buildVersion string,
 	docs DocsConfig,
@@ -241,12 +212,12 @@ func NewRouter(
 	// deploy/helm/group-mapping/templates/prometheusrule.yaml and
 	// deploy/monitoring/app-alerts.yml).
 	engine.Use(gincommon.ObservabilityMiddlewares(gincommon.Config{
-		Logger:       gincommonLogger{logger},
+		Logger:       logger,
 		ServiceName:  serviceName,
 		BuildVersion: buildVersion,
 	})...)
 
-	h := &handlers{svc: svc, logger: logger, tracer: tracer}
+	h := &handlers{svc: svc, tracer: tracer}
 	hc := &healthHandlers{postgres: postgres, cache: cache, catalog: catalog}
 
 	public := engine.Group("/api/v1/tenants/:id/group-mappings")

@@ -10,8 +10,8 @@ sequenceDiagram
 
     Note over SQS,DLQ: This service is receive-only on the event bus.<br/>It consumes exactly one event type and publishes zero — no outbox, no SNS producer.
 
-    SQS ->>+ C: TenantOffboarded{event_id, tenant_id, occurred_at}
-    C ->> C: json.Unmarshal + validate event_type/event_id/tenant_id present
+    SQS ->>+ C: TenantMembershipsPurged{id, type, tenant_id, time}
+    C ->> C: validate env.Type/env.ID (uuid)/env.TenantID (uuid) present
 
     C ->>+ Idem: IsProcessed(ctx, event_id)
     Idem -->>- C: true | false
@@ -35,7 +35,7 @@ sequenceDiagram
         SVC -->>- C: nil | error
 
         alt cascade succeeded
-            C ->>+ Idem: MarkProcessed(ctx, event_id, "TenantOffboarded", 8d retention)
+            C ->>+ Idem: MarkProcessed(ctx, event_id)
             Note over Idem: ON CONFLICT DO NOTHING — safe if a concurrent<br/>redelivery already recorded the same event_id
             Idem -->>- C: ok
             C -->> SQS: nil (ack — message deleted)

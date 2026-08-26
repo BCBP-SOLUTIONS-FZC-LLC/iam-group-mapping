@@ -1,6 +1,6 @@
 # Default values for group-mapping-jit-config.
 # Deployment topology: stateless HTTP API (GM-1..GM-6, GM-I1) + an in-process
-# SQS consumer for TenantOffboarded, both running in the same pod/binary
+# SQS consumer for TenantMembershipsPurged, both running in the same pod/binary
 # (cmd/group-mapping). No CronJobs, no reconciler binary, no events published.
 
 replicaCount: 2
@@ -53,7 +53,6 @@ resources:
 # templates/deployment.yaml) — mirrors .env.example. Anything with a
 # credential (DATABASE_URL, VALKEY_PASSWORD) lives in envFromSecret below.
 env:
-  LOG_LEVEL: "info"
   ENVIRONMENT: "production"
   HTTP_PORT: "8080"
   METRICS_PORT: "9090"
@@ -68,11 +67,12 @@ env:
   # Forces platform-pgcommon to bind RLS GUCs transaction-locally — required
   # (not merely recommended) whenever Postgres sits behind PgBouncer/RDS
   # Proxy in transaction-pooling mode, which is the case for this platform's
-  # shared RDS instance. See cmd/group-mapping/config.go for why this
-  # service's own default (true) differs from pgcommon's library default.
+  # shared RDS instance. See cmd/group-mapping/main.go for why this
+  # service's own default (true) differs from pgcommon's library default
+  # (false).
   PG_BOUNCER_MODE: "true"
 
-  # AWS SQS — TenantOffboarded consumer (receive-only; this service
+  # AWS SQS — TenantMembershipsPurged consumer (receive-only; this service
   # publishes zero events, so there is no SNS topic to configure). The DLQ
   # (tenant-lifecycle-groupmap-q-dlq) is configured entirely via the source
   # queue's SQS redrive policy — no SQS_DLQ_URL setting is needed here.
@@ -99,6 +99,12 @@ env:
 # in either .Values.existingSecret or .Values.secretValues.
 envFromSecret:
   - DATABASE_URL
+  # Migrations run in-process at startup (internal/adapter/outbound/postgres,
+  # via platform-pgcommon's migrate.Runner) against this DSN — a role with
+  # DDL privileges, distinct from (and more privileged than) DATABASE_URL's
+  # runtime app role. Falls back to DATABASE_URL/PG_* when unset, so this
+  # key is optional in .Values.secretValues but required in production.
+  - MIGRATION_DATABASE_URL
   - VALKEY_PASSWORD
 
 # existingSecret — preferred for production.
@@ -109,9 +115,11 @@ envFromSecret:
 #   existingSecret: "group-mapping-secrets"
 #
 # DATABASE_URL here MUST be the runtime app role (group_mapping_app), which
-# has no BYPASSRLS — never the migration/superuser role. Migrations are
-# applied out-of-band (see Makefile's migrate-up / the migrate Job in
-# docker-compose.yml), never by this chart or by the pod itself.
+# has no BYPASSRLS — never the migration/superuser role.
+# MIGRATION_DATABASE_URL MUST be a role with DDL privileges (see the CREATE
+# ROLE/GRANT block in internal/adapter/outbound/postgres/migrations/
+# 0001_init.up.sql) and MUST bypass PgBouncer — the migration runner's
+# advisory lock is session-scoped and breaks under transaction pooling.
 existingSecret: ""
 
 # rotationEpoch — used only when existingSecret is set. Bump this value to
@@ -125,6 +133,7 @@ rotationEpoch: "0"
 # encrypted). In production, always prefer existingSecret over this map.
 secretValues:
   DATABASE_URL: ""
+  MIGRATION_DATABASE_URL: ""
   VALKEY_PASSWORD: ""
 
 # preStopSleepSeconds runs before SIGTERM (see templates/deployment.yaml's

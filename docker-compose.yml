@@ -38,22 +38,6 @@ services:
       retries: 10
       start_period: 5s
 
-  migrate:
-    image: migrate/migrate:v4.17.1
-    depends_on:
-      postgres:
-        condition: service_healthy
-    volumes:
-      - ./migrations:/migrations
-    environment:
-      # Dev-only: same role as the app DB user. In real environments the
-      # migration role is distinct from (and more privileged than) the
-      # runtime app role.
-      DATABASE_MIGRATION_URL: postgres://group_mapping:group_mapping@postgres:5432/group_mapping?sslmode=disable
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - "migrate -path=/migrations -database=$$DATABASE_MIGRATION_URL up"
-
   localstack:
     # Community edition — SQS only. Unlike sibling IAM services, this
     # service publishes zero events (no outbox, no SNS producer), so there
@@ -90,18 +74,22 @@ services:
         condition: service_healthy
       localstack:
         condition: service_healthy
-      migrate:
-        condition: service_completed_successfully
     ports:
       - "8080:8080"
       - "9090:9090"
     environment:
       HTTP_PORT: "8080"
       METRICS_PORT: "9090"
-      # The runtime app role, NOT the postgres/group_mapping superuser used
-      # by the migrate service above — group_mapping_app has no BYPASSRLS,
-      # so Row-Level Security is actually enforced even in this dev stack.
+      # The runtime app role — group_mapping_app has no BYPASSRLS, so
+      # Row-Level Security is actually enforced even in this dev stack.
       DATABASE_URL: postgres://group_mapping_app:group_mapping_app_dev_password@postgres:5432/group_mapping?sslmode=disable
+      # Migrations run in-process at startup (internal/adapter/outbound/
+      # postgres, via platform-pgcommon's migrate.Runner) against the
+      # postgres/group_mapping superuser — a distinct, more-privileged role
+      # than the runtime DATABASE_URL above. Bypasses PgBouncer (there is
+      # none in this dev stack, but the runner's advisory lock is
+      # session-scoped regardless).
+      MIGRATION_DATABASE_URL: postgres://group_mapping:group_mapping@postgres:5432/group_mapping?sslmode=disable
       VALKEY_ADDR: valkey:6379
       VALKEY_PASSWORD: ""
       CATALOG_SERVICE_BASE_URL: http://catalog-service:8080
@@ -127,7 +115,6 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
       OTEL_EXPORTER_OTLP_INSECURE: "true"
       OTEL_TRACES_SAMPLER_RATIO: "1"
-      LOG_LEVEL: debug
       ENVIRONMENT: development
     restart: unless-stopped
 

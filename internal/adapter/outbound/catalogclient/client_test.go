@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/catalogclient"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
 	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
 
@@ -58,7 +58,7 @@ func (f *cacheAdapter) SetMappings(context.Context, uuid.UUID, domain.GroupResol
 func (f *cacheAdapter) InvalidateMappings(context.Context, uuid.UUID) error { return nil }
 func (f *cacheAdapter) Ping(context.Context) error                          { return nil }
 
-func newLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+func newLogger() port.Logger { return nil }
 
 func testMetrics(t *testing.T) *observability.Metrics {
 	t.Helper()

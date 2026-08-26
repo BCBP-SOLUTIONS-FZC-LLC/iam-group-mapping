@@ -121,7 +121,7 @@ linters:
         path: cmd/
         text: package-comments
     paths:
-      - migrations
+      - internal/adapter/outbound/postgres/migrations
       - builtin$
       - examples$
 issues:

@@ -12,7 +12,7 @@ Provide a clear description of the changes.
 - [ ] Test
 - [ ] Breaking change
 - [ ] New migration
-- [ ] Event contract change (`api/asyncapi.yaml` — the TenantOffboarded schema this service consumes)
+- [ ] Event contract change (`api/asyncapi.yaml` — the TenantMembershipsPurged schema this service consumes)
 
 ---
 
@@ -37,7 +37,7 @@ Provide a clear description of the changes.
 - [ ] No secrets or DSNs hardcoded
 
 ### API Contract
-- [ ] `api/asyncapi.yaml` updated if the consumed `TenantOffboarded` payload changed (single source of truth, embedded once via `api/embed.go` — no separate sync step needed)
+- [ ] `api/asyncapi.yaml` updated if the consumed `TenantMembershipsPurged` payload changed (single source of truth, embedded once via `api/embed.go` — no separate sync step needed)
 - [ ] Swagger docs regenerated if a GM-1..GM-6/GM-I1 request/response shape or handler annotation changed (`make swag` — `docs/swagger/` committed; this is the only REST API doc surface)
 
 ### Database / Migrations

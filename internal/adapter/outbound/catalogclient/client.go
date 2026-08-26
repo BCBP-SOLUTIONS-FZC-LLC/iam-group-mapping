@@ -9,7 +9,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -29,15 +28,16 @@ type Client struct {
 	httpClient *http.Client
 	cache      port.Cache
 	metrics    port.MetricsRecorder
-	logger     *slog.Logger
+	logger     port.SlogStyleLogger
 	tracer     trace.Tracer
 }
 
 var _ port.CatalogClient = (*Client)(nil)
 
 // NewClient builds a Client. If httpClient is nil, a client with a 5s
-// timeout is used.
-func NewClient(baseURL string, httpClient *http.Client, cache port.Cache, metrics port.MetricsRecorder, logger *slog.Logger, tracer trace.Tracer) *Client {
+// timeout is used. logger is the shared gincommon-backed Logger built
+// once in main() — see service.NewGroupMappingService's doc comment.
+func NewClient(baseURL string, httpClient *http.Client, cache port.Cache, metrics port.MetricsRecorder, logger port.Logger, tracer trace.Tracer) *Client {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 5 * time.Second}
 	}
@@ -46,14 +46,14 @@ func NewClient(baseURL string, httpClient *http.Client, cache port.Cache, metric
 		httpClient: httpClient,
 		cache:      cache,
 		metrics:    metrics,
-		logger:     logger,
+		logger:     port.NewSlogStyleLogger(logger),
 		tracer:     tracer,
 	}
 }
 
 func (c *Client) closeBody(ctx context.Context, resp *http.Response) {
 	if err := resp.Body.Close(); err != nil {
-		c.logger.WarnContext(ctx, "failed to close catalog service response body", slog.String("error", err.Error()))
+		c.logger.WarnContext(ctx, "failed to close catalog service response body", "error", err.Error())
 	}
 }
 
@@ -142,7 +142,7 @@ func (c *Client) fetchDepartments(ctx context.Context) ([]domain.DepartmentValid
 // domain.ErrCatalogUnavailable (HTTP 503).
 func (c *Client) departments(ctx context.Context) ([]domain.DepartmentValidity, error) {
 	if cached, hit, err := c.cache.GetDepartments(ctx); err != nil {
-		c.logger.WarnContext(ctx, "departments cache read failed, falling back to catalog service", slog.String("error", err.Error()))
+		c.logger.WarnContext(ctx, "departments cache read failed, falling back to catalog service", "error", err.Error())
 	} else if hit {
 		c.metrics.RecordCacheHit(port.CacheKeyDepartments, true)
 		return cached, nil
@@ -155,7 +155,7 @@ func (c *Client) departments(ctx context.Context) ([]domain.DepartmentValidity, 
 	}
 
 	if err := c.cache.SetDepartments(ctx, fetched); err != nil {
-		c.logger.WarnContext(ctx, "departments cache population failed", slog.String("error", err.Error()))
+		c.logger.WarnContext(ctx, "departments cache population failed", "error", err.Error())
 	}
 	return fetched, nil
 }
