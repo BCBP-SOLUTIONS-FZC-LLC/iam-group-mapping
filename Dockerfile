@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1.7
-#
 # group-mapping-jit-config
 #
 # Multi-stage build producing a minimal, non-root, distroless runtime image
