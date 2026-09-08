@@ -52,6 +52,12 @@ components:
   docs_swagger:
     in: docs/swagger
 
+  # Embedded AsyncAPI spec (api/embed.go, //go:embed asyncapi.yaml).
+  # Declared as its own component so arch-lint doesn't flag the import in
+  # asyncapi_catalog.go / handler_docs.go that serves/renders the spec.
+  api:
+    in: api
+
   cmd:
     in:
       - cmd/group-mapping
@@ -81,7 +87,8 @@ deps:
 
   # inbound adapters: service (via the port.GroupMappingService /
   # port.TenantOffboardingService interfaces) + port + domain +
-  # observability + docs_swagger (blank import to register the spec).
+  # observability + docs_swagger (blank import to register the spec) +
+  # api (embedded AsyncAPI spec, served/rendered by the docs handlers).
   adapters_inbound:
     mayDependOn:
       - service
@@ -89,6 +96,7 @@ deps:
       - domain
       - observability
       - docs_swagger
+      - api
 
   # outbound adapters: port (interfaces they implement) + domain (entities
   # they persist/cache/validate).
@@ -101,6 +109,10 @@ deps:
   docs_swagger:
     anyVendorDeps: true
 
+  # api: pure embedded asset (go:embed), no internal deps.
+  api:
+    anyVendorDeps: true
+
   # composition root: wires everything.
   cmd:
     mayDependOn:
@@ -111,3 +123,4 @@ deps:
       - adapters_inbound
       - adapters_outbound
       - docs_swagger
+      - api
