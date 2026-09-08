@@ -177,11 +177,11 @@ No other `BCBP-SOLUTIONS-FZC-LLC` modules are imported. Notably **not a dependen
 - `port` — `mayDependOn: [domain]`.
 - `service` — `mayDependOn: [domain, port, observability]`.
 - `observability` — `anyVendorDeps: true`.
-- `adapters_inbound` (`http`, `consumer`) — `mayDependOn: [service, port, domain, observability, docs_swagger]`.
+- `adapters_inbound` (`http`, `consumer`) — `mayDependOn: [service, port, domain, observability, docs_swagger, api]`.
 - `adapters_outbound` (`postgres`, `valkey`, `catalogclient`) — `mayDependOn: [port, domain]`.
-- `cmd` — `mayDependOn: [domain, port, service, observability, adapters_inbound, adapters_outbound, docs_swagger]`.
+- `cmd` — `mayDependOn: [domain, port, service, observability, adapters_inbound, adapters_outbound, docs_swagger, api]`.
 
-Nothing in `core/` may import `adapter/`. `api/` (the embedded AsyncAPI package) isn't declared as its own component — it falls under "any component may depend on vendor/non-component packages."
+Nothing in `core/` may import `adapter/`. `api/` (the embedded AsyncAPI package) is declared as its own component (`anyVendorDeps: true`, no internal deps) so arch-lint doesn't flag the import in `asyncapi_catalog.go`/`handler_docs.go` that serves/renders the embedded spec.
 
 ## Key Files to Know
 
