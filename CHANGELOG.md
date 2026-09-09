@@ -62,6 +62,10 @@ everything to date lives here under `[Unreleased]`.
   `deploy/monitoring/app-alerts.yml`.
 
 ### Fixed
+- Bumped `google.golang.org/grpc` v1.83.1 → v1.83.2, fixing CVE-2026-84445
+  (gRPC-Go xDS server DoS via a missing nil check) flagged by CI's Trivy
+  scan; this service runs no gRPC server of its own, only an OTLP/gRPC
+  trace-export client, but the fix applies regardless.
 - Fixed a startup-ordering bug: migrations must run before
   `pgcommon.NewPool` opens the app pool, since the migration itself creates
   the `group_mapping_app` role the pool authenticates as.
