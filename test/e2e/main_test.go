@@ -31,7 +31,7 @@ import (
 
 	"encoding/json"
 
-	noopmetric "go.opentelemetry.io/otel/metric/noop"
+	"github.com/prometheus/client_golang/prometheus"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 )
 
@@ -99,7 +99,7 @@ func runTestMain(m *testing.M) int {
 
 	var logger port.Logger
 	tracer := nooptrace.NewTracerProvider().Tracer("e2e")
-	metrics, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("e2e"))
+	metrics, err := observability.NewMetricsOn(prometheus.NewRegistry())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "build metrics:", err)
 		return 1

@@ -11,7 +11,7 @@ if os.Getenv("PG_BOUNCER_MODE") == "" {
     pgCfg.PGBouncerMode = true  // this service's safe default; library default is false
 }
 pgCfg.Logger = postgres.NewLoggerAdapter(logger)  // pgcommon v1.2.0+ domain.Logger — see below
-pgCfg.Tracer = otelPgcommonTracer{tracer: tel.Tracer}
+pgCfg.Tracer = postgres.NewOTelTracer(ginCfg.ServiceName)  // otel_tracer.go — db.query spans on gincommon's global TracerProvider
 pgcommon.NewPool(ctx, pgCfg)
 ```
 `PGBouncerMode: true` forces `platform-pgcommon` to bind RLS GUCs **transaction-locally** (`set_config(..., true)`), never session-wide, so a pooled physical connection can never leak one tenant's GUC into the next transaction — the RLS test suite depends on this. `MaxConns`/`MinConns`/`SlowQueryThreshold` are no longer hardcoded here; they come from `ConfigFromEnv()`'s `PG_MAX_CONNS`/`PG_MIN_CONNS`/`PG_SLOW_QUERY_THRESHOLD` env vars, defaulting to the same values (10/2/200ms) this service previously hardcoded.
@@ -142,10 +142,10 @@ CREATE POLICY tenant_isolation ON group_dept_role_mappings
 ```go
 func withTenantTx(ctx context.Context, pool *pgcommon.Pool, tenantID uuid.UUID, fn func(ctx context.Context, tx pgx.Tx) error) error {
     ctx = pgcommon.WithGUCSet(ctx, pgdomain.GUCSet{TenantID: tenantID.String()})
-    return pgcommon.RunInTx(ctx, pool, pgx.TxOptions{}, fn)
+    return wrapConnErr(pgcommon.RunInTxWithRetryOpts(ctx, pool, pgx.TxOptions{}, writeRetryOpts, fn))
 }
 ```
-With `PGBouncerMode: true`, `pgcommon.RunInTx` issues `SELECT set_config('app.tenant_id', $1, true)` (transaction-local) right after `BEGIN`.
+With `PGBouncerMode: true`, `pgcommon.RunInTxWithRetryOpts` issues `SELECT set_config('app.tenant_id', $1, true)` (transaction-local) right after `BEGIN`, then retries a deadlock (`40P01`) or serialization failure (`40001`) with exponential backoff + jitter (`writeRetryOpts`: 3 attempts, 10ms initial wait, 500ms max, ×2 multiplier, 25% jitter) before giving up. `wrapConnErr` then classifies whatever error comes out: a connectivity/resource SQLSTATE (class 08/53 via pgcommon's `IsConnectionException`/`IsInsufficientResources`, class 57/58 via a local check on `*pgconn.PgError.Code` — deliberately excluding `query_canceled`, which is what `PG_STATEMENT_TIMEOUT` produces on an ordinary slow query, not an outage) or a closed pool (`puddle.ErrClosedPool`) becomes `domain.ErrDBUnavailable` (`503 db_unavailable`); a `*domain.Error` returned by the callback passes straight through; anything else (e.g. a unique-constraint violation) is also passed through unchanged, never defaulted to `db_unavailable`.
 
 **Fail-closed, and why the `NULLIF` wrapper matters:** `current_setting('app.tenant_id', true)` returns NULL if the GUC was never referenced on this connection, but on a **reused pooled connection** Postgres reverts an already-registered custom GUC to `''` (empty string, not NULL) after `COMMIT` — exactly the pattern PgBouncer transaction-pooling connection reuse produces. `NULLIF(current_setting(...), '')` normalizes both the never-set and reverted-to-empty cases to NULL before the `::uuid` cast, so a missing/unbound GUC always evaluates `tenant_id = NULL` — never true — excluding every row on read and rejecting every write, rather than raising an `invalid input syntax for type uuid` error. This hardening (beyond a literal `current_setting(...)::uuid`) was proven necessary by `TestRLS_NoGUCLeakageAcrossPooledConnection` and is called out in the migration's comments.
 

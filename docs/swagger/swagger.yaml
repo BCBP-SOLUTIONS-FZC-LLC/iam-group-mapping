@@ -207,6 +207,10 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/gincommon.ErrorResponse'
+        "503":
+          description: db_unavailable — Postgres connectivity/resource failure
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
       security:
       - BearerAuth: []
       summary: List department-role mappings
@@ -257,6 +261,10 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/gincommon.ErrorResponse'
+        "503":
+          description: db_unavailable — Postgres connectivity/resource failure
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
       security:
       - BearerAuth: []
       summary: Replace department-role mappings
@@ -293,6 +301,10 @@ paths:
             $ref: '#/definitions/gincommon.ErrorResponse'
         "500":
           description: Internal Server Error
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "503":
+          description: db_unavailable — Postgres connectivity/resource failure
           schema:
             $ref: '#/definitions/gincommon.ErrorResponse'
       security:
@@ -351,8 +363,7 @@ paths:
           schema:
             $ref: '#/definitions/gincommon.ErrorResponse'
         "503":
-          description: catalog_service_unavailable — Catalog Service unreachable and
-            the local cache is cold
+          description: catalog_service_unavailable or db_unavailable
           schema:
             $ref: '#/definitions/gincommon.ErrorResponse'
       security:
@@ -391,6 +402,10 @@ paths:
             $ref: '#/definitions/gincommon.ErrorResponse'
         "500":
           description: Internal Server Error
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "503":
+          description: db_unavailable — Postgres connectivity/resource failure
           schema:
             $ref: '#/definitions/gincommon.ErrorResponse'
       security:
@@ -441,6 +456,10 @@ paths:
             $ref: '#/definitions/gincommon.ErrorResponse'
         "500":
           description: Internal Server Error
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "503":
+          description: db_unavailable — Postgres connectivity/resource failure
           schema:
             $ref: '#/definitions/gincommon.ErrorResponse'
       security:
@@ -503,6 +522,10 @@ paths:
             $ref: '#/definitions/gincommon.ErrorResponse'
         "500":
           description: Internal Server Error
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "503":
+          description: db_unavailable — Postgres connectivity/resource failure
           schema:
             $ref: '#/definitions/gincommon.ErrorResponse'
       summary: Resolve IdP groups to configured mappings (internal)

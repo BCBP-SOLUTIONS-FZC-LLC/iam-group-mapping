@@ -12,6 +12,7 @@ import (
 
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/postgres"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+	"github.com/bcbp/group-mapping-jit-config/test/testutil"
 )
 
 // withRevokedPrivilege revokes privilege (e.g. "SELECT", "DELETE") on table
@@ -24,11 +25,11 @@ import (
 func withRevokedPrivilege(t *testing.T, table, privilege string, fn func()) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := adminDB.Exec(ctx, "REVOKE "+privilege+" ON "+table+" FROM group_mapping_app"); err != nil {
+	if err := testutil.Exec(ctx, adminDB, "REVOKE "+privilege+" ON "+table+" FROM group_mapping_app"); err != nil {
 		t.Fatalf("revoke %s on %s: %v", privilege, table, err)
 	}
 	defer func() {
-		if _, err := adminDB.Exec(ctx, "GRANT "+privilege+" ON "+table+" TO group_mapping_app"); err != nil {
+		if err := testutil.Exec(ctx, adminDB, "GRANT "+privilege+" ON "+table+" TO group_mapping_app"); err != nil {
 			t.Fatalf("restore %s on %s: %v", privilege, table, err)
 		}
 	}()
@@ -787,7 +788,7 @@ func TestProcessedEventsRepository_CleanupExpired(t *testing.T) {
 	if err := repo.MarkProcessed(ctx, expired); err != nil {
 		t.Fatalf("mark expired: %v", err)
 	}
-	if _, err := adminDB.Exec(ctx, `UPDATE processed_events SET processed_at = now() - interval '2 days' WHERE event_id = $1`, expired); err != nil {
+	if err := testutil.Exec(ctx, adminDB, `UPDATE processed_events SET processed_at = now() - interval '2 days' WHERE event_id = $1`, expired); err != nil {
 		t.Fatalf("backdate expired row: %v", err)
 	}
 
@@ -809,5 +810,41 @@ func TestProcessedEventsRepository_CleanupExpired(t *testing.T) {
 	}
 	if processed, err := repo.IsProcessed(ctx, notExpired); err != nil || !processed {
 		t.Fatalf("expected the not-yet-expired event to remain, got processed=%v err=%v", processed, err)
+	}
+}
+
+// TestProcessedEventsRepository_CleanupExpired_HonorsSubDayPrecision guards
+// against retention being floored to whole-day granularity: previously a
+// sub-day retention (e.g. 90 minutes) deleted nothing until a full day had
+// passed, silently more lenient than requested.
+func TestProcessedEventsRepository_CleanupExpired_HonorsSubDayPrecision(t *testing.T) {
+	repo := postgres.NewProcessedEventsRepository(pgPool)
+	ctx := context.Background()
+
+	pastRetention := uuid.New()
+	if err := repo.MarkProcessed(ctx, pastRetention); err != nil {
+		t.Fatalf("mark past-retention: %v", err)
+	}
+	if err := testutil.Exec(ctx, adminDB, `UPDATE processed_events SET processed_at = now() - interval '100 minutes' WHERE event_id = $1`, pastRetention); err != nil {
+		t.Fatalf("backdate past-retention row: %v", err)
+	}
+
+	withinRetention := uuid.New()
+	if err := repo.MarkProcessed(ctx, withinRetention); err != nil {
+		t.Fatalf("mark within-retention: %v", err)
+	}
+	if err := testutil.Exec(ctx, adminDB, `UPDATE processed_events SET processed_at = now() - interval '80 minutes' WHERE event_id = $1`, withinRetention); err != nil {
+		t.Fatalf("backdate within-retention row: %v", err)
+	}
+
+	if _, err := repo.CleanupExpired(ctx, 90*time.Minute); err != nil {
+		t.Fatalf("cleanup: %v", err)
+	}
+
+	if processed, err := repo.IsProcessed(ctx, pastRetention); err != nil || processed {
+		t.Fatalf("expected the 100-minute-old event (past a 90-minute retention) to be cleaned up, got processed=%v err=%v", processed, err)
+	}
+	if processed, err := repo.IsProcessed(ctx, withinRetention); err != nil || !processed {
+		t.Fatalf("expected the 80-minute-old event (within a 90-minute retention) to remain, got processed=%v err=%v", processed, err)
 	}
 }

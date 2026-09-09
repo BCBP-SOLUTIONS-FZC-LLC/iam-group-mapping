@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	noopmetric "go.opentelemetry.io/otel/metric/noop"
+	"github.com/prometheus/client_golang/prometheus"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/catalogclient"
@@ -62,7 +62,7 @@ func newLogger() port.Logger { return nil }
 
 func testMetrics(t *testing.T) *observability.Metrics {
 	t.Helper()
-	m, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("test"))
+	m, err := observability.NewMetricsOn(prometheus.NewRegistry())
 	if err != nil {
 		t.Fatalf("failed to build test metrics: %v", err)
 	}

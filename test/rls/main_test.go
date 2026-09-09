@@ -15,13 +15,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 	"github.com/bcbp/group-mapping-jit-config/test/testutil"
 )
 
 var (
-	adminDB *pgxpool.Pool
+	adminDB *pgcommon.Pool
 	appDSN  string
 )
 
@@ -40,7 +39,7 @@ func runTestMain(m *testing.M) int {
 	}
 	defer teardown()
 
-	admin, err := pgxpool.New(ctx, pg.AdminDSN)
+	admin, err := testutil.NewPool(ctx, pg.AdminDSN)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "connect admin pool:", err)
 		return 1
@@ -57,16 +56,16 @@ func runTestMain(m *testing.M) int {
 // sequential Acquire calls are guaranteed to reuse the SAME physical
 // connection — this is what makes it possible to test for GUC leakage
 // across "different" transactions the way PgBouncer's transaction pooling
-// mode would multiplex them onto one server connection.
-func newAppPool(ctx context.Context, t *testing.T) *pgxpool.Pool {
+// mode would multiplex them onto one server connection. No GUCProvider:
+// these tests bind app.tenant_id themselves via set_config.
+func newAppPool(ctx context.Context, t *testing.T) *pgcommon.Pool {
 	t.Helper()
-	cfg, err := pgxpool.ParseConfig(appDSN)
-	if err != nil {
-		t.Fatalf("parse app dsn: %v", err)
-	}
-	cfg.MaxConns = 1
-	cfg.MinConns = 1
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	pool, err := pgcommon.NewPool(ctx, pgcommon.Config{
+		DSN:           appDSN,
+		MaxConns:      1,
+		MinConns:      1,
+		PGBouncerMode: true,
+	})
 	if err != nil {
 		t.Fatalf("connect app pool: %v", err)
 	}

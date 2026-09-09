@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	noopmetric "go.opentelemetry.io/otel/metric/noop"
+	"github.com/prometheus/client_golang/prometheus"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/catalogclient"
@@ -30,7 +30,7 @@ func newTestService(t *testing.T, catalogSrv *httptest.Server) *service.GroupMap
 	cache := valkey.NewCache(redisC)
 	var logger port.Logger
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	metrics, err := observability.NewMetrics(noopmetric.NewMeterProvider().Meter("test"))
+	metrics, err := observability.NewMetricsOn(prometheus.NewRegistry())
 	if err != nil {
 		t.Fatalf("metrics: %v", err)
 	}

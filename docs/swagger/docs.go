@@ -97,6 +97,12 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
+                    },
+                    "503": {
+                        "description": "db_unavailable — Postgres connectivity/resource failure",
+                        "schema": {
+                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                        }
                     }
                 }
             },
@@ -171,6 +177,12 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
+                    },
+                    "503": {
+                        "description": "db_unavailable — Postgres connectivity/resource failure",
+                        "schema": {
+                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                        }
                     }
                 }
             }
@@ -226,6 +238,12 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "db_unavailable — Postgres connectivity/resource failure",
                         "schema": {
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
@@ -311,7 +329,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "catalog_service_unavailable — Catalog Service unreachable and the local cache is cold",
+                        "description": "catalog_service_unavailable or db_unavailable",
                         "schema": {
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
@@ -370,6 +388,12 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "db_unavailable — Postgres connectivity/resource failure",
                         "schema": {
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
@@ -444,6 +468,12 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "db_unavailable — Postgres connectivity/resource failure",
                         "schema": {
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
@@ -526,6 +556,12 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "db_unavailable — Postgres connectivity/resource failure",
                         "schema": {
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }

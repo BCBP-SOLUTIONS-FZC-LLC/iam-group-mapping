@@ -8,14 +8,14 @@
 ########################################
 # go.mod declares a `tool` dependency (golangci-lint/v2, see the `tool (...)`
 # block and Makefile's `lint` target) — that directive requires Go >= 1.24 to
-# even parse go.mod, so the builder must track go.mod's `go 1.26.5` line, not
+# even parse go.mod, so the builder must track go.mod's `go 1.26.6` line, not
 # lag behind it. 1.26.6 additionally carries the go1.26.6 stdlib security
 # fixes (crypto/tls, net/http, encoding/xml, encoding/asn1, html/template,
 # net/url — see `make vuln-check`).
 FROM golang:1.26.6-bookworm@sha256:116d58cbd88c1297624acc6e967a060012422bacf9930927e23fb719189c6f36 AS builder
 
 ARG BUILD_VERSION=dev
-ARG SOURCE_DATE_EPOCH
+ARG SOURCE_DATE_EPOCH=0
 ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}
 
 WORKDIR /src
@@ -40,8 +40,10 @@ RUN --mount=type=secret,id=go_private_token \
     go mod download && \
     git config --global --unset url."https://x-access-token:${TOKEN}@github.com/".insteadOf
 
-# Now copy the remainder of the source tree.
-COPY . .
+# Now copy the remainder of the source tree. --link decouples this layer
+# from the previous one so BuildKit can reuse the go.mod/go.sum download
+# layer's cache independent of source-tree churn.
+COPY --link . .
 
 RUN CGO_ENABLED=0 GOOS=linux go build \
     -trimpath \
@@ -63,12 +65,16 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
 #   COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:1b7b9f0f0e0a1d2155f531db587cc48ec26aaf97ab64364225f5bf18a054e66a AS runtime
 
+ARG BUILD_VERSION=dev
+ENV BUILD_VERSION=${BUILD_VERSION}
+
 LABEL org.opencontainers.image.title="group-mapping-jit-config" \
       org.opencontainers.image.description="Keycloak-group to department/tenant role JIT provisioning service for the IAM stack" \
       org.opencontainers.image.source="https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping" \
       org.opencontainers.image.vendor="BCBP Solutions" \
       org.opencontainers.image.licenses="Proprietary" \
-      org.opencontainers.image.base.name="gcr.io/distroless/static-debian12:nonroot"
+      org.opencontainers.image.base.name="gcr.io/distroless/static-debian12:nonroot" \
+      org.opencontainers.image.revision="${BUILD_VERSION}"
 
 WORKDIR /
 

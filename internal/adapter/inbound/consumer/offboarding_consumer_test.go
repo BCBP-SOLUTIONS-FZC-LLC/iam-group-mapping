@@ -56,7 +56,7 @@ func (f *fakeIdempotencyStore) MarkProcessed(_ context.Context, eventID uuid.UUI
 
 func newTestConsumer(svc *fakeOffboardingService, store *fakeIdempotencyStore) *consumer.OffboardingConsumer {
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	return consumer.NewOffboardingConsumer(svc, store, nil, tracer)
+	return consumer.NewOffboardingConsumer(svc, store, nil, nil, tracer)
 }
 
 // envelope builds a platform-events Envelope carrying only the fields
@@ -209,15 +209,38 @@ func TestHandle_MarkProcessedError_ReturnsError(t *testing.T) {
 	}
 }
 
-func TestHandle_UnknownEventType_Ignored(t *testing.T) {
+func TestHandle_UnknownEventType_AcknowledgedAndDeduped(t *testing.T) {
 	svc := &fakeOffboardingService{}
-	c := newTestConsumer(svc, newFakeIdempotencyStore())
+	store := newFakeIdempotencyStore()
+	c := newTestConsumer(svc, store)
 
-	env := envelope(uuid.New().String(), "SomethingElse", uuid.New().String())
+	eventID := uuid.New()
+	env := envelope(eventID.String(), "SomethingElse", uuid.New().String())
 	if err := c.Handle(context.Background(), env); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(svc.calls) != 0 {
 		t.Fatalf("expected no cascade for an unrecognized event type, got %d calls", len(svc.calls))
+	}
+	if !store.processed[eventID] {
+		t.Fatal("expected unknown event to be marked processed so redelivery is a no-op")
+	}
+
+	if err := c.Handle(context.Background(), env); err != nil {
+		t.Fatalf("unexpected error on redelivery: %v", err)
+	}
+	if len(svc.calls) != 0 {
+		t.Fatalf("expected redelivery of an unknown type not to run the cascade, got %d calls", len(svc.calls))
+	}
+	if store.markCalls != 2 {
+		t.Fatalf("expected MarkProcessed on both deliveries (second is ON CONFLICT no-op), got %d", store.markCalls)
+	}
+}
+
+func TestHandle_UnknownEventType_InvalidID_ReturnsError(t *testing.T) {
+	c := newTestConsumer(&fakeOffboardingService{}, newFakeIdempotencyStore())
+	err := c.Handle(context.Background(), envelope("not-a-uuid", "SomethingElse", uuid.New().String()))
+	if err == nil {
+		t.Fatal("expected error for an unknown type with a malformed envelope id")
 	}
 }

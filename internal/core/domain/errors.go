@@ -14,6 +14,7 @@ const (
 	ErrCodeInvalidRequest         = "invalid_request"
 	ErrCodeDepartmentNotInCatalog = "department_not_in_catalog"
 	ErrCodeCatalogUnavailable     = "catalog_service_unavailable"
+	ErrCodeDBUnavailable          = "db_unavailable"
 	ErrCodeInternal               = "internal_server_error"
 )
 
@@ -56,4 +57,9 @@ var (
 	// ErrCatalogUnavailable is returned when the Catalog Service cannot be
 	// reached and the local department cache is cold.
 	ErrCatalogUnavailable = NewError(ErrCodeCatalogUnavailable, "catalog service is unavailable")
+	// ErrDBUnavailable is returned when Postgres is unreachable or reports
+	// a connectivity/resource SQLSTATE (classes 08/53/57/58) or the pool
+	// is closed. HTTP maps this to 503, matching iam-org-membership and
+	// iam-realm-provisioner.
+	ErrDBUnavailable = NewError(ErrCodeDBUnavailable, "database unavailable")
 )

@@ -22,6 +22,7 @@ import (
 // @Failure      400  {object}  gincommon.ErrorResponse
 // @Failure      415  {object}  gincommon.ErrorResponse  "unsupported_media_type — Content-Type must be application/json"
 // @Failure      500  {object}  gincommon.ErrorResponse
+// @Failure      503  {object}  gincommon.ErrorResponse  "db_unavailable — Postgres connectivity/resource failure"
 // @Router       /internal/tenants/{id}/group-resolution [post]
 func (h *handlers) resolveGroups(c *gin.Context) {
 	tenantID, ok := parseTenantID(c)

@@ -42,7 +42,7 @@ func respondDomainError(c *gin.Context, err error) {
 		status = http.StatusBadRequest
 	case domain.ErrCodeDepartmentNotInCatalog:
 		status = http.StatusUnprocessableEntity
-	case domain.ErrCodeCatalogUnavailable:
+	case domain.ErrCodeCatalogUnavailable, domain.ErrCodeDBUnavailable:
 		status = http.StatusServiceUnavailable
 	}
 	respondError(c, status, code)

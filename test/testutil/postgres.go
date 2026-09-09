@@ -8,13 +8,12 @@ package testutil
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"os"
 	"time"
 
-	// Registers the "postgres" database/sql driver used by waitForPing.
-	_ "github.com/lib/pq"
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
+	"github.com/jackc/pgx/v5"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 
@@ -89,22 +88,42 @@ func StartPostgres(ctx context.Context) (*PostgresFixture, func(), error) {
 	return &PostgresFixture{AdminDSN: adminDSN, AppDSN: appDSN}, teardown, nil
 }
 
+// NewPool opens a pgcommon pool against dsn with no GUCProvider. Used by
+// TestMain for the BYPASSRLS admin role and by RLS tests for the app role
+// (those tests bind app.tenant_id themselves via set_config).
+func NewPool(ctx context.Context, dsn string) (*pgcommon.Pool, error) {
+	return pgcommon.NewPool(ctx, pgcommon.Config{
+		DSN:           dsn,
+		PGBouncerMode: true,
+	})
+}
+
+// Exec runs sql on pool inside pgcommon.RunInTx so test seed/verify SQL
+// never opens a raw pgxpool.
+func Exec(ctx context.Context, pool *pgcommon.Pool, sql string, args ...any) error {
+	return pgcommon.RunInTx(ctx, pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, sql, args...)
+		return err
+	})
+}
+
+// QueryRowScan runs query on pool inside pgcommon.RunInTx and scans into dest.
+func QueryRowScan(ctx context.Context, pool *pgcommon.Pool, dest []any, query string, args ...any) error {
+	return pgcommon.RunInTx(ctx, pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, query, args...).Scan(dest...)
+	})
+}
+
 func waitForPing(ctx context.Context, dsn string) error {
 	deadline := time.Now().Add(30 * time.Second)
 	var lastErr error
 	for time.Now().Before(deadline) {
-		db, err := sql.Open("postgres", dsn)
+		pool, err := pgcommon.NewPool(ctx, pgcommon.Config{DSN: dsn})
 		if err == nil {
-			lastErr = db.PingContext(ctx)
-			if closeErr := db.Close(); closeErr != nil {
-				fmt.Fprintln(os.Stderr, "testutil: close ping connection:", closeErr)
-			}
-			if lastErr == nil {
-				return nil
-			}
-		} else {
-			lastErr = err
+			pool.Close()
+			return nil
 		}
+		lastErr = err
 		time.Sleep(500 * time.Millisecond)
 	}
 	return fmt.Errorf("postgres never became ready: %w", lastErr)

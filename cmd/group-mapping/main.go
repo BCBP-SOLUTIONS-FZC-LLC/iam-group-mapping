@@ -19,11 +19,11 @@ import (
 	"time"
 
 	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
+	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
 	gincommonlogger "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/logger"
 	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 	pgmetrics "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgmetrics"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/errgroup"
 
 	httpadapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/http"
@@ -75,38 +75,23 @@ func run() error {
 	baseCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	tel, err := setupTelemetry(cfg)
+	// Tracing + metrics init through platform-gincommon, matching
+	// iam-realm-provisioner / iam-org-membership line-for-line. See
+	// setupTelemetry in telemetry.go.
+	ginCfg, tracer, shutdownTelemetry := setupTelemetry(logger)
+	defer shutdownTelemetry()
+
+	metrics, err := observability.NewMetrics()
 	if err != nil {
-		return fmt.Errorf("setup telemetry: %w", err)
+		return fmt.Errorf("build metrics: %w", err)
 	}
-	defer func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		tel.Shutdown(shutdownCtx, logger)
-	}()
 
-	// pgmetrics.Init registers pgcommon's own pgcommon_query_total /
-	// pgcommon_query_duration_seconds (and pool-acquire/retry) Prometheus
-	// collectors — internal/adapter/outbound/metrics' package-level vars
-	// inside pgcommon stay nil, and every metrics.X != nil guard in
-	// pool.go/retry.go silently no-ops, until this is called. Setting
-	// Config.Tracer below only activates the db.query OTel spans; the
-	// metrics half of that same tracer needs this separate call. No
-	// sibling service actually calls this today (confirmed by grepping
-	// iam-org-membership/iam-catalog-admin) despite their own LLDs
-	// documenting it — this service does, so its query metrics are real.
-	pgmetrics.Init(serviceName, buildVersion)
-
-	// events.Init registers platform-events' own consume-side Prometheus
-	// collectors (events_consumed_total, events_consume_duration_seconds,
-	// sqs_receive_errors_total, sqs_delete_errors_total,
-	// sqs_visibility_extension_errors_total, events_codec_decode_total/
-	// _duration_seconds, platform_events_build_info — its outbox_*
-	// collectors stay permanently at zero, this service publishes none)
-	// on the same default Prometheus registry promhttp.Handler() below
-	// reads from. Without this call those metrics stay dark on /metrics —
-	// matching iam-org-membership's own events.Init call.
-	events.Init(serviceName, buildVersion)
+	// platform-events consume-side collectors and platform-pgcommon
+	// query/pool metrics share gincommon's registerer so a single
+	// /metrics scrape (promhttp on METRICS_PORT) serves HTTP + business
+	// + events + pg collectors together.
+	events.InitWithRegisterer(ginCfg.ServiceName, ginCfg.BuildVersion, gincommon.MetricsRegisterer())
+	pgmetrics.InitWithRegisterer(ginCfg.ServiceName, ginCfg.BuildVersion, gincommon.MetricsRegisterer())
 
 	// pgCfg — pgcommon.ConfigFromEnv() reads DATABASE_URL/PG_* directly so
 	// DSN assembly and pool sizing have exactly one implementation instead
@@ -117,6 +102,10 @@ func run() error {
 	for _, w := range pgWarnings {
 		logger.Warn("postgres config warning", map[string]any{"key": w.Key, "reason": w.Reason})
 	}
+	// DSNFromEnv (not a bare pgCfg.DSN) so the DATABASE_URL bypass applies
+	// here too: PG_STATEMENT_TIMEOUT must be ignored when DATABASE_URL is
+	// set verbatim, per DSNFromEnv/ApplyStatementTimeout's own contract.
+	pgCfg.DSN = postgres.DSNFromEnv()
 	pgCfg.GUCProvider = pgcommon.GUCSetFromContext
 	// PG_BOUNCER_MODE's library default is false; this service's RLS test
 	// suite (TestRLS_NoGUCLeakageAcrossPooledConnection) and its
@@ -134,14 +123,10 @@ func run() error {
 	// Zap-backed sink as everything else, at the SlowQueryThreshold already
 	// resolved by ConfigFromEnv above.
 	pgCfg.Logger = postgres.NewLoggerAdapter(logger)
-	// Tracer activates pgcommon's own per-query OTel spans (db.query) and,
-	// now that pgmetrics.Init has run above, its
-	// pgcommon_query_total/pgcommon_query_duration_seconds Prometheus
-	// metrics (see pgcommon/pool.go's otelQueryTracer) — otherwise every
-	// Postgres call is invisible in traces and unmeasured, despite every
-	// other component in this service (catalogClient, the services,
-	// router, consumer) already receiving tel.Tracer.
-	pgCfg.Tracer = otelPgcommonTracer{tracer: tel.Tracer}
+	// db.query spans export through the TracerProvider
+	// gincommon.InitTracingFromEnv installed above — same OTLP pipeline as
+	// HTTP spans from ObservabilityMiddlewares.
+	pgCfg.Tracer = postgres.NewOTelTracer(ginCfg.ServiceName)
 
 	// Migrations MUST run before pgcommon.NewPool below opens the app pool.
 	// This service's own migration creates the runtime group_mapping_app
@@ -187,22 +172,17 @@ func run() error {
 	}()
 	cache := valkey.NewCache(valkeyClient)
 
-	metrics, err := observability.NewMetrics(tel.Meter)
-	if err != nil {
-		return fmt.Errorf("build metrics: %w", err)
-	}
-
-	catalogClient := catalogclient.NewClient(cfg.CatalogServiceBaseURL, nil, cache, metrics, logger, tel.Tracer)
+	catalogClient := catalogclient.NewClient(cfg.CatalogServiceBaseURL, nil, cache, metrics, logger, tracer)
 
 	deptRoleRepo := postgres.NewGroupDeptRoleRepository(pgPool)
 	tenantRoleRepo := postgres.NewGroupTenantRoleRepository(pgPool)
 	deptRepo := postgres.NewGroupDeptRepository(pgPool)
 	processedEvents := postgres.NewProcessedEventsRepository(pgPool)
 
-	groupMappingService := service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, catalogClient, metrics, logger, tel.Tracer)
-	offboardingService := service.NewOffboardingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, metrics, logger, tel.Tracer)
+	groupMappingService := service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, catalogClient, metrics, logger, tracer)
+	offboardingService := service.NewOffboardingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, metrics, logger, tracer)
 
-	router := httpadapter.NewRouter(groupMappingService, pgPool, cache, catalogClient, logger, tel.Tracer, buildVersion, httpadapter.DocsConfig{
+	router := httpadapter.NewRouter(groupMappingService, pgPool, cache, catalogClient, logger, tracer, ginCfg.BuildVersion, httpadapter.DocsConfig{
 		Environment: cfg.Environment,
 		Enabled:     cfg.DocsEnabled,
 		AuthToken:   cfg.DocsAuthToken,
@@ -225,10 +205,11 @@ func run() error {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	offboardingConsumer := consumeradapter.NewOffboardingConsumer(offboardingService, processedEvents, logger, tel.Tracer)
+	offboardingConsumer := consumeradapter.NewOffboardingConsumer(offboardingService, processedEvents, metrics, logger, tracer)
 	eventsConsumer, err := events.NewSQSConsumer(events.SQSConfig{
 		QueueURL:    cfg.SQSQueueURL,
 		Region:      cfg.AWSRegion,
+		EndpointURL: cfg.AWSEndpointURL,
 		MaxMessages: 10,
 		WaitSeconds: 20,
 		Logger:      logger,
@@ -328,18 +309,6 @@ func deadLetterHandler(logger port.Logger) events.Handler {
 		})
 		return errors.New("deadLetterHandler: observability-only, leaving DLQ routing to SQS's own redrive policy")
 	}
-}
-
-// otelPgcommonTracer adapts trace.Tracer to platform-pgcommon's internal
-// port.Tracer interface (StartSpan(ctx, name) (context.Context, func())),
-// which — unlike port.Logger (see the Config.Tracer wiring above) — uses
-// only exported/built-in types, so it's satisfiable from outside the
-// module despite living under internal/.
-type otelPgcommonTracer struct{ tracer trace.Tracer }
-
-func (t otelPgcommonTracer) StartSpan(ctx context.Context, name string) (spanCtx context.Context, end func()) {
-	spanCtx, span := t.tracer.Start(ctx, name)
-	return spanCtx, func() { span.End() }
 }
 
 // processedEventRetention is how long a processed_events row is kept

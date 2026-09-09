@@ -394,6 +394,28 @@ flowchart TD
 
 Valkey is advisory everywhere: every read path falls back to Postgres on a cache miss or a Valkey outage, and `/readyz` does not fail solely because Valkey is unreachable in the current build (see `handler_health.go`).
 
+## Data model overview
+
+Database `group_mapping` on shared RDS PostgreSQL (PgBouncer-fronted, transaction pooling). **Four tables**, all defined in one consolidated migration (`internal/adapter/outbound/postgres/migrations/0001_init.up.sql`) — since this service has never been deployed, there is no incremental migration history with dead expand/contract steps to carry forward:
+
+| Table | Natural key | RLS | Notes |
+|---|---|---|---|
+| `group_dept_role_mappings` | `(tenant_id, keycloak_group_name)` | `ENABLE`+`FORCE`, `REVOKE ALL FROM PUBLIC` | `role_code dept_role` (enum: `preparator`, `reviewer`, `approver`) |
+| `group_tenant_role_mappings` | `(tenant_id, keycloak_group_name)` | `ENABLE`+`FORCE`, `REVOKE ALL FROM PUBLIC` | `role_code tenant_role` (enum: `tenant_owner`, `tenant_admin`, `tender_admin`, `member`), plus `CONSTRAINT chk_gtrm_no_member CHECK (role_code <> 'member')` — the DB-level backstop behind `ErrInvalidRole` (see [Key invariants](#key-invariants)) |
+| `group_dept_mappings` | `(tenant_id, keycloak_group_name, department_id)` | `ENABLE`+`FORCE`, `REVOKE ALL FROM PUBLIC` | `department_id` validated against the Catalog Service (`gm:departments` cache), not a local FK — there is no local `departments` table to reference |
+| `processed_events` | `(event_id, consumer)` | none (RLS-exempt, not tenant-scoped) | Global idempotency ledger; 8-day retention, pruned hourly (`runProcessedEventsCleanup`, `cmd/group-mapping/main.go`) |
+
+Every mapping table carries `id`, `tenant_id`, `keycloak_group_name text NOT NULL CHECK (keycloak_group_name <> '')`, `created_at`, `updated_at`, and `record_version bigint NOT NULL DEFAULT 1 CHECK (record_version > 0)`, bumped by the shared `touch_row()` `BEFORE UPDATE ... FOR EACH ROW` trigger, guarded by `WHEN (OLD.* IS DISTINCT FROM NEW.*)` so a no-op reconcile write never spuriously advances the version (see [Reconcile write flow](#reconcile-write-flow) and [Concurrency](#concurrency)).
+
+**Two Postgres roles** — one fewer than the three-role model some sibling services use, since this service has no equivalent of a `NOLOGIN BYPASSRLS` compliance-read role:
+
+| Role | Grants | Used by |
+|---|---|---|
+| `group_mapping_app` | `SELECT, INSERT, UPDATE, DELETE` on all four tables, `LOGIN NOBYPASSRLS` — created by the migration itself (`CREATE ROLE ... IF NOT EXISTS`) | The running server pod's `pgcommon.Pool` (`DATABASE_URL`) |
+| *(externally-provisioned migration role)* | `BYPASSRLS`, DDL | `postgres.RunMigrations` (`MIGRATION_DATABASE_URL`) — deliberately **not** created by this migration itself, to avoid the chicken-and-egg problem of a migration creating the very role required to run it (unlike `group_mapping_app`, which the migration *is* privileged enough to create, since it needs no elevated grant) |
+
+Full table/enum/constraint catalogue is in [`.claude/database.md`](.claude/database.md).
+
 ## Row-Level Security (RLS) and GUC injection
 
 ```mermaid
@@ -509,6 +531,40 @@ The actual concurrency control is the `SELECT ... FOR UPDATE` row lock taken ins
 - **Idempotent event consumption.** `processed_events` guarantees a redelivered `TenantMembershipsPurged` never re-runs a completed cascade; `MarkProcessed` only happens after `HandleTenantOffboarded` returns `nil`.
 - **`role_code = "member"` can never be assigned via a group mapping** (`ErrInvalidRole`) — membership itself is owned by a different service; this one only maps groups to non-member roles.
 
+## Deployment
+
+### Container image — one binary
+
+Unlike sibling services that ship a separate CronJob-dispatched binary, this repo produces exactly one image: `cmd/group-mapping` is both the `ENTRYPOINT` and the process that runs the HTTP server *and* the in-process SQS consumer *and* the hourly `runProcessedEventsCleanup` goroutine — there is no `cmd/reconciler`-equivalent, because there is nothing to reconcile on a schedule (see [Helm chart](#helm-chart) below).
+
+Two-stage `Dockerfile`: `golang:1.26.6-bookworm` builder (digest-pinned), runtime is `gcr.io/distroless/static-debian12:nonroot` (no shell, `USER nonroot:nonroot`) — only the compiled `/group-mapping` binary is copied in, which is why `api/asyncapi.yaml` is compiled in via `//go:embed` rather than read from disk at runtime, matching every other embedded asset in this codebase (migrations, Swagger docs).
+
+### Helm chart
+
+`deploy/helm/group-mapping/` renders one `Deployment` and, deliberately, **no `CronJob` template** — this service's only periodic work (`processed_events` retention pruning) runs as an in-process goroutine on an hourly ticker inside the same pod, not a separately-scheduled job, since there's no separate binary for a CronJob to dispatch. HPA: `minReplicas: 2` / `maxReplicas: 10`, CPU 70% / memory 80%, plus an optional RPS-based scaling metric (`autoscaling.targetRPSPerReplica`, off by default — set > 0 and apply `deploy/monitoring/prometheus-adapter-rule.yaml` to enable it). PDB `minAvailable: 1`. `terminationGracePeriodSeconds: 80` — a 5 s `preStop` sleep (lets the pod drain from the Service's endpoint list before `SIGTERM`) plus the shutdown sequence in `main.go`: HTTP+metrics server `Shutdown` → SQS consumer `Stop()` → deferred Postgres pool `DrainAndClose` → Valkey client `Close()` → tracer/logger flush. NetworkPolicy restricts ingress to the gateway namespace (public `/api/v1` routes and the internal `/internal` route both arrive on the same "http" port) plus same-namespace callers, and `/metrics` to the monitoring namespace; egress is limited to Postgres, Valkey, the Catalog Service, AWS SQS (443, receive-only — no SNS, since this service publishes zero events), and the OTel collector.
+
+### Migration safety
+
+Since this service has never been deployed, the schema is one consolidated `0001_init` migration rather than an incremental history with dead expand/contract steps to carry forward. Migrations are embedded in the binary and applied in-process at startup via `platform-pgcommon/pkg/migrate.Runner`, and — critically — **before** `pgcommon.NewPool` opens the app-role pool: the migration is what creates the `group_mapping_app` role from scratch, and `pgcommon.NewPool` eagerly `Ping()`s the pool it opens, so opening the app pool first would fail on every genuinely fresh database — a real startup-ordering bug this service hit once and fixed by moving the migration call ahead of `pgcommon.NewPool` (LLD revision 2.14). `MIGRATION_DATABASE_URL` (a direct, non-PgBouncer DSN) is required whenever `PG_BOUNCER_MODE=true`, because the migration runner's advisory lock is session-scoped and breaks under transaction pooling — concurrent pods starting during a rolling deploy simply serialize on that lock instead of racing.
+
+## Testing strategy
+
+- **Unit** (beside production code, no Docker) — `internal/core/domain/reconcile_test.go` (the generic diff algorithm in isolation); `internal/core/service/{group_mapping_service,offboarding_service}_test.go` (fully mocked ports — validation branches, cache-hit/miss paths, GM-I1's cache-bypass invariant); `internal/adapter/inbound/http/*_test.go` (`router_test.go`, `security_test.go`, `input_validation_test.go`, `roles_test.go`, `method_allowed_test.go`, `health_infrastructure_test.go`, `resolution_test.go`, `contract_response_test.go`, `org_membership_contract_test.go`, `asyncapi_catalog_internal_test.go` — functional `fake*` mocks of every port); `internal/adapter/outbound/postgres/{dsn,tenanttx,otel_tracer,logger_adapter}_test.go` (pure-logic branches — DSN assembly, SQLSTATE classification, tracer wiring — that don't need a live database); `internal/adapter/inbound/consumer/offboarding_consumer_test.go`; `internal/observability/metrics_test.go`.
+
+- **RLS** (`test/rls/`, testcontainers-go, real Postgres, full migration suite) — `TestRLS_MissingTenantGUC_ReturnsZeroRows`, `TestRLS_CrossTenantRead_Denied`, `TestRLS_CrossTenantWrite_Denied`, `TestRLS_CrossTenantUpdate_Denied`, and the critical `TestRLS_NoGUCLeakageAcrossPooledConnection` — two transactions back-to-back on one pooled connection, the second with no GUC bound at all, proving the `NULLIF(current_setting(...), '')` fail-closed cast (see [RLS and GUC injection](#row-level-security-rls-and-guc-injection)) actually holds under PgBouncer-style connection reuse, not just in theory.
+
+- **Integration** (`test/integration/`, testcontainers, real Postgres + Valkey) — `TestCache_*` (round-trip and connection-error handling for both cache regions); `TestTrigger_*` (`record_version` behavior — new row starts at 1, a reconcile-retained row's version stays put, an identical write is a no-op, delete-and-reinsert gets a fresh version); `TestService_*` (`ReplaceDeptMappings` against a real Catalog Service double, real cache invalidation); `TestProcessedEventsRepository_*` (idempotency lifecycle, permission-denied paths, and sub-day-precision retention pruning against `processed_at`).
+
+- **E2E** (`test/e2e/`, `-tags=e2e`) — `TestE2E_ConfigureThenResolve_AlwaysReadsLive` and `TestE2E_ConfigureThenList_PopulatesAndHitsAdminCache` wire the real `httpadapter.NewRouter` (the same function `cmd/group-mapping/main.go` calls), so the e2e suite and production share one route table by construction rather than a hand-copied duplicate that could drift.
+
+- **Smoke** (CI only, `.github/scripts/smoke-tests.sh`) — a Docker-image gate, not a functional test: image size ≤ 200 MB plus a startup-gate check that the built image exits non-zero on missing required env vars (`loadConfig`'s fail-fast on `CATALOG_SERVICE_BASE_URL`/`SQS_QUEUE_URL`).
+
+Coverage is measured over `./internal/...` via `make cover-func`/`make cover`, merging unit + integration + RLS profiles (`scripts/merge_coverage.py`). `.github/scripts/coverage-gate.sh` enforces `COVERAGE_THRESHOLD` (default 95%) — unlike a sibling service whose own gate sits unmet against its actual coverage, this service's merged coverage runs **above** the gate today (~97.7–97.8%), so `make test-ci` genuinely passes rather than needing an explicit downward pin to match reality.
+
+## Event contract governance
+
+Two sections a producing service's architecture doc would carry here — a **consumer conformance checklist** (guidance for services subscribing to *this* service's events) and a **schema lifecycle** (governance tooling for a schema registry this service publishes to) — do not apply, stated explicitly rather than left as a silent gap: this service publishes zero events, so there is no one to write a consumer checklist for, and no Glue/`platform-schemagov` integration anywhere in this codebase (no `GLUE_REGISTRY_*` config, no `.github/workflows/{schema-registry,schema-prune,schema-health-quarterly,freeze-watchdog}.yml`). The one governance concern that *does* apply runs in the opposite direction — this service is itself a **consumer** with a schema dependency on someone else's producer — and is already covered in full under [Schema dependency on the producer](#schema-dependency-on-the-producer) above.
+
 ## Threat model (brief)
 
 | Threat | Mitigation |
@@ -529,6 +585,16 @@ The actual concurrency control is the `SELECT ... FOR UPDATE` row lock taken ins
 - **Landing page** at `/` — links to both UIs and the raw AsyncAPI spec (`/asyncapi.yaml`).
 - **`make docs-serve`** — runs the service and prints every doc URL.
 
+## Session-specific decisions
+
+A small number of judgment calls and bug fixes came out of a post-implementation production-readiness review, none changing any invariant or endpoint contract — each is documented at its point of impact in the code as well as here:
+
+1. **`ApplyStatementTimeout`'s query-string separator.** `internal/adapter/outbound/postgres/dsn.go` unconditionally appended `&options=...` to a DSN when `PG_STATEMENT_TIMEOUT` was set, assuming the DSN already had a `?`-prefixed query string. Every DSN this service ships in `.env.example`/Helm values does (`?sslmode=...`), which masked the bug — but a `MIGRATION_DATABASE_URL` supplied as a bare `postgres://user:pass@host:5432/db` (a normal way to hand a DSN via a secrets manager) would produce a malformed `.../db&options=...` DSN with no preceding `?`, breaking the in-process migration step this service's own startup depends on (see [Migration safety](#migration-safety)) on a genuinely fresh deploy. Fixed to pick `?` vs `&` based on whether the DSN already carries a query string; covered by `TestApplyStatementTimeout_BareDSNWithNoQueryString`.
+2. **SQLSTATE classification by structured code, not error text.** `tenanttx.go`'s `isOperatorOrSystemErrorSQLState` (SQLSTATE class 57/58 → `db_unavailable`, 503) substring-matched the *formatted* error text for `"SQLSTATE 57"`/`"SQLSTATE 58"` rather than inspecting `*pgconn.PgError.Code` directly. This conflated `query_canceled` (57014 — what Postgres reports when the `PG_STATEMENT_TIMEOUT` introduced above actually fires on a slow-but-healthy query) with a genuine connectivity/resource outage, making an ordinary statement timeout indistinguishable from a real incident in monitoring. Fixed to classify via `errors.As(err, &pgconn.PgError{})` and `.Code`, with `query_canceled` explicitly excluded; covered by `TestWrapConnErr_QueryCanceledPassesThrough` and `TestWrapConnErr_ClassifiesByStructuredCodeNotMessageText`.
+3. **`ObservabilityMiddlewares`' `ServiceName` resolved independently in two places.** `cmd/group-mapping/telemetry.go`'s composition-root call resolved `ServiceName` from `APP_NAME` (falling back to a constant); `router.go`'s own call hardcoded the constant directly. The two would silently disagree whenever `APP_NAME` was customized (e.g. a per-cell deployment), splitting metrics/traces/logs across two different `service` labels for the same process. Fixed by giving `router.go` its own `resolveServiceName()` that resolves `APP_NAME` the same way.
+4. **`setupTelemetry` mutated its own process environment.** A prior revision called `os.Setenv` on `APP_ENV`/`APP_NAME`/`OTEL_SERVICE_NAME`/`BUILD_VERSION` purely to feed `gincommon.InitTracingFromEnv`'s own env-reading, even though every one of those values was already known in Go at that point (and every real deployment already sets them explicitly in `.env.example`/Helm values, so the fallback logic was doing nothing in practice). Replaced with a direct `gincommon.InitTracing(service, version, endpoint)` call — same resolved values, no global mutable-state side effect for other code to observe during or after startup.
+5. **`processed_events` retention floored to whole days.** `ProcessedEventsRepository.CleanupExpired`/`Prune` converted the caller's `time.Duration` retention to `int(retention.Hours()/24)` before building the `make_interval(days => $1)` cutoff — a sub-day retention (e.g. 90 minutes, plausible in a test or a future non-default config) silently rounded up to a full day, deleting nothing until 24h had passed regardless of what was actually requested. `Prune` now takes `time.Duration` straight through to `make_interval(secs => $1)`, honoring the exact value; covered by the integration test `TestProcessedEventsRepository_CleanupExpired_HonorsSubDayPrecision` against a real Postgres.
+
 ## Documentation assets
 
 | Document | Purpose |
@@ -539,3 +605,10 @@ The actual concurrency control is the `SELECT ... FOR UPDATE` row lock taken ins
 | [CHANGELOG.md](CHANGELOG.md) | Keep a Changelog — required entry under `[Unreleased]` for any change touching `cmd/`, `internal/`, `api/`, or `deploy/` |
 | [docs/architecture/README.md](docs/architecture/README.md) | Index of the Mermaid source files embedded above |
 | [api/asyncapi.yaml](api/asyncapi.yaml) | Hand-maintained source-of-truth spec, embedded exactly once by `api/embed.go` and served at `/asyncapi.yaml` — the REST contract has no equivalent; `docs/swagger/` (generated) is the only REST API doc surface |
+| [.claude/CLAUDE.md](.claude/CLAUDE.md) | Codebase guidance for Claude Code: commands, package layout, key files |
+| [.claude/database.md](.claude/database.md) | Full table/enum/RLS/pool/migration/trigger catalogue (see [Data model overview](#data-model-overview)) |
+| [.claude/api-and-events.md](.claude/api-and-events.md) | Endpoint catalogue, cache keys/TTLs, the one consumed event, AsyncAPI contract |
+| [.claude/flows-and-concurrency.md](.claude/flows-and-concurrency.md) | Reconcile algorithm, write flows, department validation, JIT resolution, offboarding cascade |
+| [.claude/operations.md](.claude/operations.md) | Security, observability, configuration, CI/CD |
+| [.claude/development-guide.md](.claude/development-guide.md) | Design decisions, extending the service, workflow, troubleshooting, error codes |
+| [docs/lld/iam-lld-group-mapping-jit-config-service.md](docs/lld/iam-lld-group-mapping-jit-config-service.md) | Full Low-Level Design — §16 open-question register, §17 error taxonomy, §19 migration strategy, §22 decision register |

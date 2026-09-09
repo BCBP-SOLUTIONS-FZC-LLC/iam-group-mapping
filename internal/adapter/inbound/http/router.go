@@ -2,6 +2,7 @@ package http
 
 import (
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -24,6 +25,22 @@ import (
 // serviceName is the OTel tracer scope and Prometheus "service" const label
 // gincommon.ObservabilityMiddlewares registers everything under.
 const serviceName = "group-mapping-jit-config"
+
+// resolveServiceName returns the same ServiceName
+// cmd/group-mapping/telemetry.go's gincommonConfig resolves — APP_NAME
+// when set, otherwise serviceName. Composition-root calls
+// ObservabilityMiddlewares once at startup (metrics registration) and
+// NewRouter below calls it again (the actual middleware slice); resolving
+// ServiceName independently with a hardcoded constant here would let the
+// two calls disagree whenever APP_NAME is customized (e.g. a per-cell
+// deployment), producing metrics/traces/logs that can't agree on which
+// service they belong to.
+func resolveServiceName() string {
+	if v := os.Getenv("APP_NAME"); v != "" {
+		return v
+	}
+	return serviceName
+}
 
 // requireRoles rejects the request with 403 unless the caller's real
 // gincommon RequestContext carries at least one of the given roles.
@@ -199,21 +216,15 @@ func NewRouter(
 	engine.HandleMethodNotAllowed = true
 	// Limit request bodies to 1 MiB globally for POST/PUT/PATCH.
 	engine.Use(maxBodySize())
-	// Panic recovery, request-id, OTel HTTP server span (extracts the
-	// incoming W3C traceparent, replacing otelgin), correlation response
+	// Panic recovery, request-id, OTel HTTP server span, correlation
 	// headers, Prometheus http_* metrics, and structured http_request
-	// logging — all six as platform-gincommon's own bundle. Every sibling
-	// service uses this identically; this service only diverged from it
-	// historically because adopting the bundle changes the emitted
-	// Prometheus metric names from group_mapping_requests_total /
-	// group_mapping_request_duration_seconds to gincommon's own
-	// http_requests_total / http_request_duration_seconds — the
-	// PrometheusRule alerts have been rewritten to match (see
-	// deploy/helm/group-mapping/templates/prometheusrule.yaml and
-	// deploy/monitoring/app-alerts.yml).
+	// logging — gincommon's ObservabilityMiddlewares bundle, matching
+	// iam-realm-provisioner / iam-org-membership. Composition root calls
+	// the same function first so business/events/pgcommon collectors land
+	// on gincommon.MetricsRegisterer; metrics.Init is sync.Once.
 	engine.Use(gincommon.ObservabilityMiddlewares(gincommon.Config{
 		Logger:       logger,
-		ServiceName:  serviceName,
+		ServiceName:  resolveServiceName(),
 		BuildVersion: buildVersion,
 	})...)
 

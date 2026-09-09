@@ -67,11 +67,11 @@
 
 # Appendix — Error Codes
 
-See `operations.md`'s Appendix for the full table with HTTP status codes. Quick reference: `invalid_role` (400), `invalid_request` (400), `department_not_in_catalog` (422), `catalog_service_unavailable` (503), `internal_server_error` (500). `internal/core/domain/errors.go` is the single source of truth — no other error-code registry exists in this codebase.
+See `operations.md`'s Appendix for the full table with HTTP status codes. Quick reference: `invalid_role` (400), `invalid_request` (400), `department_not_in_catalog` (422), `catalog_service_unavailable` (503), `db_unavailable` (503), `internal_server_error` (500). `internal/core/domain/errors.go` is the single source of truth — no other error-code registry exists in this codebase.
 
 ---
 
-**Document version:** 1.1 (aligned with platform-pgcommon v1.2.1, platform-gincommon v1.2.1, platform-events v1.4.0; post-GM-D9/GM-D10 hardening pass, LLD contract-conformance fixes, self-migration + shared Zap logger + events.Init sibling-conformance pass)
+**Document version:** 1.2 (aligned with platform-pgcommon v1.3.0, platform-gincommon v1.3.0, platform-events v1.4.0; post-GM-D9/GM-D10 hardening pass, LLD contract-conformance fixes, self-migration + shared Zap logger + events.InitWithRegisterer sibling-conformance pass, and a post-implementation production-readiness review — DSN separator fix, structured-SQLSTATE classification, service-name resolution consistency, telemetry env-mutation removal, exact-precision retention pruning)
 
 **Date:** August 2026
 

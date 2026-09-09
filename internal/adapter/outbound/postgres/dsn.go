@@ -1,7 +1,10 @@
 package postgres
 
 import (
+	"fmt"
 	"os"
+	"strings"
+	"time"
 
 	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 )
@@ -10,11 +13,50 @@ import (
 // assembly entirely to pgcommon.ConfigFromEnv() (DATABASE_URL, or the
 // PG_HOST/PG_PORT/PG_USER/PG_PASSWORD/PG_DBNAME/PG_SSLMODE fallback) so
 // there is exactly one DSN-assembly implementation instead of a second one
-// hand-rolled here, matching iam-user-profile's and iam-org-membership's
+// hand-rolled here, matching iam-org-membership's and iam-realm-provisioner's
 // own DSNFromEnv.
+//
+// When DATABASE_URL is set it is returned verbatim — statement_timeout
+// belongs in that URL's own query string, not appended here. When the DSN
+// is assembled from PG_* parts, ApplyStatementTimeout layers
+// PG_STATEMENT_TIMEOUT on top (pgcommon.Config has no statement-timeout
+// field).
 func DSNFromEnv() string {
 	cfg, _ := pgcommon.ConfigFromEnv()
-	return cfg.DSN
+	if os.Getenv("DATABASE_URL") != "" {
+		return cfg.DSN
+	}
+	return ApplyStatementTimeout(cfg.DSN)
+}
+
+// ApplyStatementTimeout appends a server-side statement_timeout option to dsn
+// so hung queries release pool connections instead of holding them for the
+// full HTTP deadline. PG_STATEMENT_TIMEOUT accepts a Go duration string
+// (e.g. "5s", "500ms"). This has no pgcommon equivalent — pgcommon.Config has
+// no statement-timeout field — so it remains a small extension layered on
+// top of the pgcommon-built DSN rather than a full DSN builder. Ignored when
+// dsn is empty or PG_STATEMENT_TIMEOUT is unset, invalid, or non-positive.
+func ApplyStatementTimeout(dsn string) string {
+	if dsn == "" {
+		return dsn
+	}
+	if t := os.Getenv("PG_STATEMENT_TIMEOUT"); t != "" {
+		if d, err := time.ParseDuration(t); err == nil && d > 0 {
+			if strings.Contains(dsn, "statement_timeout") {
+				return dsn
+			}
+			// dsn may or may not already carry a query string (e.g. a bare
+			// MIGRATION_DATABASE_URL with no "?sslmode=..." suffix) — using
+			// "&" unconditionally would produce an invalid DSN like
+			// ".../db&options=..." with no preceding "?".
+			sep := "?"
+			if strings.Contains(dsn, "?") {
+				sep = "&"
+			}
+			dsn += fmt.Sprintf("%soptions=-c%%20statement_timeout%%3D%d", sep, d.Milliseconds())
+		}
+	}
+	return dsn
 }
 
 // MigrationDSNFromEnv returns the DSN used to apply schema migrations.
@@ -28,7 +70,7 @@ func DSNFromEnv() string {
 // user may already have the needed privileges.
 func MigrationDSNFromEnv() string {
 	if dsn := os.Getenv("MIGRATION_DATABASE_URL"); dsn != "" {
-		return dsn
+		return ApplyStatementTimeout(dsn)
 	}
 	return DSNFromEnv()
 }

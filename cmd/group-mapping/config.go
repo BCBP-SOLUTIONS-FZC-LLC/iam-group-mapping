@@ -24,10 +24,9 @@ type config struct {
 
 	CatalogServiceBaseURL string
 
-	SQSQueueURL string
-	AWSRegion   string
-
-	OTELExporterOTLPEndpoint string
+	SQSQueueURL    string
+	AWSRegion      string
+	AWSEndpointURL string
 
 	Environment string
 
@@ -46,7 +45,7 @@ func loadConfig() (config, error) {
 		CatalogServiceBaseURL:          os.Getenv("CATALOG_SERVICE_BASE_URL"),
 		SQSQueueURL:                    os.Getenv("SQS_QUEUE_URL"),
 		AWSRegion:                      getEnv("AWS_REGION", "us-east-1"),
-		OTELExporterOTLPEndpoint:       os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),
+		AWSEndpointURL:                 os.Getenv("AWS_ENDPOINT_URL"),
 		Environment:                    getEnv("ENVIRONMENT", "production"),
 		DocsEnabled:                    getEnv("DOCS_ENABLED", "false") == "true",
 		DocsAuthToken:                  os.Getenv("DOCS_AUTH_TOKEN"),

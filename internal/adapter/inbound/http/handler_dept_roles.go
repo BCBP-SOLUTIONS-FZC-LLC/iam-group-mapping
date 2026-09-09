@@ -21,6 +21,7 @@ import (
 // @Failure      401  {object}  gincommon.ErrorResponse
 // @Failure      403  {object}  gincommon.ErrorResponse
 // @Failure      500  {object}  gincommon.ErrorResponse
+// @Failure      503  {object}  gincommon.ErrorResponse  "db_unavailable — Postgres connectivity/resource failure"
 // @Router       /api/v1/tenants/{id}/group-mappings/department-roles [get]
 func (h *handlers) getDeptRoleMappings(c *gin.Context) {
 	tenantID, ok := parseTenantID(c)
@@ -52,6 +53,7 @@ func (h *handlers) getDeptRoleMappings(c *gin.Context) {
 // @Failure      403  {object}  gincommon.ErrorResponse
 // @Failure      415  {object}  gincommon.ErrorResponse  "unsupported_media_type — Content-Type must be application/json"
 // @Failure      500  {object}  gincommon.ErrorResponse
+// @Failure      503  {object}  gincommon.ErrorResponse  "db_unavailable — Postgres connectivity/resource failure"
 // @Router       /api/v1/tenants/{id}/group-mappings/department-roles [put]
 func (h *handlers) putDeptRoleMappings(c *gin.Context) {
 	tenantID, ok := parseTenantID(c)

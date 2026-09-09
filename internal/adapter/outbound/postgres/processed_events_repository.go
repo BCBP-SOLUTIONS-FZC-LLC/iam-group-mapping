@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5"
 
 	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
@@ -22,9 +22,9 @@ const consumerName = "offboarding_consumer"
 // ProcessedEventsRepository implements port.IdempotencyStore against the
 // processed_events table. Unlike the mapping repositories, this table is
 // not tenant-scoped and carries no Row-Level Security policy (see
-// migrations/0001_init.up.sql), so it uses WithConn directly
-// rather than going through withTenantTx — no GUCSet is ever bound on ctx
-// here, so pgcommon injects no GUCs (see tenanttx.go).
+// migrations/0001_init.up.sql), so it uses withPool rather than
+// withTenantTx — no GUCSet is ever bound on ctx here, so pgcommon injects
+// no GUCs (see tenanttx.go).
 type ProcessedEventsRepository struct {
 	pool *pgcommon.Pool
 }
@@ -40,8 +40,8 @@ func NewProcessedEventsRepository(pool *pgcommon.Pool) *ProcessedEventsRepositor
 // successfully processed by this consumer.
 func (r *ProcessedEventsRepository) IsProcessed(ctx context.Context, eventID uuid.UUID) (bool, error) {
 	var exists bool
-	err := r.pool.WithConn(ctx, func(ctx context.Context, conn *pgxpool.Conn) error {
-		return conn.QueryRow(ctx,
+	err := withPool(ctx, r.pool, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx,
 			`SELECT EXISTS (SELECT 1 FROM processed_events WHERE event_id = $1 AND consumer = $2)`,
 			eventID, consumerName,
 		).Scan(&exists)
@@ -57,10 +57,10 @@ func (r *ProcessedEventsRepository) IsProcessed(ctx context.Context, eventID uui
 // concurrent duplicate insert is silently ignored via ON CONFLICT DO
 // NOTHING against the (event_id, consumer) primary key.
 func (r *ProcessedEventsRepository) MarkProcessed(ctx context.Context, eventID uuid.UUID) error {
-	err := r.pool.WithConn(ctx, func(ctx context.Context, conn *pgxpool.Conn) error {
-		_, err := conn.Exec(ctx, `
-			INSERT INTO processed_events (event_id, consumer, processed_at)
-			VALUES ($1, $2, now())
+	err := withPool(ctx, r.pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO processed_events (event_id, consumer)
+			VALUES ($1, $2)
 			ON CONFLICT (event_id, consumer) DO NOTHING`,
 			eventID, consumerName,
 		)
@@ -72,26 +72,61 @@ func (r *ProcessedEventsRepository) MarkProcessed(ctx context.Context, eventID u
 	return nil
 }
 
+// pruneBatchSize is the sibling reconciler LIMIT (iam-org-membership
+// ReconcilerStore.PruneProcessedEvents / iam-realm-provisioner Prune).
+const pruneBatchSize = 1000
+
 // CleanupExpired deletes processed_events rows older than retention and
 // returns how many were removed — batched-delete pruning against
 // processed_at, not a precomputed per-row expiry. Intended to be called
 // periodically (see cmd/group-mapping/main.go) to enforce the 8-day
-// retention policy.
+// retention policy. Each batch is capped at pruneBatchSize so a large
+// backlog cannot lock the table in one statement.
 func (r *ProcessedEventsRepository) CleanupExpired(ctx context.Context, retention time.Duration) (int64, error) {
 	var deleted int64
-	err := r.pool.WithConn(ctx, func(ctx context.Context, conn *pgxpool.Conn) error {
-		tag, err := conn.Exec(ctx,
-			`DELETE FROM processed_events WHERE processed_at < now() - $1::interval`,
-			fmt.Sprintf("%d seconds", int64(retention.Seconds())),
-		)
+	for {
+		n, err := r.Prune(ctx, retention, pruneBatchSize)
+		if err != nil {
+			return deleted, err
+		}
+		deleted += int64(n)
+		if n < pruneBatchSize {
+			return deleted, nil
+		}
+	}
+}
+
+// Prune deletes up to limit processed_events rows older than retention,
+// matching iam-org-membership's ReconcilerStore.PruneProcessedEvents
+// (subquery + LIMIT, then DELETE … WHERE (event_id, consumer) IN …).
+// retention is applied at its exact duration — via make_interval's
+// fractional-second "secs" argument — rather than floored to whole days,
+// so a sub-day retention (e.g. in a test or a future non-default config)
+// is honored precisely instead of silently rounded up to a full day.
+func (r *ProcessedEventsRepository) Prune(ctx context.Context, retention time.Duration, limit int) (int, error) {
+	if retention <= 0 {
+		retention = 24 * time.Hour
+	}
+	if limit < 1 {
+		limit = pruneBatchSize
+	}
+	var n int
+	err := withPool(ctx, r.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+			DELETE FROM processed_events
+			WHERE (event_id, consumer) IN (
+				SELECT event_id, consumer FROM processed_events
+				WHERE processed_at < now() - make_interval(secs => $1)
+				LIMIT $2
+			)`, retention.Seconds(), limit)
 		if err != nil {
 			return err
 		}
-		deleted = tag.RowsAffected()
+		n = int(tag.RowsAffected())
 		return nil
 	})
 	if err != nil {
-		return 0, fmt.Errorf("cleanup processed_events: %w", err)
+		return 0, fmt.Errorf("prune processed_events: %w", err)
 	}
-	return deleted, nil
+	return n, nil
 }

@@ -50,22 +50,26 @@ const tenantMembershipsPurgedEventType = "TenantMembershipsPurged"
 type OffboardingConsumer struct {
 	service     port.TenantOffboardingService
 	idempotency port.IdempotencyStore
+	metrics     *observability.Metrics
 	logger      port.SlogStyleLogger
 	tracer      trace.Tracer
 }
 
 // NewOffboardingConsumer builds an OffboardingConsumer. logger is the
 // shared gincommon-backed Logger built once in main() — see
-// service.NewGroupMappingService's doc comment.
+// service.NewGroupMappingService's doc comment. metrics may be nil in
+// tests; production always passes the process-wide collectors.
 func NewOffboardingConsumer(
 	service port.TenantOffboardingService,
 	idempotency port.IdempotencyStore,
+	metrics *observability.Metrics,
 	logger port.Logger,
 	tracer trace.Tracer,
 ) *OffboardingConsumer {
 	return &OffboardingConsumer{
 		service:     service,
 		idempotency: idempotency,
+		metrics:     metrics,
 		logger:      port.NewSlogStyleLogger(logger),
 		tracer:      tracer,
 	}
@@ -83,11 +87,7 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 	defer span.End()
 
 	if env.Type != "" && env.Type != tenantMembershipsPurgedEventType {
-		c.logger.WarnContext(ctx, "ignoring unexpected event type on tenant-lifecycle-groupmap-q",
-			"event_type", env.Type,
-			"event_id", env.ID,
-		)
-		return nil
+		return ackUnknown(ctx, c.idempotency, c.metrics, c.logger, env)
 	}
 
 	eventID, err := uuid.Parse(env.ID)
@@ -99,7 +99,7 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 		return fmt.Errorf("offboardingconsumer: envelope %s has invalid or missing tenant_id %q", env.ID, env.TenantID)
 	}
 
-	processed, err := c.idempotency.IsProcessed(ctx, eventID)
+	processed, err := skipDuplicate(ctx, c.idempotency, c.metrics, eventID)
 	if err != nil {
 		return fmt.Errorf("offboardingconsumer: check idempotency for event %s: %w", eventID, err)
 	}

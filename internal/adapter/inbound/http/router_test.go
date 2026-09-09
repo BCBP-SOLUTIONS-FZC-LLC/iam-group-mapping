@@ -704,6 +704,22 @@ func TestGetDeptRoleMappings_ServiceError(t *testing.T) {
 	}
 }
 
+func TestGetDeptRoleMappings_DBUnavailable(t *testing.T) {
+	tenantID := uuid.New()
+	handler := newTestRouter(t, &fakeService{err: domain.ErrDBUnavailable})
+	rec := doRequest(t, handler, http.MethodGet, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", nil, tenantID, "tenant_admin")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for db_unavailable, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var errResp gincommonErrorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
+		t.Fatalf("unmarshal error response: %v", err)
+	}
+	if errResp.Error != domain.ErrCodeDBUnavailable {
+		t.Fatalf("expected db_unavailable, got %q", errResp.Error)
+	}
+}
+
 func TestGetDeptMappings_ServiceError(t *testing.T) {
 	tenantID := uuid.New()
 	handler := newTestRouter(t, &fakeService{err: errors.New("db exploded")})

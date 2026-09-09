@@ -63,8 +63,8 @@ The `SELECT ... FOR UPDATE` lock is the concurrency-control mechanism (see "Conc
 # Offboarding (`TenantMembershipsPurged`) Consumer Flow
 
 1. SQS delivers `events.Envelope[json.RawMessage]` to `OffboardingConsumer.Handle` — `events.NewSQSConsumer`'s dispatch loop has already bound `pgcommon.WithGUCSet(ctx, GUCSet{TenantID: env.TenantID})` onto `ctx` from the envelope before calling `Handle`, though the repository layer's own `withTenantTx` binding below remains the sanctioned path regardless.
-2. Reject wrong `env.Type` (log + ack/no-op); reject invalid/missing `id`/`tenant_id` UUIDs (error, left on queue).
-3. `idempotency.IsProcessed(ctx, eventID)` — composite key `(event_id, consumer="offboarding_consumer")`. Already processed → log "duplicate TenantMembershipsPurged delivery, skipping cascade" + return `nil` (acked, no re-run).
+2. Reject wrong `env.Type` via `ackUnknown` (`dedup.go`) — logs, increments `group_mapping_unknown_event_acknowledged_total`, and **`MarkProcessed`s the id anyway** so a redelivered unknown type can't storm the consumer forever (not a bare log-and-ignore); reject invalid/missing `id`/`tenant_id` UUIDs (error, left on queue).
+3. `skipDuplicate(ctx, idempotency, metrics, eventID)` (`dedup.go`) — composite key `(event_id, consumer="offboarding_consumer")`. Already processed → increments `group_mapping_processed_events_duplicates_total`, logs "duplicate TenantMembershipsPurged delivery, skipping cascade" + return `nil` (acked, no re-run).
 4. `OffboardingService.HandleTenantOffboarded(ctx, tenantID)` — **three independent** repository calls, each its own `withTenantTx` transaction, **not** one shared transaction: `deptRoleRepo.DeleteTenantMappings`, `tenantRoleRepo.DeleteTenantMappings`, `deptRepo.DeleteTenantMappings`. Each is independently idempotent (deleting nonexistent rows is a no-op) — exactly why three separate transactions is safe under partial-failure retry.
 5. `cache.InvalidateMappings(ctx, tenantID)` — best-effort, logged on failure.
 6. Only after step 4 returns `nil`: `idempotency.MarkProcessed(ctx, eventID)`.

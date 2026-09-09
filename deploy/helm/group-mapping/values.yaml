@@ -54,6 +54,8 @@ resources:
 # credential (DATABASE_URL, VALKEY_PASSWORD) lives in envFromSecret below.
 env:
   ENVIRONMENT: "production"
+  APP_ENV: "production"
+  APP_NAME: "group-mapping-jit-config"
   HTTP_PORT: "8080"
   METRICS_PORT: "9090"
 
@@ -72,6 +74,12 @@ env:
   # (false).
   PG_BOUNCER_MODE: "true"
 
+  # Server-side statement_timeout for DSNs assembled from PG_* parts.
+  # Ignored when DATABASE_URL is set (the production path); put
+  # statement_timeout in that URL's query string instead. Matching
+  # iam-org-membership / iam-realm-provisioner.
+  PG_STATEMENT_TIMEOUT: "5s"
+
   # AWS SQS — TenantMembershipsPurged consumer (receive-only; this service
   # publishes zero events, so there is no SNS topic to configure). The DLQ
   # (tenant-lifecycle-groupmap-q-dlq) is configured entirely via the source
@@ -81,9 +89,11 @@ env:
   CONSUMER_CONCURRENCY: "4"
 
   # OpenTelemetry — tracing is bootstrapped by platform-gincommon's
-  # InitTracing (otlptracegrpc), matching every sibling service. Endpoint
-  # must be a bare host:port — otlptracegrpc.WithEndpoint rejects a
-  # "http://" scheme prefix — so this is port 4317 (gRPC), not 4318 (HTTP).
+  # InitTracingFromEnv (otlptracegrpc), matching iam-realm-provisioner /
+  # iam-org-membership. Endpoint must be a bare host:port —
+  # otlptracegrpc.WithEndpoint rejects a "http://" scheme prefix — so this
+  # is port 4317 (gRPC), not 4318 (HTTP).
+  OTEL_SERVICE_NAME: "group-mapping-jit-config"
   OTEL_EXPORTER_OTLP_ENDPOINT: "otel-collector.observability.svc.cluster.local:4317"
   # The in-cluster collector has no TLS listener on 4317; without this,
   # gincommon's exporter defaults to secure (TLS) outside APP_ENV=dev and

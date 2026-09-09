@@ -9,8 +9,8 @@
 | Parent decision | ADR-0007 (Option B), extracted from `org_membership_lld_5.md` |
 | Subsystem | Identity & Access Management |
 | Wave | 2 of 3 (parallel with Wave 1; no cross-wave dependency) |
-| Version | 2.14 |
-| Date | 2026-08-13 (revision 2.4: 2026-08-21; revision 2.5: 2026-08-21; revision 2.6: 2026-08-21; revision 2.7: 2026-08-21; revision 2.8: 2026-08-25; revision 2.9: 2026-08-25; revision 2.10: 2026-08-26; revision 2.11: 2026-08-26; revision 2.12: 2026-08-26; revision 2.13: 2026-08-26; revision 2.14: 2026-08-26) |
+| Version | 2.18 |
+| Date | 2026-08-13 (revision 2.4: 2026-08-21; revision 2.5: 2026-08-21; revision 2.6: 2026-08-21; revision 2.7: 2026-08-21; revision 2.8: 2026-08-25; revision 2.9: 2026-08-25; revision 2.10: 2026-08-26; revision 2.11: 2026-08-26; revision 2.12: 2026-08-26; revision 2.13: 2026-08-26; revision 2.14: 2026-08-26; revision 2.15: 2026-09-09; revision 2.16: 2026-09-09; revision 2.17: 2026-09-09; revision 2.18: 2026-09-09) |
 | Status | Approved for implementation |
 | Audience | Core Org & Membership engineering (I-10 caller, §8), Catalog / Admin Config Service team (department-validity provider, §6), SRE |
 | Owner database | RDS PostgreSQL `group_mapping` |
@@ -36,6 +36,10 @@
 | 2.12 | 2026-08-26 | **Audited events/outbox/dedup against `iam-user-profile`/`iam-org-membership`; found and closed one real gap, confirmed the rest already conform.** `events.Init(serviceName, buildVersion)` was never called, so `platform-events`' own consume-side Prometheus collectors (`events_consumed_total`, `events_consume_duration_seconds`, `sqs_receive_errors_total`, `sqs_delete_errors_total`, `sqs_visibility_extension_errors_total`, `events_codec_decode_total`/`_duration_seconds`, `platform_events_build_info`) stayed unregistered despite the consumer being fully wired — the identical class of gap `pgmetrics.Init` closed for `platform-pgcommon` in revision 2.11. Added the call in `main.go` alongside `pgmetrics.Init`; §3.3.3 and §11.2 updated. Confirmed already conforming, no change needed: this service's `port.IdempotencyStore` (`IsProcessed`/`MarkProcessed`, decoupled check-then-mark-last) already matches `iam-user-profile`'s canonical shape one-for-one (§3.3.3 now says so explicitly); the outbox pattern genuinely does not apply here (GM-EVT-1, unchanged) since this service publishes zero events; and `WithVisibilityTimeout`/`WithMaxReceiveCount`/`WithDeadLetterHandler` usage was re-checked against both siblings' actual consumer wiring — `iam-org-membership` sets neither of the latter two (relying solely on the queue's own redrive policy), so this service's extra dead-letter-handler observability (borrowed from `iam-tender-acl`, documented in the CHANGELOG) is a superset, not a gap, and was deliberately left in place rather than stripped to match. Also documented a previously-unwritten mechanism found during this audit: `events.NewSQSConsumer`'s dispatch loop binds the tenant GUC onto `ctx` from the envelope automatically, before `Handler` runs — the repository layer's own `withTenantTx` binding (§4.3) remains the sanctioned path and is unaffected, this is purely a documentation addition. Verified via a real binary run: `platform_events_build_info` appears on `/metrics` immediately after this change; the counters/histograms populate on first message, as `client_golang`'s `*Vec` metrics normally do. |
 | 2.13 | 2026-08-26 | **Closed a `TenantOffboarded` → `TenantMembershipsPurged` rename that never fully propagated, found while auditing platform-events usage for revision 2.12.** This document, `api/asyncapi.yaml`, and the production code were already correct (the rename landed there in an earlier session), but a wide set of *surrounding* docs still named the old event: `README.md`, `ARCHITECTURE.md` (two sequence-diagram message/call-signature errors that predated even the rename — `event_id`/`occurred_at` instead of the real `id`/`type`/`tenant_id`/`time` envelope fields, and a `MarkProcessed` call shown with three extra arguments the method has never taken — plus its `.mmd` mirrors), `CONTRIBUTING.md`, doc comments in `cmd/group-mapping/{main.go,swagger_info.go}` (regenerated `docs/swagger/` from the corrected annotation), `internal/core/port/idempotency.go`, `internal/adapter/inbound/http/{asyncapi_catalog.go,handler_docs.go}` (including the live `/docs` landing-page HTML), `deploy/iam/README.md`, `deploy/monitoring/{app-alerts.yml,slo-rules.yml}`, `deploy/helm/group-mapping/{values.yaml,templates/prometheusrule.yaml}`, and every `.github/` issue/PR template plus `SECURITY.md`. Left untouched, correctly: this document's own revision-history rows 2.4/2.5 (historical record of what those revisions said at the time, per this document's established convention), `api/asyncapi.yaml`'s reference to Realm Provisioner's own, differently-scoped `TenantOffboarded` event (a real, distinct event this service does not consume), the `HandleTenantOffboarded`/`OffboardingService`/`OffboardingConsumer` Go symbol names (never part of the wire contract), and `asyncapi_catalog_internal_test.go`'s use of the string as arbitrary fixture data for testing the catalog renderer's generic table-building logic. No behavior changed — documentation accuracy only. |
 | 2.14 | 2026-08-26 | **Fixed a genuine startup-ordering bug in the self-migration wiring revision 2.11 introduced, found only when the service was run against a truly fresh database instead of one seeded by earlier test runs.** `main.go` had opened the app-role `pgcommon.Pool` (`DATABASE_URL`, `group_mapping_app`) *before* calling `postgres.RunMigrations` — but the migration itself is what creates the `group_mapping_app` role (`CREATE ROLE ... IF NOT EXISTS`, §4.4/§4.5), and `pgcommon.NewPool` eagerly `Ping()`s the pool it opens before returning (confirmed by reading `platform-pgcommon@v1.2.1`'s `pool.go`). On a genuinely fresh database this failed every single time with `password authentication failed for user "group_mapping_app"` — since this service has never been deployed (revision 2.8), every real first deploy would have hit it. Revision 2.11's own end-to-end verification had used the same superuser role for both `DATABASE_URL` and `MIGRATION_DATABASE_URL`, which masked the ordering dependency entirely. **Fixed** by moving the `postgres.RunMigrations(baseCtx, postgres.MigrationDSNFromEnv(), logger)` call in `main.go` to run before `pgcommon.NewPool(baseCtx, pgCfg)`; §4.4 is corrected accordingly (it previously said the opposite — migrations "immediately after" the pool). **Verified** against a wiped Postgres volume: the real binary now logs `migrations: applied up to version 1` before `pgcommon.NewPool` ever runs, immediately followed by `group-mapping started`, `metrics server listening`, and `http server listening` — and the full check suite (`go build`, `gofmt`, `go vet` default + tagged, both `golangci-lint` passes, `make test` unit/integration/rls, `make test-e2e`) passes with no regressions from the reordering. No invariant, RLS behavior, DB schema, or shutdown sequence (§13.7, unaffected — this is a startup-only change) changed. |
+| 2.15 | 2026-09-09 | **Structural-parity pass against the current `iam-lld-org-membership-service.md`** (that document's Wave-2 companion has itself grown three sections — Integration Details, Operational Considerations, Performance Considerations — since this document was first aligned to its predecessor `org_membership_lld_5.md` at revision 2.0). Rather than drop this document's own decomposition-specific §18–§21 (Migration Strategy, Decision Register, Appendix B Glossary, Appendix C Operational Runbooks) to make room, this revision follows the same "extend past the template rather than drop content" approach 2.0 itself used: the three missing sections are inserted at the position the reference document uses them (immediately after Appendix — Error Taxonomy, and again after Migration Strategy), and the four existing supplementary sections shift down to accommodate them. **New §18 Integration Details** consolidates this service's three real integration edges — Core (`iam-org-membership`) as GM-I1's sole caller, the Catalog Service as GM-4's sole outbound dependency, and Core as the sole producer of the one event this service consumes — into the reference document's `Direction | Mechanism | Description` table shape plus a closing cross-service dependency table (mirroring `iam-lld-org-membership-service.md` §18.10), assembled entirely from facts already stated elsewhere in this document (§6, §7.1, §8.1–8.5, §9.5) with no new claim introduced. **New §20 Operational Considerations** and **§21 Performance Considerations** likewise restate, in the reference document's dedicated sections, operational and performance material this document already carried scattered across §6, §7.1, §9.5, §11, and Appendix C — again no new behavior, only a new home for existing statements, with the appendix runbooks left in place and cross-referenced rather than duplicated. **Renumbering:** old §18 Migration Strategy → **§19**; old §19 Decision Register → **§22**; old §20 Appendix B Glossary → **§23**; old §21 Appendix C Operational Runbooks → **§24**. Every in-document cross-reference to a renumbered section (the header's Related Documents row, §4.3's GM-D8 reference, §4.4's migration-history note, §5.2's GM-D9 reference, §6.1's GM-D4 reference, §6.3's Appendix-C cross-reference, §14.3's migration-testing note, §16's decision-register cross-references, and §19's own internal step references) is updated to its new number in this same pass. Stable decision/invariant IDs (`GM-D1`–`GM-D10`, `GM-EVT-1`–`GM-EVT-5`, `GM-FAIL-1`–`GM-FAIL-4`, `GM-Q1`–`GM-Q7`) are unaffected by the renumbering, exactly as 2.0 preserved them the first time this document's sections moved. No invariant, RLS behavior, DB schema, endpoint contract, or as-built code behavior changed — this is a structural and cross-reference pass only. |
+| 2.16 | 2026-09-09 | **Catches this document up to a `platform-pgcommon`/`platform-gincommon` v1.3.0 migration that had already landed in code but was never reflected here.** §3.1's version table corrected v1.2.1 → v1.3.0 for both libraries. Three real behavior changes documented for the first time: (1) **SQLSTATE classification + a new error code.** `tenanttx.go`'s `wrapConnErr` now remaps Postgres connectivity/resource failures (class 08/53 via pgcommon's new `IsConnectionException`/`IsInsufficientResources`, class 57/58 via a local check) and a closed pool to a new domain error code, **`db_unavailable` (503)** — added to §17's taxonomy — so no handler ever inspects a raw `*pgconn.PgError`; contended writes additionally retry via the new `pgcommon.RunInTxWithRetryOpts` (deadlock/serialization-failure SQLSTATEs, exponential backoff + jitter) before `wrapConnErr` ever sees them. (2) **Shared Prometheus registerer.** `events.InitWithRegisterer`/`pgmetrics.InitWithRegisterer` replace the previous default-registry `Init` calls, registering onto the same `gincommon.MetricsRegisterer()` `ObservabilityMiddlewares` already initialized, so one `/metrics` scrape serves HTTP + business + events + pg collectors together — §11.2 is updated accordingly. Restated explicitly for the first time: every `group_mapping_*` instrument is a plain `prometheus.CounterVec`/`GaugeVec` collector on that shared registerer, never an OTel `Meter` instrument — gincommon has no OTel `Meter` API to begin with (already true per revision 2.2's own §9 note, just not spelled out at the metrics-registration level until now). (3) **Unknown-event handling gained its own module and two new metrics.** `internal/adapter/inbound/consumer/dedup.go` extracts `skipDuplicate` (the processed-events probe, now incrementing a new `group_mapping_processed_events_duplicates_total` counter on a hit) and `ackUnknown` (an SQS delivery with no wired type handler is now `MarkProcessed`d, not just logged — closing a gap where a redelivered unknown type could storm the consumer indefinitely — and increments a new `group_mapping_unknown_event_acknowledged_total{consumer,event_type}` counter) out of `offboarding_consumer.go`'s `Handle`, matching `iam-realm-provisioner`'s forward-compat pattern. §7.1, §8.5.5, §11.2, and §17 are updated to describe all three changes; `postgres.NewOTelTracer` (`otel_tracer.go`) — the `pgcommon.Config.Tracer` implementation §3.3.2 already described in the abstract — is named explicitly for the first time. No RLS behavior, endpoint contract, or invariant changed; this is a documentation catch-up for code that was already running. |
+| 2.17 | 2026-09-09 | **Post-implementation production-readiness review: five real bugs found and fixed, none changing any invariant, endpoint contract, or DB schema.** (1) `internal/adapter/outbound/postgres/dsn.go`'s `ApplyStatementTimeout` unconditionally appended `&options=...` to a DSN, assuming one already had a `?`-prefixed query string — every DSN this service ships in `.env.example`/Helm values does, masking the bug, but a `MIGRATION_DATABASE_URL` supplied as a bare `postgres://user:pass@host:5432/db` (a normal way to hand a DSN via a secrets manager) would have produced a malformed DSN with no preceding `?`, breaking the in-process migration step this service's own startup depends on (§4.4) on a genuinely fresh deploy. Fixed to pick `?` vs `&` based on whether the DSN already carries a query string. (2) `isOperatorOrSystemErrorSQLState` (revision 2.16's SQLSTATE classification) substring-matched the *formatted* error text for `"SQLSTATE 57"`/`"SQLSTATE 58"` rather than inspecting the structured `*pgconn.PgError.Code` — conflating `query_canceled` (57014, what a `PG_STATEMENT_TIMEOUT` cancellation on an ordinary slow query actually produces) with a genuine outage, and theoretically misclassifying an unrelated `PgError` whose server-supplied `Message` happened to mention the same substring. Fixed to classify via `errors.As` + `.Code`, with `query_canceled` explicitly excluded. (3) `cmd/group-mapping/telemetry.go`'s composition-root call resolved `ObservabilityMiddlewares`' `ServiceName` from `APP_NAME`; `router.go`'s own call hardcoded the package constant directly — the two could silently disagree whenever `APP_NAME` was customized (e.g. a per-cell deployment), splitting metrics/traces/logs across two different `service` labels for the same process. Fixed by giving `router.go` its own `resolveServiceName()` resolving `APP_NAME` the same way. (4) `setupTelemetry` called `os.Setenv` on `APP_ENV`/`APP_NAME`/`OTEL_SERVICE_NAME`/`BUILD_VERSION` purely to feed `gincommon.InitTracingFromEnv`'s env-reading, even though every value was already known in Go at that point and every real deployment already sets them explicitly — replaced with a direct `gincommon.InitTracing(service, version, endpoint)` call; §11.3 is updated to describe this. (5) `ProcessedEventsRepository.CleanupExpired`/`Prune` converted the caller's `retention time.Duration` to `int(retention.Hours()/24)` before building the `make_interval(days => $1)` cutoff, silently flooring any sub-day retention to a full day; `Prune` now takes `retention time.Duration` straight through to `make_interval(secs => $1)`. Each fix is covered by a new unit or integration test (`TestApplyStatementTimeout_BareDSNWithNoQueryString`, `TestWrapConnErr_QueryCanceledPassesThrough`, `TestWrapConnErr_ClassifiesByStructuredCodeNotMessageText`, `TestProcessedEventsRepository_CleanupExpired_HonorsSubDayPrecision`); the full unit/integration/RLS/e2e suite, both `golangci-lint` passes, and `go-arch-lint` all pass with no regressions. |
+| 2.18 | 2026-09-09 | **Dependency and build hygiene pass, plus a CHANGELOG correction — no runtime behavior changed.** Bumped this service's direct dependencies to latest: `jackc/pgx/v5` v5.10.0 → v5.11.0, `prometheus/client_model` v0.6.2 → v0.6.3, `go.opentelemetry.io/otel`(`/trace`) v1.45.0 → v1.46.0, `golang.org/x/sync` v0.22.0 → v0.23.0, and the `golangci-lint/v2` tool dependency v2.12.2 → v2.13.2 — `jackc/pgerrcode` has no tagged releases and stays on its pseudo-version; the three private `platform-*` libraries were already at their latest published versions. `Dockerfile` hardened for parity with `iam-org-membership`'s: `COPY --link` on the source-tree copy (decouples that layer from the `go.mod`/`go.sum` download layer's cache), a default `ARG SOURCE_DATE_EPOCH=0`, `ARG`/`ENV BUILD_VERSION` added to the runtime stage (previously builder-stage only), and an `org.opencontainers.image.revision="${BUILD_VERSION}"` OCI label. **`CHANGELOG.md` correction:** removed a `## [1.0.0] - 2026-08-14` section that implied a real release had shipped — no `v1.0.0` (or any) Git tag has ever been pushed for this repository, so that section recorded a development checkpoint, not a published release, per this document's own repeated "never been deployed" statements (revision 2.8 and others); its entries were folded into `[Unreleased]` and the section's sprawling multi-paragraph entries condensed to one line each. `VERSIONING.md`'s references to the now-removed section were updated to match. |
 
 ---
 
@@ -58,10 +62,13 @@
 15. [GDPR, Data Lifecycle, and Compliance](#15-gdpr-data-lifecycle-and-compliance)
 16. [Open Questions and Sign-off Register](#16-open-questions-and-sign-off-register)
 17. [Appendix — Error Taxonomy](#17-appendix--error-taxonomy)
-18. [Migration Strategy](#18-migration-strategy)
-19. [Decision Register](#19-decision-register)
-20. [Appendix B — Glossary](#20-appendix-b--glossary)
-21. [Appendix C — Operational Runbooks](#21-appendix-c--operational-runbooks)
+18. [Integration Details](#18-integration-details)
+19. [Migration Strategy](#19-migration-strategy)
+20. [Operational Considerations](#20-operational-considerations)
+21. [Performance Considerations](#21-performance-considerations)
+22. [Decision Register](#22-decision-register)
+23. [Appendix B — Glossary](#23-appendix-b--glossary)
+24. [Appendix C — Operational Runbooks](#24-appendix-c--operational-runbooks)
 
 ---
 
@@ -77,7 +84,7 @@ This document is one of three sibling extraction LLDs produced by ADR-0007 Optio
 
 | Reference | What it specifies | Where this document refines it |
 |---|---|---|
-| ADR-0007 Option B (Document 1, `01-hld-delta-decomposition.md`) | Cross-service extraction rationale, wave sequencing, cross-wave risk register | §18 Migration Strategy states this wave's own four-step cutover; §19 Decision Register captures the wave-2-specific decisions ADR-0007 doesn't itself resolve |
+| ADR-0007 Option B (Document 1, `01-hld-delta-decomposition.md`) | Cross-service extraction rationale, wave sequencing, cross-wave risk register | §19 Migration Strategy states this wave's own four-step cutover; §22 Decision Register captures the wave-2-specific decisions ADR-0007 doesn't itself resolve |
 | `org_membership_lld_5.md` (Document 3's predecessor) | The original DDL, endpoint shapes, and invariants (P-14/15/16/17/29, GDRM/GTRM/GDM) for the three tables before extraction | §4 (Data Model) and §5 (API Contract) carry these forward byte-identically except where a revision-history entry states a deliberate change (e.g. GM-D9, GM-D10) |
 | `catalog-admin-config-service-lld.md` (Document 2) | The sibling Wave-1 service's own structural conventions (cache posture, RLS-absence rationale, event-architecture write-up shape) | §3–§17's canonical section layout and this document's "explicit absence over silent gap" convention (§6.3, §7.2, §7.4, §10.5) both follow Document 2's precedent |
 | `04-tender-acl-service-lld.md` (Document 4) | The sibling Wave-3 service's own zero-events-published posture and `api/embed.go` single-embed pattern | §7.2–§7.3 (Event Architecture) and §3's package tree adopt the same pattern for this service, since both services publish nothing |
@@ -229,9 +236,9 @@ group-mapping-jit-config/
 
 ```
 require (
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon    v1.2.1
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon    v1.3.0
     github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events        v1.4.0
-    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon      v1.2.1
+    github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon      v1.3.0
 )
 ```
 
@@ -279,7 +286,7 @@ flowchart LR
 
 #### 3.3.2 `platform-pgcommon` — the new RLS/GUC bridge
 
-This is the one place this service's library integration is **not** "identical to every sibling service" — it is the first genuinely new wiring of `platform-pgcommon`'s tenant-context machinery against a database that has never run it before (Document 2's Catalog Service has no tenant context to bind at all, so it does not exercise this path). `pgcommon.ConfigFromEnv()` (DATABASE_URL/PG_*) builds the base `Config` — one DSN/pool-sizing implementation shared with `iam-user-profile`/`iam-org-membership`, rather than a second one hand-rolled here — then `main.go` sets `GUCProvider: pgcommon.GUCSetFromContext`, `Logger` (see below), `Tracer`, and defaults `PGBouncerMode` to `true` when `PG_BOUNCER_MODE` is unset (the library's own default is `false`); the GUC-bridge middleware calls `pgcommon.WithGUCSet(ctx, GUCSet{UserID, TenantID, TenantRoles})` from the typed `RequestContext`, binding `app.tenant_id` **transaction-locally** (`SET LOCAL` / `set_config(..., is_local => true)`) on every checkout — reads included, so it can never persist on a pooled backend under PgBouncer transaction pooling (mirroring RLS-6 verbatim, §4.3). `RunInTx` wraps every GM-2/GM-4/GM-5 full-replacement reconcile write. `pgmetrics.Init(serviceName, buildVersion)` is called at startup (`cmd/group-mapping/main.go`) to register pgcommon's own `pgcommon_query_total`/`pgcommon_query_duration_seconds` collectors — without it those metrics stay unregistered even with `Config.Tracer` set.
+This is the one place this service's library integration is **not** "identical to every sibling service" — it is the first genuinely new wiring of `platform-pgcommon`'s tenant-context machinery against a database that has never run it before (Document 2's Catalog Service has no tenant context to bind at all, so it does not exercise this path). `pgcommon.ConfigFromEnv()` (DATABASE_URL/PG_*) builds the base `Config` — one DSN/pool-sizing implementation shared with `iam-user-profile`/`iam-org-membership`, rather than a second one hand-rolled here — then `main.go` sets `GUCProvider: pgcommon.GUCSetFromContext`, `Logger` (see below), `Tracer`, and defaults `PGBouncerMode` to `true` when `PG_BOUNCER_MODE` is unset (the library's own default is `false`); the GUC-bridge middleware calls `pgcommon.WithGUCSet(ctx, GUCSet{UserID, TenantID, TenantRoles})` from the typed `RequestContext`, binding `app.tenant_id` **transaction-locally** (`SET LOCAL` / `set_config(..., is_local => true)`) on every checkout — reads included, so it can never persist on a pooled backend under PgBouncer transaction pooling (mirroring RLS-6 verbatim, §4.3). `RunInTxWithRetryOpts` (v1.3.0; retries a deadlock/serialization-failure SQLSTATE with exponential backoff + jitter before giving up) wraps every GM-2/GM-4/GM-5 full-replacement reconcile write; `wrapConnErr` (`tenanttx.go`) then classifies whatever error comes out of it — a connectivity/resource SQLSTATE (class 08/53 via `IsConnectionException`/`IsInsufficientResources`, class 57/58 via a local check on the structured `*pgconn.PgError.Code`, explicitly excluding `query_canceled`) or a closed pool becomes `domain.ErrDBUnavailable` (`503 db_unavailable`, §17); anything else, including a plain business error, passes through unchanged. `pgmetrics.InitWithRegisterer(serviceName, buildVersion, gincommon.MetricsRegisterer())` is called at startup (`cmd/group-mapping/main.go`) to register pgcommon's own `pgcommon_query_total`/`pgcommon_query_duration_seconds` collectors onto the same registerer `gincommon.ObservabilityMiddlewares` already initialized — without it those metrics stay unregistered even with `Config.Tracer` set.
 
 Two pieces of pgcommon's pool wiring documented as inactive in earlier revisions of this LLD are now active, since pgcommon v1.2.0 retyped `Config.Logger`/`migrate.Runner.Logger` against a public `pkg/domain.Logger` (previously an internal, externally-unimplementable interface): `internal/adapter/outbound/postgres/logger_adapter.go`'s `LoggerAdapter` wraps this service's own `port.Logger` to satisfy it, so `Config.Logger` is non-nil, `SlowQueryTracer` activates (WARN-logging queries slower than `PG_SLOW_QUERY_THRESHOLD`, default 200ms), and `pkg/migrate.Runner` runs this service's embedded migration in-process at startup (§4.4) — matching every sibling service's own wiring exactly, closing the one remaining gap this section previously called out. `SetLogTenantID`/`AllowFullStatements` remain at their safe defaults (`false`) — neither sibling service overrides them either.
 
@@ -292,8 +299,9 @@ GM-I1, being a pure read with no write, is the one route where `RunInTx` is used
 | `pgcommon.ConfigFromEnv` | `cmd/group-mapping/main.go` | Base `Config` from `DATABASE_URL`/`PG_*`; `MaxConns`/`MinConns`/`SlowQueryThreshold` default to `10`/`2`/`200ms` unless overridden by `PG_MAX_CONNS`/`PG_MIN_CONNS`/`PG_SLOW_QUERY_THRESHOLD` |
 | `pgcommon.NewPool` | `cmd/group-mapping/main.go` | `GUCProvider: pgcommon.GUCSetFromContext`, `Logger: postgres.NewLoggerAdapter(logger)`, `Tracer`, `PGBouncerMode` defaulted to `true` when unset |
 | `pgcommon.WithGUCSet` | `internal/adapter/outbound/postgres/tenanttx.go`'s `withTenantTx` | Binds `app.tenant_id` transaction-locally on every tenant-scoped call — the only sanctioned path (§4.3) |
-| `pgcommon.RunInTx` | `tenanttx.go` | Wraps every GM-2/GM-4/GM-5 reconcile write and GM-I1's `SELECT`-only read |
-| `pgmetrics.Init` | `main.go` | Registers `pgcommon_query_total`/`pgcommon_query_duration_seconds` (§11.2) |
+| `pgcommon.RunInTxWithRetryOpts` | `tenanttx.go` | Wraps every GM-2/GM-4/GM-5 reconcile write (retries deadlock/serialization-failure SQLSTATEs) and GM-I1's `SELECT`-only read |
+| `pgcommon.IsConnectionException` / `IsInsufficientResources` | `tenanttx.go`'s `wrapConnErr` | SQLSTATE class 08/53 classification → `domain.ErrDBUnavailable` (503, §17) |
+| `pgmetrics.InitWithRegisterer` | `main.go` | Registers `pgcommon_query_total`/`pgcommon_query_duration_seconds` onto `gincommon.MetricsRegisterer()` (§11.2) |
 | `pkg/domain.Logger` (via `LoggerAdapter`) | `internal/adapter/outbound/postgres/logger_adapter.go` | `Config.Logger`/`migrate.Runner.Logger` — slow-query and migration-step logging through this service's own Zap-backed sink |
 | `pkg/migrate.Runner` | `internal/adapter/outbound/postgres/migrate.go`'s `RunMigrations` | Applies the embedded migration in-process at startup (§4.4) — no external CLI |
 
@@ -301,7 +309,7 @@ GM-I1, being a pure read with no write, is the one route where `RunInTx` is used
 
 Unlike every other service documented in this stack, this service's `platform-events` usage is **strictly inbound**. It has exactly one active subscription — `tenant-lifecycle-groupmap-q` (§7.1) — using `events.NewSQSConsumer` with `WithConcurrency`, `WithDeadLetterHandler`, `WithMaxReceiveCount(5)`; idempotency via its own `processed_events` table, identical shape to every other IAM consumer (its `port.IdempotencyStore` — `IsProcessed`/`MarkProcessed`, decoupled check-then-mark-last — matches `iam-user-profile`'s canonical port one-for-one; `iam-org-membership`'s own variant, which additionally takes a `consumer` string and a `MarkProcessedInTx`, exists to serve a stricter recency guard this service's idempotent cascade delete doesn't need). **`WithVisibilityTimeout` is deliberately not set** — no sibling service's consumer overrides it either, and no specific value is documented anywhere for this queue, so the SQS queue's own configured `VisibilityTimeout` (set on `tenant-lifecycle-groupmap-q` itself, not in application code) remains the sole source of truth for how long a received message stays invisible before becoming eligible for redelivery. **`outbox.ApplySchema`, `outbox.NewRunner`, and `events.NewSNSPublisher`/`NewRoutingPublisher` are never called** — there is no `outbox_events` table, no publisher wiring, and no `eventbus/` outbound adapter package (§3's package tree has none), because this service produces no event of its own (§7.2, GM-EVT-1). This is the direct structural consequence of §2.3's design note: a service that only stores rules for another service to apply has nothing of its own to announce to the bus.
 
-`events.Init(serviceName, buildVersion)` is called at startup (`main.go`, alongside `pgmetrics.Init`) to register `platform-events`' own consume-side Prometheus collectors — without it, `events_consumed_total`, `events_consume_duration_seconds`, `sqs_receive_errors_total`, `sqs_delete_errors_total`, `sqs_visibility_extension_errors_total`, `events_codec_decode_total`/`_duration_seconds`, and `platform_events_build_info` stay unregistered on `/metrics` even though the consumer is fully wired and would otherwise populate them — the identical class of gap `pgmetrics.Init` closed for `platform-pgcommon` (§3.3.2). This service's own `outbox_*` collectors (also registered by the same call) stay permanently at zero, since nothing here ever enqueues to an outbox.
+`events.InitWithRegisterer(serviceName, buildVersion, gincommon.MetricsRegisterer())` is called at startup (`main.go`, alongside `pgmetrics.InitWithRegisterer`) to register `platform-events`' own consume-side Prometheus collectors onto the same shared registerer `gincommon.ObservabilityMiddlewares` already initialized — without it, `events_consumed_total`, `events_consume_duration_seconds`, `sqs_receive_errors_total`, `sqs_delete_errors_total`, `sqs_visibility_extension_errors_total`, `events_codec_decode_total`/`_duration_seconds`, and `platform_events_build_info` stay unregistered on `/metrics` even though the consumer is fully wired and would otherwise populate them — the identical class of gap `pgmetrics.InitWithRegisterer` closed for `platform-pgcommon` (§3.3.2). This service's own `outbox_*` collectors (also registered by the same call) stay permanently at zero, since nothing here ever enqueues to an outbox. `internal/adapter/inbound/consumer/dedup.go`'s `skipDuplicate`/`ackUnknown` (§7.1) feed two more business-level collectors — `group_mapping_processed_events_duplicates_total`/`group_mapping_unknown_event_acknowledged_total` — but those are registered by `observability.NewMetrics`, not by this call.
 
 A detail not previously documented: `events.NewSQSConsumer`'s dispatch loop binds `pgcommon.WithGUCSet(ctx, GUCSet{TenantID: env.TenantID})` onto the context **before** calling `Handler` — the same GUC-bridge mechanism §3.3.2/§4.3 describes for the HTTP path, applied automatically to every SQS message using the envelope's own `tenant_id`. `OffboardingConsumer.Handle` and the repositories' `withTenantTx` (§4.3) additionally bind the identical GUC themselves when the cascade-delete transactions open — redundant with what the consumer already set, but harmless (the same value, applied again) and unchanged by this observation; the repository layer's own binding remains the actually-sanctioned path per §4.3, since `withTenantTx` is what every tenant-scoped statement in this codebase goes through regardless of caller.
 
@@ -488,7 +496,7 @@ CREATE POLICY tenant_isolation ON group_dept_role_mappings
 -- accessed only by the tenant-lifecycle consumer using the service role.
 ```
 
-The `missing_ok = true` flag on `current_setting('app.tenant_id', true)` is the same fail-closed mechanism `iam-lld-user-profile v1.md` §4.3 documents: an unset GUC evaluates to `NULL` on a session's *first* reference to `app.tenant_id`, and `tenant_id = NULL::uuid` is always false, so the policy denies all rows rather than exposing every tenant's rows. **The `NULLIF(..., '')` wrapper is required beyond that base mechanism**, not merely defensive: Postgres registers a session-level placeholder for an unrecognized custom GUC on its first use, defaulting to `''` (empty string) — not `NULL` — for every *later* transaction on that same pooled connection that also forgets to bind it, which is exactly the connection-reuse pattern PgBouncer's transaction pooling mode produces. Without `NULLIF`, that `''` value fails the `::uuid` cast outright (`invalid input syntax for type uuid`, an error, not a fail-closed empty result) rather than comparing as `NULL`. `NULLIF(current_setting(...), '')` normalizes both the never-set and reverted-to-empty cases to `NULL` before the cast, so a missing GUC always fails closed instead of erroring — proven necessary by `TestRLS_NoGUCLeakageAcrossPooledConnection`. This service does not additionally implement a `rls_violation_log`/`rls_check_tenant()` SECURITY DEFINER wrapper the way User Profile does — three small, low-write-volume configuration tables do not carry the same forensic-logging case a user-identity table does, and this is tracked as a deliberate scope reduction (**GM-D8**, §19), not an oversight.
+The `missing_ok = true` flag on `current_setting('app.tenant_id', true)` is the same fail-closed mechanism `iam-lld-user-profile v1.md` §4.3 documents: an unset GUC evaluates to `NULL` on a session's *first* reference to `app.tenant_id`, and `tenant_id = NULL::uuid` is always false, so the policy denies all rows rather than exposing every tenant's rows. **The `NULLIF(..., '')` wrapper is required beyond that base mechanism**, not merely defensive: Postgres registers a session-level placeholder for an unrecognized custom GUC on its first use, defaulting to `''` (empty string) — not `NULL` — for every *later* transaction on that same pooled connection that also forgets to bind it, which is exactly the connection-reuse pattern PgBouncer's transaction pooling mode produces. Without `NULLIF`, that `''` value fails the `::uuid` cast outright (`invalid input syntax for type uuid`, an error, not a fail-closed empty result) rather than comparing as `NULL`. `NULLIF(current_setting(...), '')` normalizes both the never-set and reverted-to-empty cases to `NULL` before the cast, so a missing GUC always fails closed instead of erroring — proven necessary by `TestRLS_NoGUCLeakageAcrossPooledConnection`. This service does not additionally implement a `rls_violation_log`/`rls_check_tenant()` SECURITY DEFINER wrapper the way User Profile does — three small, low-write-volume configuration tables do not carry the same forensic-logging case a user-identity table does, and this is tracked as a deliberate scope reduction (**GM-D8**, §22), not an oversight.
 
 - The `app.tenant_id` GUC is bound **transaction-locally** (`SET LOCAL` semantics) on every checkout, under PgBouncer transaction pooling, exactly mirroring RLS-6's pooled-reuse safety argument — this service reuses `platform-pgcommon`'s `GUCSetFromContext`, not a reimplementation (§3.3.2).
 - A missing or malformed GUC yields zero rows on read and permits no writes (RLS-2's fail-closed posture, unchanged).
@@ -505,7 +513,7 @@ Migrations live in `internal/adapter/outbound/postgres/migrations/` and are embe
 |---|---|---|
 | 0001 | `init` | `dept_role`/`tenant_role` enums (§4.1); the `touch_row()` trigger function (§4.5); `group_dept_role_mappings`, `group_tenant_role_mappings`, `group_dept_mappings` — each with its indexes, touch trigger, `ENABLE`/`FORCE ROW LEVEL SECURITY`, `REVOKE ALL FROM PUBLIC`, and the fail-closed `tenant_isolation` policy using `NULLIF(...,'')::uuid` (§4.3); `processed_events`, the offboarding consumer's idempotency ledger — explicitly **not** RLS-protected, composite PK `(event_id, consumer)` (§7.1); and the runtime role `group_mapping_app` (`NOBYPASSRLS`), granted `SELECT, INSERT, UPDATE, DELETE` on all four tables — never `BYPASSRLS` (§4.3's standing invariant) |
 
-**RLS safety during migrations**, mirroring `iam-lld-user-profile v1.md` §4.4: `FORCE ROW LEVEL SECURITY` overrides ownership bypass, so the migrator role would otherwise be blocked by its own policies on any migration step that needs to read across tenants (e.g. the one-time export/replication load described in §18 step 1). The migrator role is therefore granted `BYPASSRLS` explicitly and narrowly:
+**RLS safety during migrations**, mirroring `iam-lld-user-profile v1.md` §4.4: `FORCE ROW LEVEL SECURITY` overrides ownership bypass, so the migrator role would otherwise be blocked by its own policies on any migration step that needs to read across tenants (e.g. the one-time export/replication load described in §19 step 1). The migrator role is therefore granted `BYPASSRLS` explicitly and narrowly:
 
 ```sql
 -- Granted only to the migrator role, never to the application role.
@@ -569,7 +577,7 @@ Identical to every sibling service (`org_membership_lld_5.md` §5.1, `iam-lld-us
 
 | Route | Roles | Enforcement |
 |---|---|---|
-| GM-1, GM-3, GM-6 (`GET .../group-mappings/*`) | `tenant_admin`, `owner` | `rc.Roles` check in the handler, mirroring §3.3.1's stated non-use of the `gincommon` RBAC layer, **and** `rc.TenantID` must equal the `:id` path parameter (**GM-D9**, §19; amended 2.1 — see revision history) |
+| GM-1, GM-3, GM-6 (`GET .../group-mappings/*`) | `tenant_admin`, `owner` | `rc.Roles` check in the handler, mirroring §3.3.1's stated non-use of the `gincommon` RBAC layer, **and** `rc.TenantID` must equal the `:id` path parameter (**GM-D9**, §22; amended 2.1 — see revision history) |
 | GM-2, GM-4, GM-5 (`PUT .../group-mappings/*`) | `tenant_admin`, `owner` | Same mechanism, including the `rc.TenantID` == `:id` check; write additionally gated by RLS's `WITH CHECK` on the target tenant (§4.3) |
 | GM-I1 (`POST /internal/tenants/:id/group-resolution`) | mesh-only, mTLS | No JWT/role check at all, and **no** `rc.TenantID` comparison — trust boundary is the service mesh itself, identically to every other `/internal/*` route in this stack (§10.2); RLS still applies under the target tenant's GUC (§4.3) |
 
@@ -684,7 +692,7 @@ Standard semantics across all endpoints (shared with every sibling service via `
 |---|---|---|---|---|
 | `om:grm:{tenant}` | **Core** (unchanged name, new source) | group→department-role mappings | 600 s (unchanged) | none actively pushed; TTL self-heals |
 | `om:gdm:{tenant}` | **Core** (unchanged name, new source) | group→department mappings | 600 s (unchanged) | same |
-| `om:gtrm:{tenant}` | **Core** (**new** — closes a gap, §19 GM-D4) | group→tenant-role mappings | 600 s | same |
+| `om:gtrm:{tenant}` | **Core** (**new** — closes a gap, §22 GM-D4) | group→tenant-role mappings | 600 s | same |
 | `gm:departments` | **Group Mapping Service** (new, local) | department catalog, sourced from Catalog Service | 600 s | same TTL-only posture as Document 2's `om:departments` |
 | `gm:mappings:{tenant}:local` | **Group Mapping Service** (local, optional read-path optimization) | this service's own three mapping tables for GM-1/GM-3/GM-6 reads | 120 s | any GM-2/GM-4/GM-5 write for the tenant |
 
@@ -698,7 +706,7 @@ For GM-I1: a pure `SELECT` across all three tables for the caller-supplied group
 
 ### 6.3 Invalidation
 
-`gm:mappings:{tenant}:local` is invalidated (`DEL`) by any successful GM-2/GM-4/GM-5 write for that tenant, so a tenant admin's own subsequent `GET` never observes a stale pre-write value. `gm:departments` is **TTL-only** — no active push from the Catalog Service on a department change (Document 2's own CAT-D3/CAT-D7 posture, carried over identically here as GM-D3). `om:grm`/`om:gdm`/`om:gtrm` are Core's own keys and are outside this service's invalidation authority; this service cannot push an eviction into Core's Valkey instance (§21.C.2 documents the manual-evict runbook for the one case this matters operationally).
+`gm:mappings:{tenant}:local` is invalidated (`DEL`) by any successful GM-2/GM-4/GM-5 write for that tenant, so a tenant admin's own subsequent `GET` never observes a stale pre-write value. `gm:departments` is **TTL-only** — no active push from the Catalog Service on a department change (Document 2's own CAT-D3/CAT-D7 posture, carried over identically here as GM-D3). `om:grm`/`om:gdm`/`om:gtrm` are Core's own keys and are outside this service's invalidation authority; this service cannot push an eviction into Core's Valkey instance (§24.C.2 documents the manual-evict runbook for the one case this matters operationally).
 
 ### 6.4 Cache failure mode
 
@@ -733,6 +741,7 @@ State change driven in this service: cascade-delete this tenant's rows from `gro
 - **Ordering:** none required. A cascade-delete is idempotent and commutative with itself; this service has no multi-field projection to keep consistent — it only ever deletes rows for a tenant it will never hear from again.
 - **Failure/retry:** a processing failure (e.g. a transient DB error mid-cascade) nacks the message for standard SQS redelivery; the cascade-delete's idempotency (`DELETE ... WHERE tenant_id = $1`, safe to repeat) means a retry after a partial failure is safe.
 - **Polling:** `events.SQSConfig{MaxMessages: 10, WaitSeconds: 20}` — long-polling batches of up to 10 messages per receive call, 20s wait. `events.WithConcurrency` is set from `CONSUMER_CONCURRENCY` (default 4, §12). `WithVisibilityTimeout` is deliberately not overridden — the queue's own configured value is the sole source of truth (no sibling service overrides it either).
+- **Forward-compatibility (unknown types, revision 2.16):** an envelope whose `type` isn't `TenantMembershipsPurged` is handled by `dedup.go`'s `ackUnknown`, not just logged-and-ignored — it also calls `MarkProcessed` on that event id (incrementing `group_mapping_unknown_event_acknowledged_total{consumer,event_type}`), so a redelivered unknown type is acked once and never re-processed on every subsequent redelivery. Matches `iam-realm-provisioner`'s own forward-compat pattern.
 
 ### 7.2 Outbound — SNS topics and event types
 
@@ -996,6 +1005,8 @@ sequenceDiagram
     Note over Consumer,SQS: any non-nil error at any step leaves the message on the queue for redelivery,<br/>after maxReceiveCount=5 it moves to tenant-lifecycle-groupmap-q-dlq
 ```
 
+**Revision 2.16 correction to line 2 above:** the wrong-type reject path (`internal/adapter/inbound/consumer/dedup.go`'s `ackUnknown`) is not a bare log-and-ignore — it also calls `Idem.MarkProcessed(event_id, "offboarding_consumer")` (same as the success path's step 8) and increments `group_mapping_unknown_event_acknowledged_total`, so a redelivered unknown-typed event is acknowledged exactly once rather than re-hitting this branch on every redelivery. The duplicate-check path (steps 3–4) similarly increments `group_mapping_processed_events_duplicates_total` on a hit (`dedup.go`'s `skipDuplicate`), not shown as a separate lifeline action above.
+
 ---
 
 ## 9. Concurrency, Consistency, and Failure Handling
@@ -1104,14 +1115,16 @@ Prometheus scrape of this service's `/metrics` (platform-wide convention):
 - `group_mapping_resolution_calls_total{result}` — GM-I1 call volume and outcome.
 - `group_mapping_cache_hit_ratio{key}` — this service's own `gm:departments`/`gm:mappings:{tenant}:local` caches (§6).
 - `group_mapping_tenant_offboarding_cascade_total{result}` — the §7.1 cascade-delete's outcome per processed `TenantMembershipsPurged` event.
-- `pgcommon_query_total{operation, status}` / `pgcommon_query_duration_seconds{operation}` — `platform-pgcommon`'s own per-query instruments (§3.3.2's `Config.Tracer`).
-- `events_consumed_total{queue, event_type, status}` / `events_consume_duration_seconds{queue, event_type, status}` — `platform-events`' own per-message instruments for the `tenant-lifecycle-groupmap-q` consumer, registered via `events.Init` (§3.3.3). `sqs_receive_errors_total`/`sqs_delete_errors_total`/`sqs_visibility_extension_errors_total{queue}` cover SQS-API-level failures around that same consumer. This same `events.Init` call also registers `outbox_*` collectors this service never populates (GM-EVT-1) and a `platform_events_build_info{service, version}` gauge.
+- `group_mapping_unknown_event_acknowledged_total{consumer, event_type}` — an SQS delivery whose type has no wired handler; `dedup.go`'s `ackUnknown` still `MarkProcessed`s it (not a bare log-and-ignore) so a redelivered unknown type can't storm the consumer. A sustained nonzero rate means a producer added a new event type.
+- `group_mapping_processed_events_duplicates_total{consumer}` — an SQS redelivery filtered by the `processed_events` composite-PK check (`dedup.go`'s `skipDuplicate`).
+- `pgcommon_query_total{operation, status}` / `pgcommon_query_duration_seconds{operation}` — `platform-pgcommon`'s own per-query instruments (§3.3.2's `Config.Tracer`, `postgres.NewOTelTracer`).
+- `events_consumed_total{queue, event_type, status}` / `events_consume_duration_seconds{queue, event_type, status}` — `platform-events`' own per-message instruments for the `tenant-lifecycle-groupmap-q` consumer, registered via `events.InitWithRegisterer` (§3.3.3). `sqs_receive_errors_total`/`sqs_delete_errors_total`/`sqs_visibility_extension_errors_total{queue}` cover SQS-API-level failures around that same consumer. This same call also registers `outbox_*` collectors this service never populates (GM-EVT-1) and a `platform_events_build_info{service, version}` gauge — all onto `gincommon.MetricsRegisterer()`, the same registerer `ObservabilityMiddlewares` and `pgmetrics.InitWithRegisterer` share, so one `/metrics` scrape serves HTTP + business + events + pg collectors together (all six `group_mapping_*` instruments above are plain `prometheus.CounterVec`/`GaugeVec` collectors on that registerer, not OTel `Meter` instruments — gincommon has no OTel `Meter` API).
 
 **No optimistic-lock-conflict metric is emitted, and this is deliberate** — see §9.1. **Consumer-side metrics this service does not itself emit:** `om:grm`/`om:gdm`/`om:gtrm` cache-miss rate and stale-if-error activation count are emitted by Core, not by this service.
 
 ### 11.3 Tracing and logging
 
-OTel Go SDK, W3C Trace Context, identical convention to every sibling service (HLD §12.1) — a trace through this service typically shows `inbound.http → core.service.<use_case> → outbound.postgres → outbound.valkey (gm:* read/DEL)`, with an additional `outbound.catalog-service` hop appearing only on a GM-4 write that misses `gm:departments` (§6). Logging is one Zap-backed logger built once in `main.go` via `platform-gincommon/pkg/logger.NewLogger(ENVIRONMENT)` — JSON to stdout in production, a dev-console format for `ENVIRONMENT=dev`/`development`/`local` — matching `iam-user-profile`'s and `iam-org-membership`'s own wiring, and passed into every layer (HTTP middleware, the SQS consumer, the core services, `catalogclient`) with no adapter code at any boundary. Logs scraped to Loki carry `trace_id`, `request_id`, `tenant_id` (this service, unlike Document 2's Catalog Service, is genuinely tenant-scoped, §10.1), and the `tenant_admin`/`owner` principal's `sub` for every GM-2/GM-4/GM-5 write (§7.5).
+OTel Go SDK, W3C Trace Context, identical convention to every sibling service (HLD §12.1) — a trace through this service typically shows `inbound.http → core.service.<use_case> → outbound.postgres → outbound.valkey (gm:* read/DEL)`, with an additional `outbound.catalog-service` hop appearing only on a GM-4 write that misses `gm:departments` (§6). Tracing SDK bootstrap (`cmd/group-mapping/telemetry.go`'s `setupTelemetry`) calls `gincommon.InitTracing(service, version, endpoint)` directly with values already resolved in Go — **not** `InitTracingFromEnv`'s env-var-reading convention — so startup never has to round-trip already-known values through the process's own environment (`os.Setenv`) purely to feed a function that reads them back out again (revision 2.17: a prior implementation did exactly that, mutating `APP_ENV`/`APP_NAME`/`OTEL_SERVICE_NAME`/`BUILD_VERSION`, with no functional benefit since every real deployment already sets them explicitly). Logging is one Zap-backed logger built once in `main.go` via `platform-gincommon/pkg/logger.NewLogger(ENVIRONMENT)` — JSON to stdout in production, a dev-console format for `ENVIRONMENT=dev`/`development`/`local` — matching `iam-user-profile`'s and `iam-org-membership`'s own wiring, and passed into every layer (HTTP middleware, the SQS consumer, the core services, `catalogclient`) with no adapter code at any boundary. Logs scraped to Loki carry `trace_id`, `request_id`, `tenant_id` (this service, unlike Document 2's Catalog Service, is genuinely tenant-scoped, §10.1), and the `tenant_admin`/`owner` principal's `sub` for every GM-2/GM-4/GM-5 write (§7.5).
 
 ### 11.4 Health
 
@@ -1301,7 +1314,7 @@ CI also greps this service's codebase for a non-`LOCAL` `SET app.tenant_id` as a
 
 ### 14.6 Migration tests
 
-Every migration in §18 is tested for forward-only application against a snapshot of the previous schema version, with each of the four Wave-2 cutover stages tested independently in staging before running against production.
+Every migration in §19 is tested for forward-only application against a snapshot of the previous schema version, with each of the four Wave-2 cutover stages tested independently in staging before running against production.
 
 ### 14.7 Chaos and failure-injection tests
 
@@ -1336,7 +1349,7 @@ All three tables live in the platform's single active region alongside every oth
 
 ## 16. Open Questions and Sign-off Register
 
-Following the same classification convention as the sibling LLDs (Groups **A** — cross-document amendments, **B** — product/cross-team decisions to confirm, **C** — resolved, **D** — deferred), with items under the **GM-Q#** prefix, distinct from this document's decision register (**GM-D#**, §19). None of the items below blocks this document's "Approved for implementation" status.
+Following the same classification convention as the sibling LLDs (Groups **A** — cross-document amendments, **B** — product/cross-team decisions to confirm, **C** — resolved, **D** — deferred), with items under the **GM-Q#** prefix, distinct from this document's decision register (**GM-D#**, §22). None of the items below blocks this document's "Approved for implementation" status.
 
 ### Group A — Cross-document amendments
 
@@ -1360,7 +1373,7 @@ Following the same classification convention as the sibling LLDs (Groups **A** �
 
 ### Group C — Resolved (recorded for traceability)
 
-Decisions already made are tracked in **§19** as **GM-D1** through **GM-D8** and are not duplicated here.
+Decisions already made are tracked in **§22** as **GM-D1** through **GM-D8** and are not duplicated here.
 
 ---
 
@@ -1387,13 +1400,49 @@ Every error response from this service uses the platform-wide `gincommon.ErrorRe
 | `department_not_in_catalog` | 422 | GM-4 write references a `department_id` not found (or not active) in `gm:departments` at write time (GDM-2/GM-D3). |
 | `optimistic_lock_conflict` | — | **Not applicable to this service** (§9.1, §11.2) — included here only to state the absence explicitly. |
 | `catalog_service_unavailable` | 503 | GM-4 write rejected because the live department-validity check (§6) could not reach the Catalog Service and no cached validity answer was available. |
+| `db_unavailable` | 503 | A Postgres connectivity/resource failure (SQLSTATE class 08/53 via `pgcommon.IsConnectionException`/`IsInsufficientResources`, class 57/58 via a local check on the structured `*pgconn.PgError.Code` — explicitly excluding `query_canceled`, which `PG_STATEMENT_TIMEOUT` produces on an ordinary slow query, not an outage) or a closed pool, classified by `wrapConnErr` (`tenanttx.go`) so no handler ever inspects a raw `*pgconn.PgError`. |
 | `internal_server_error` | 500 | Unhandled failure — a DB error mid-transaction on a reconcile, or mid-cascade on the tenant-offboarding consumer. |
 
 No error code in this table has drifted from what §5 (API Contract), §8 (Key Request Flows), and §9 (Failure Handling) already state.
 
 ---
 
-## 18. Migration Strategy
+## 18. Integration Details
+
+This service's integration surface is small by design (§2.3): one inbound caller, one outbound dependency, and one inbound event. Mirroring `iam-lld-org-membership-service.md` §18's per-service breakdown plus a closing cross-service dependency table, restated here rather than left scattered across §6–§9 — no new claim is introduced in this section that §6, §7.1, §8, and §9.5 don't already state.
+
+### 18.1 Integration with `iam-org-membership` (Core)
+
+| Direction | Mechanism | Description |
+|---|---|---|
+| Core (I-10) → This | HTTP `POST /internal/tenants/:id/group-resolution {groups[]}` (**GM-I1**) | SAML/OIDC JIT resolution: returns `{dept_mappings[], dept_role_mappings[], tenant_role_mappings[]}` for the given Keycloak group names, always a live read across all three tables (GM-D3, never cached on this side — §6, §8.5.4). Core caches the result in `om:grm`/`om:gdm`/`om:gtrm` (600 s TTL); this service has no visibility into, and no invalidation authority over, that cache (§6.3). |
+| Core → (events) → This | `TenantMembershipsPurged` on `tenant-lifecycle-groupmap-q` (§7.1) | Tenant-offboarding cascade-delete trigger — Core is this event's sole producer (§8.4, §8.5.5). |
+
+Core is this service's **only** caller of any kind — GM-1 through GM-6 are reached directly by tenant admins through the platform's authenticated ingress, not by Core, and GM-I1 is reached by no other service. §9.5 states in full why a synchronous call on this edge is an acceptable trade-off despite Core's own I-8 hot path tolerating no new cross-service dependency at all: I-10 sits two hops downstream of the login itself (§8.3), with a 600–800 ms budget two orders of magnitude looser than I-8's 15/30 ms.
+
+### 18.2 Integration with `iam-catalog-admin` (Catalog Service)
+
+| Direction | Mechanism | Description |
+|---|---|---|
+| This (GM-4 only) → Catalog | HTTP `GET /internal/departments` | Department-catalog validity check for `group_dept_mappings` writes (§6, §8.5.3) — the one outbound call this service makes to any other service. Cache-aside on `gm:departments` (600 s TTL); a cold-cache miss with the Catalog Service unreachable fails the write closed (`503 catalog_service_unavailable`); a warm cache lets the write proceed even while the Catalog Service is down (GM-D3). |
+
+This is deliberately the **only** outbound dependency this service has (§2.3, §3.1) — GM-1/GM-2/GM-3/GM-5/GM-6 and GM-I1 touch no other service at all. `port.CatalogClient`, implemented by `internal/adapter/outbound/catalogclient/client.go` (`ValidateDepartments`, `Ping`), is mesh-internal and mTLS-authenticated, carrying W3C `traceparent` propagation (§11.3) but no credential beyond mesh identity (§12).
+
+### 18.3 Cross-service dependency table
+
+Every synchronous edge this service participates in, with its budget and failure posture (mirrors `iam-lld-org-membership-service.md` §18.10's shape):
+
+| Contract | Caller → Callee | Path | Latency budget (p99) | Posture on failure | Ref |
+|---|---|---|---|---|---|
+| `POST /internal/tenants/:id/group-resolution` (GM-I1) | Core (I-10) → This | §18.1 | ≤50 ms | Fail-open on the caller's side — a cache/stale-if-error miss defers one login's new JIT grant, never blocks the login (§9.3, §9.5, GM-FAIL-1) | §8.1, §9.5 |
+| `GET /internal/departments` | This (GM-4) → Catalog | §18.2 | ≤30 ms | Cache-miss only; fails GM-4 writes closed on a cold cache, never touches GM-1/2/3/5/6/I1 | §6.4, GM-D3 |
+| `TenantMembershipsPurged` (inbound event) | Core → This | §7.1, §8.4 | at-least-once, not latency-sensitive | Idempotent cascade-delete on redelivery (GM-EVT-3); a missed/delayed event leaves inert rows, no live authorization gap (GM-FAIL-4) | §9.3 |
+
+**No edge in this table touches Core's I-8 hot path** — the same property `iam-lld-org-membership-service.md` §18.10 states for its own decomposition-era additions, restated here from this service's side: GM-I1 is called only from I-10, which is itself two hops downstream of login (§8.3), and the Catalog Service call is confined to a single admin-facing write endpoint (GM-4).
+
+---
+
+## 19. Migration Strategy
 
 Follows Document 1 §11/§19 Wave 2 at the cross-service level; table/endpoint detail here.
 
@@ -1414,7 +1463,64 @@ Follows Document 1 §11/§19 Wave 2 at the cross-service level; table/endpoint d
 
 ---
 
-## 19. Decision Register
+## 20. Operational Considerations
+
+Mirroring `iam-lld-org-membership-service.md` §20's shape — topics an on-call engineer needs, restated here rather than left scattered across §6, §7.1, §9.3, §11, and Appendix C. No new behavior is introduced in this section; each topic cross-references the section that already states it in full.
+
+### 20.1 Tenant-offboarding cascade health
+
+`tenant-lifecycle-groupmap-q` consumer lag and `tenant-lifecycle-groupmap-q-dlq` depth are the two signals that matter (§11.2, §11.6). A DLQ'd message means the cascade-delete failed after `WithMaxReceiveCount(5)` retries — redriving is always safe, since the delete is idempotent by construction (`DELETE ... WHERE tenant_id = $1`, GM-EVT-3, §9.2) — never a data-loss risk, only a delayed cleanup (GM-FAIL-4). See §24.C.1 for the full recovery runbook.
+
+### 20.2 Cache health — `gm:departments` and `gm:mappings:{tenant}:local`
+
+Both caches are advisory (GM-FAIL-3): Postgres, via the Catalog Service for `gm:departments`, is always authoritative. `gm:departments` is TTL-only — no active push from the Catalog Service on a department change (§6.3, GM-D3) — so a sustained `department_not_in_catalog` rejection for a department the Catalog Service shows as active is a cache-staleness symptom, not a defect; §24.C.2 documents the manual-evict runbook for the rare case the 600 s window is genuinely too slow. `gm:mappings:{tenant}:local` is invalidated synchronously on every successful GM-2/GM-4/GM-5 write (§6.3), so it should never observably lag a tenant admin's own writes.
+
+### 20.3 Catalog Service dependency health
+
+GM-4 is this service's only outbound-dependent write path (§18.2). A sustained Catalog Service outage overlapping a cold `gm:departments` cache produces a run of `503 catalog_service_unavailable` on GM-4 only — GM-1/2/3/5/6 and GM-I1 are entirely unaffected, since none of them call the Catalog Service (§9.3, §18.3). The §11.6 alert ("Catalog Service unreachable during a GM-4 write, sustained > 15 minutes") is the detection signal; this is a Catalog Service incident surfacing here, not a defect in this service.
+
+### 20.4 RLS violation monitoring
+
+This service does not implement a `rls_violation_log`/`rls_check_tenant()` SECURITY DEFINER forensic-logging wrapper the way `iam-user-profile` does (GM-D8, §22) — a deliberate scope reduction for three small, low-write-volume configuration tables, not an oversight. RLS enforcement itself (§4.3) is unaffected; there is simply no dedicated cross-tenant-access audit trail beyond the standard Postgres/application logs and the `requireOwnTenant` (GM-D9) 403 response an operator would see in request logs for any attempted cross-tenant call.
+
+### 20.5 Cross-service dependency & degradation matrix
+
+Every write/admin/JIT-resolution path and its posture on a dependency failure — GM-1/GM-3/GM-6 reads have **no** synchronous cross-service dependency at all (Postgres + Valkey only, GM-FAIL-2):
+
+| Operation | Sync dependency | Posture | On dependency failure | Ref |
+|---|---|---|---|---|
+| GM-2/GM-5 (dept-role / tenant-role reconcile) | none | n/a | Ordinary DB-only failure mode (`500` on a Postgres error, §9.3) | §8.5.2 |
+| GM-4 (dept reconcile) | Catalog Service (`GET /internal/departments`) | fail-closed on a cold cache; cache + last-known-good on a warm one | `503 catalog_service_unavailable` only when both the cache is cold and the Catalog Service is unreachable | §8.5.3, §18.2 |
+| GM-I1 (JIT resolution) | *(this service is the callee)* | — | This service down blocks only *new* JIT grants for federated logins; Core's I-10 falls through to its own cache/stale-if-error tier and the login itself always completes (§9.5, GM-FAIL-1) | §9.3, §18.1 |
+| Tenant-offboarding cascade (consumer) | none (Postgres + Valkey only) | async, idempotent | A stalled consumer strands inert rows for an already-offboarded tenant — never a live authorization gap (GM-FAIL-4) | §8.4, §20.1 |
+
+The pattern is the same one `iam-lld-org-membership-service.md` §20.5 draws for its own decomposition-era additions: every edge this service owns is either cache-fronted, fail-open on the caller's side, or asynchronous — none is a synchronous dependency capable of taking down another service's hot path.
+
+---
+
+## 21. Performance Considerations
+
+Mirroring `iam-lld-org-membership-service.md` §21's shape. This service's endpoint set is small and none of it sits on a platform-wide hot path (§9.5), so the performance story is short: three cheap, tenant-scoped tables, one cache-aside read path, one cache-fronted outbound dependency, and one resolution path that is deliberately never cached.
+
+### 21.1 GM-1 / GM-3 / GM-6 — cache-aside reads
+
+Cache hit (`gm:mappings:{tenant}:local`, 120 s TTL): a single Valkey `GET` plus deserialize, sub-millisecond. Cache miss: one `withTenantTx SELECT ... WHERE tenant_id=$1` against a small, tenant-scoped table with no join — budgeted at 40 ms p99 (§11.1) with substantial headroom, since these tables hold at most a few hundred rows per tenant in the expected case (§4).
+
+### 21.2 GM-2 / GM-4 / GM-5 — full-replacement reconcile writes
+
+Each write takes a `SELECT ... FOR UPDATE` lock on the tenant's current rows before computing `domain.Reconcile` (§4's `reconcile.go`, §8.5.2) — this serializes concurrent writers for the *same tenant* only; writes for different tenants never contend, since the lock is scoped by the `tenant_id = $1` predicate. Budgeted at 100 ms p99 for GM-2/GM-5 (no outbound call) and 150 ms p99 for GM-4 (includes the Catalog Service round trip on a cache miss, §11.1) — both single-transaction, bulk-`DELETE`-then-row-by-row-`INSERT` operations against tables sized in the hundreds of rows per tenant, not the thousands.
+
+### 21.3 GM-I1 — JIT resolution latency
+
+`loadFullSnapshot` fetches all three tables concurrently via an `errgroup` (§8.5.4) rather than sequentially — three independent `withTenantTx SELECT`s in parallel, so the call's latency is bounded by the slowest single table read, not their sum. Budgeted at ≤50 ms p99 (§11.1, §18.3) against Core's 600–800 ms end-to-end login SLO — two orders of magnitude of headroom, the central performance argument for keeping GM-I1 a live, uncached read (GM-D3, §9.5) rather than adding a cache layer this service would then have to invalidate on every GM-2/4/5 write.
+
+### 21.4 `gm:departments` cache economics
+
+Department catalogs change at admin cadence — rare relative to GM-4 write volume — so the 600 s TTL absorbs the overwhelming majority of GM-4 writes at zero Catalog Service cost (§6, §18.2), the same reasoning `iam-lld-org-membership-service.md` §21.3 applies to its own `om:grm`/`om:gdm`/`om:gtrm` keys on the other side of this same call.
+
+---
+
+## 22. Decision Register
 
 | # | Decision |
 |---|---|
@@ -1431,7 +1537,7 @@ Follows Document 1 §11/§19 Wave 2 at the cross-service level; table/endpoint d
 
 ---
 
-## 20. Appendix B — Glossary
+## 23. Appendix B — Glossary
 
 - **JIT provisioning** — the just-in-time creation/update of a user's department and tenant-level role assignments, triggered by a SAML/OIDC group assertion at login time and resolved via this service's three mapping tables (§8).
 - **Keycloak group** — an administrator-managed group name in the federated identity provider, asserted at login and matched against this service's `keycloak_group_name` columns; never itself a stored user identity (§15.1).
@@ -1446,7 +1552,7 @@ Follows Document 1 §11/§19 Wave 2 at the cross-service level; table/endpoint d
 
 ---
 
-## 21. Appendix C — Operational Runbooks
+## 24. Appendix C — Operational Runbooks
 
 ### C.1 Recovering a stalled or failing tenant-offboarding cleanup
 
@@ -1458,7 +1564,7 @@ Trigger: a tenant admin's GM-4 write is being rejected with `department_not_in_c
 
 ### C.3 Rolling back a Wave-2 cutover before the Contract step
 
-Trigger: a defect discovered in this service's own behavior after the read or write cutover (§18 steps 2–3) but before the Contract step (§18 step 4) has run. Procedure: (1) repoint I-10 and the GM-1 through GM-6 admin endpoints back at Core's original tables and handlers, which remain live and authoritative until Contract runs; (2) confirm Core's original P-14/15/16/17/29 handlers are still serving correctly; (3) file the defect against this service before attempting cutover again — this rollback path does not exist once Contract has executed.
+Trigger: a defect discovered in this service's own behavior after the read or write cutover (§19 steps 2–3) but before the Contract step (§19 step 4) has run. Procedure: (1) repoint I-10 and the GM-1 through GM-6 admin endpoints back at Core's original tables and handlers, which remain live and authoritative until Contract runs; (2) confirm Core's original P-14/15/16/17/29 handlers are still serving correctly; (3) file the defect against this service before attempting cutover again — this rollback path does not exist once Contract has executed.
 
 ### C.4 Group Mapping database credential rotation
 

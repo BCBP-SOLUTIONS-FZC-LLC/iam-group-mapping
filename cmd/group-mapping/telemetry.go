@@ -1,15 +1,7 @@
 package main
 
 import (
-	"context"
-	"fmt"
-
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/exporters/prometheus"
-	"go.opentelemetry.io/otel/metric"
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/resource"
-	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
 	"go.opentelemetry.io/otel/trace"
 
 	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
@@ -18,80 +10,55 @@ import (
 
 const serviceName = "group-mapping-jit-config"
 
-// telemetry owns every OpenTelemetry provider this process creates, so
-// main can shut them down cleanly on exit.
-type telemetry struct {
-	MeterProvider *sdkmetric.MeterProvider
-	Tracer        trace.Tracer
-	Meter         metric.Meter
+// resolveServiceName returns the OTel/Prometheus service name: APP_NAME
+// when set, otherwise serviceName. internal/adapter/inbound/http.NewRouter
+// resolves its own ObservabilityMiddlewares Config the same way, so the
+// composition-root call here and NewRouter's second call never disagree
+// about which service their metrics/traces/logs belong to.
+func resolveServiceName() string {
+	return getEnv("APP_NAME", serviceName)
 }
 
-// setupTelemetry wires the OpenTelemetry SDK. Tracing is bootstrapped by
-// platform-gincommon's InitTracing (OTLP/gRPC, matching every sibling
-// service — iam-user-profile calls the equivalent InitTracingFromEnv),
-// which also installs the global W3C traceparent/baggage propagator this
-// service's otelgin ingress middleware and catalogclient's outbound
-// injectTraceContext both depend on — previously nothing ever called
-// otel.SetTextMapPropagator, so incoming/outgoing trace linkage was
-// silently broken. Metrics are NOT covered by gincommon at all (it only
-// wires its own internal Gin-request Prometheus counters, not an OTel
-// MeterProvider for application-level instruments), so this service still
-// builds its own Prometheus-backed MeterProvider for cmd/group-mapping's
-// /metrics endpoint.
-//
-// InitTracing's returned shutdown closure is discarded here — it's just
-// the package-level gincommon/otel.Shutdown function (see
-// platform-gincommon/internal/adapter/outbound/otel/setup.go), which
-// (*telemetry).Shutdown below calls via gincommon.Shutdown(logger)
-// instead, so the tracer provider and the Zap logger's buffered writes
-// flush together in one call, matching iam-org-membership's own shutdown
-// sequence.
-//
-// OTEL_EXPORTER_OTLP_ENDPOINT must be a bare host:port (gincommon's
-// exporter uses otlptracegrpc.WithEndpoint, not WithEndpointURL — a
-// "http://" scheme prefix is rejected). OTEL_EXPORTER_OTLP_INSECURE=true
-// and OTEL_TRACES_SAMPLER_RATIO=1 are required to preserve this service's
-// previous always-sample, plaintext-collector behavior: gincommon's own
-// defaults are secure-by-default (TLS) and 10%-sampled-in-production
-// otherwise (see platform-gincommon/internal/config/env.go).
-func setupTelemetry(cfg config) (*telemetry, error) {
-	res, err := resource.Merge(resource.Default(), resource.NewSchemaless(
-		semconv.ServiceName(serviceName),
-		semconv.DeploymentEnvironment(cfg.Environment),
-	))
-	if err != nil {
-		return nil, fmt.Errorf("build otel resource: %w", err)
+// gincommonConfig is the shared Config ObservabilityMiddlewares is called
+// with both at composition-root (metrics init) and in NewRouter (the
+// actual middleware slice). metrics.Init is sync.Once, so the second
+// call is a no-op for collector registration.
+func gincommonConfig(logger port.Logger) gincommon.Config {
+	return gincommon.Config{
+		Logger:       logger,
+		ServiceName:  resolveServiceName(),
+		BuildVersion: getEnv("BUILD_VERSION", buildVersion),
 	}
-
-	gincommon.InitTracing(serviceName, buildVersion, cfg.OTELExporterOTLPEndpoint)
-
-	promExporter, err := prometheus.New()
-	if err != nil {
-		return nil, fmt.Errorf("build prometheus exporter: %w", err)
-	}
-	meterProvider := sdkmetric.NewMeterProvider(
-		sdkmetric.WithReader(promExporter),
-		sdkmetric.WithResource(res),
-	)
-	otel.SetMeterProvider(meterProvider)
-
-	return &telemetry{
-		MeterProvider: meterProvider,
-		Tracer:        otel.Tracer(serviceName),
-		Meter:         meterProvider.Meter(serviceName),
-	}, nil
 }
 
-// Shutdown flushes tracing (via gincommon.Shutdown, which stops the active
-// TracerProvider) and the Zap logger's buffered log entries (Shutdown
-// calls logger.Sync() when the concrete logger implements it, which the
-// gincommon-backed logger built in main() does), then shuts down the
-// OTel MeterProvider gincommon has no equivalent for.
-func (t *telemetry) Shutdown(ctx context.Context, logger port.Logger) {
-	if err := gincommon.Shutdown(logger); err != nil {
-		logger.Error("logger/tracer flush error", map[string]any{"error": err.Error()})
-	}
-	if err := t.MeterProvider.Shutdown(ctx); err != nil {
-		logger.Error("meter provider shutdown failed", map[string]any{"error": err.Error()})
+// setupTelemetry wires logs/metrics/traces through platform-gincommon:
+//  1. InitTracing installs the TracerProvider first — using this process's
+//     own already-resolved service name/version plus
+//     OTEL_EXPORTER_OTLP_ENDPOINT (defaulting to "localhost:4317",
+//     matching gincommon.InitTracingFromEnv's own default) — so any later
+//     otel.Tracer (NewOTelTracer, catalogclient) gets a real provider, even
+//     when that endpoint env var is unset (dev). Called directly rather
+//     than InitTracingFromEnv so startup never has to round-trip these
+//     already-known-in-Go values through process-wide os.Setenv calls —
+//     env mutation that a prior revision used solely to feed
+//     InitTracingFromEnv's own env-reading, with no functional benefit and
+//     a real cost: any other code inspecting the environment during or
+//     after startup would observe values this process's own logic wrote,
+//     not just what was actually configured.
+//  2. ObservabilityMiddlewares is gincommon's public metrics-init API —
+//     call it before any collector registration so business / events /
+//     pgcommon metrics land on MetricsRegisterer with matching
+//     {service, version} const labels. NewRouter applies the same
+//     middleware slice; gincommon's metrics.Init is sync.Once.
+func setupTelemetry(logger port.Logger) (gincommon.Config, trace.Tracer, func()) {
+	cfg := gincommonConfig(logger)
+	endpoint := getEnv("OTEL_EXPORTER_OTLP_ENDPOINT", "localhost:4317")
+	shutdownTracing := gincommon.InitTracing(cfg.ServiceName, cfg.BuildVersion, endpoint)
+	_ = gincommon.ObservabilityMiddlewares(cfg)
+	return cfg, otel.Tracer(cfg.ServiceName), func() {
+		shutdownTracing()
+		if err := gincommon.Shutdown(logger); err != nil {
+			logger.Error("logger/tracer flush error", map[string]any{"error": err.Error()})
+		}
 	}
 }

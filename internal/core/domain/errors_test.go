@@ -22,6 +22,13 @@ func TestCodeOf_NonDomainError(t *testing.T) {
 	}
 }
 
+func TestCodeOf_DBUnavailable(t *testing.T) {
+	code, ok := domain.CodeOf(domain.ErrDBUnavailable)
+	if !ok || code != domain.ErrCodeDBUnavailable {
+		t.Fatalf("expected db_unavailable, got %q (ok=%v)", code, ok)
+	}
+}
+
 func TestCodeOf_WrappedDomainError(t *testing.T) {
 	wrapped := errors.New("outer: " + domain.ErrCatalogUnavailable.Error())
 	_, ok := domain.CodeOf(wrapped)

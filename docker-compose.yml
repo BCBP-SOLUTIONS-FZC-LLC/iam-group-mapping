@@ -110,8 +110,12 @@ services:
       # "no EC2 IMDS role found ... host is down".
       AWS_ACCESS_KEY_ID: localstack
       AWS_SECRET_ACCESS_KEY: localstack
-      # Tracing bootstrap is platform-gincommon's InitTracing (otlptracegrpc)
-      # — bare host:port, no scheme, hence the gRPC port 4317, not 4318.
+      # Tracing bootstrap is platform-gincommon's InitTracing
+      # (otlptracegrpc, cmd/group-mapping/telemetry.go) — bare host:port, no
+      # scheme, hence the gRPC port 4317, not 4318.
+      APP_NAME: group-mapping-jit-config
+      APP_ENV: development
+      OTEL_SERVICE_NAME: group-mapping-jit-config
       OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
       OTEL_EXPORTER_OTLP_INSECURE: "true"
       OTEL_TRACES_SAMPLER_RATIO: "1"

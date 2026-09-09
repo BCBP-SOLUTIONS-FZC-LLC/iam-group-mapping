@@ -6,9 +6,13 @@
 # This service is receive-only: it never publishes anything, so unlike
 # sibling IAM services there is no SNS topic to create and no SNS→SQS
 # subscription to wire — in production this queue is populated by
-# SendMessage calls from an upstream producer (e.g. iam-org-membership's
-# TenantOffboarded). For local dev/testing, send a message directly:
-#   awslocal sqs send-message --queue-url <url> --message-body '{"event_id":"...","event_type":"TenantOffboarded","tenant_id":"...","occurred_at":"..."}'
+# SendMessage calls from an upstream producer (iam-org-membership's own
+# TenantMembershipsPurged relay). For local dev/testing, send a message
+# directly using the real platform-events Envelope[T] field names (id/type/
+# tenant_id/time — NOT event_id/event_type/occurred_at), matching the
+# example in api/asyncapi.yaml:
+#   awslocal sqs send-message --queue-url <url> --message-body \
+#     '{"id":"018f4c3e-a1b2-7000-9d3e-4f8c1a2b3d4e","type":"TenantMembershipsPurged","source":"iam-org-membership","specversion":"1","tenant_id":"<tenant-uuid>","time":"2026-08-14T03:15:00Z","data":{"tenant_id":"<tenant-uuid>"}}'
 
 set -euo pipefail
 

@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
 	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
@@ -22,7 +21,7 @@ import (
 
 var (
 	pgPool  *pgcommon.Pool
-	adminDB *pgxpool.Pool
+	adminDB *pgcommon.Pool
 	redisC  *redis.Client
 )
 
@@ -60,7 +59,7 @@ func runTestMain(m *testing.M) int {
 	pgPool = pool
 	defer pgPool.Close()
 
-	admin, err := pgxpool.New(ctx, pg.AdminDSN)
+	admin, err := testutil.NewPool(ctx, pg.AdminDSN)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "connect admin pool:", err)
 		return 1
