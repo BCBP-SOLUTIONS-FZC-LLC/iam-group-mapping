@@ -62,7 +62,7 @@ func newLogger() port.Logger { return nil }
 
 func testMetrics(t *testing.T) *observability.Metrics {
 	t.Helper()
-	m, err := observability.NewMetricsOn(prometheus.NewRegistry())
+	m, err := observability.NewMetricsOn(prometheus.NewRegistry(), "iam", "test")
 	if err != nil {
 		t.Fatalf("failed to build test metrics: %v", err)
 	}

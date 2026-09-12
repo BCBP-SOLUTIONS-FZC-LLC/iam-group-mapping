@@ -9,10 +9,10 @@ graph LR
         p1["http_requests_total\n{method, route, status_class, error_class}\n(gincommon)"]
         p2["http_request_duration_seconds\n{method, route, status_class, error_class}\n(gincommon)"]
         p2b["http_request_timeout_total\n{method, route} — fires on gincommon.TimeoutMiddleware\n(router.go's requestTimeout, 15s)"]
-        p3["group_mapping_writes_total\n{mapping_type, result}\nmapping_type ∈ {dept_role, tenant_role, dept}"]
-        p4["group_mapping_resolution_calls_total\n{result}  — GM-I1 calls"]
-        p5["group_mapping_tenant_offboarding_cascade_total\n{result}  — offboarding consumer"]
-        p6["group_mapping_cache_hit_ratio\ngauge — hits / (hits+misses) since process start,\nfed by RecordCacheHit on every GM-I1 call"]
+        p3["iam_group_mapping_writes_total\n{mapping_type, result}\nmapping_type ∈ {dept_role, tenant_role, dept}\n(Tier-3 canonical; legacy group_mapping_writes_total dual-emitted during migration)"]
+        p4["iam_group_mapping_resolution_calls_total\n{result}  — GM-I1 calls\n(Tier-3 canonical; legacy group_mapping_resolution_calls_total dual-emitted)"]
+        p5["iam_group_mapping_tenant_offboarding_cascade_total\n{result}  — offboarding consumer\n(Tier-3 canonical; legacy group_mapping_tenant_offboarding_cascade_total dual-emitted)"]
+        p6["iam_group_mapping_cache_hit_ratio\ngauge — hits / (hits+misses) since process start,\nfed by RecordCacheHit on every GM-I1 call\n(Tier-3 canonical; legacy group_mapping_cache_hit_ratio dual-emitted)"]
     end
 
     subgraph otel["OpenTelemetry Traces"]

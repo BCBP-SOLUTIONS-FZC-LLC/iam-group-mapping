@@ -1,13 +1,32 @@
 # Prometheus alerting rules for the group-mapping-jit-config application.
 #
-# Generic HTTP metrics (http_requests_total, http_request_duration_seconds,
-# http_request_timeout_total) are platform-gincommon's own instruments,
-# registered by gincommon.ObservabilityMiddlewares — see
-# internal/adapter/inbound/http/router.go. Business-level metrics
-# (group_mapping_writes_total, _resolution_calls_total,
-# _tenant_offboarding_cascade_total, _cache_hit_ratio) are registered in
-# internal/observability and served on the dedicated :9090/metrics port
-# (separate from the API port), so scraping never touches the API surface.
+# Metric taxonomy (Enterprise Platform Observability Standard):
+#
+#   Tier-1 platform_* metrics: emitted by platform-gincommon and
+#     platform-events — not defined here.
+#
+#   Tier-3 service-specific business metrics (canonical names):
+#     iam_group_mapping_writes_total{mapping_type,result}
+#     iam_group_mapping_resolution_calls_total{result}
+#     iam_group_mapping_tenant_offboarding_cascade_total{result}
+#     iam_group_mapping_cache_hit_ratio{key}
+#     iam_group_mapping_unknown_event_acknowledged_total{consumer,event_type}
+#     iam_group_mapping_processed_events_duplicates_total{consumer}
+#
+#   Deprecated legacy aliases (dual-emit during migration, sunset pending):
+#     group_mapping_writes_total, group_mapping_resolution_calls_total,
+#     group_mapping_tenant_offboarding_cascade_total,
+#     group_mapping_cache_hit_ratio,
+#     group_mapping_unknown_event_acknowledged_total,
+#     group_mapping_processed_events_duplicates_total
+#
+# Generic HTTP request metrics (http_requests_total,
+# http_request_duration_seconds, http_request_timeout_total) are
+# platform-gincommon's own instruments, registered by
+# gincommon.ObservabilityMiddlewares (see router.go). Business-level metrics
+# are registered in internal/observability and served on the dedicated
+# :9090/metrics port (separate from the API port), so scraping never touches
+# the API surface.
 #
 # Deploy via PrometheusRule CRD (kube-prometheus-stack) or include in a
 # Prometheus --rule-files directory. The Helm chart renders an equivalent
@@ -166,7 +185,7 @@ groups:
           description: >-
             POST /internal/tenants/:id/group-resolution p95 is
             {{ $value | humanizeDuration }}, exceeding the 100ms target.
-            Check group_mapping_cache_hit_ratio and Postgres query latency
+            Check iam_group_mapping_cache_hit_ratio and Postgres query latency
             across the three mapping tables.
           runbook: "group-mapping-jit-config/gm-i1-latency"
 
@@ -215,7 +234,7 @@ groups:
         # expected; a sustained drop usually means Valkey is unreachable
         # (every call falls through to cache miss) or write traffic is
         # invalidating faster than resolution calls can re-warm it.
-        expr: group_mapping_cache_hit_ratio{job="group-mapping"} < 0.3
+        expr: iam_group_mapping_cache_hit_ratio{job="group-mapping"} < 0.3
         for: 30m
         labels:
           severity: warning
@@ -223,7 +242,7 @@ groups:
         annotations:
           summary: group-mapping mappings cache hit ratio below 30%
           description: >-
-            group_mapping_cache_hit_ratio has been {{ $value | humanizePercentage }}
+            iam_group_mapping_cache_hit_ratio has been {{ $value | humanizePercentage }}
             for 30 minutes. Check Valkey connectivity (readyz) and whether
             GM-2/GM-4/GM-5 writes are unusually frequent for the affected tenants.
           runbook: "group-mapping-jit-config/cache-hit-ratio-low"
@@ -237,7 +256,7 @@ groups:
         # The offboarding cascade is idempotent and safe to retry (see
         # OffboardingService), so a rising error rate means a persistent
         # dependency failure, not transient contention.
-        expr: increase(group_mapping_tenant_offboarding_cascade_total{job="group-mapping", result="error"}[30m]) > 0
+        expr: increase(iam_group_mapping_tenant_offboarding_cascade_total{job="group-mapping", result="error"}[30m]) > 0
         for: 5m
         labels:
           severity: page

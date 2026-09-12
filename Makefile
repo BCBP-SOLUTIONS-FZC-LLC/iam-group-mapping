@@ -61,6 +61,7 @@ COVER_PKG_LIST := $(shell $(GO) list ./internal/... 2>/dev/null | tr '\n' ',' | 
         cover cover-func \
         docker-build docker-push docker-up docker-down compose-up compose-down \
         swag swag-check docs-serve \
+        metrics-check \
         generate ci
 
 all: build
@@ -123,7 +124,8 @@ help:
 	@echo "  make cover-func      - coverage summary by function"
 	@echo "  make run             - run the service locally (go run), sourcing .env if present"
 	@echo "  make build           - compile the group-mapping binary to bin/"
-	@echo "  make ci              - tidy + fmt-check + vet + lint + test-ci + build"
+	@echo "  make metrics-check   - validate metric names against Enterprise Platform Observability Standard"
+	@echo "  make ci              - tidy + fmt-check + vet + lint + metrics-check + test-ci + build"
 	@echo "  make docker-build    - build the container image (IMAGE=repo:tag to override)"
 	@echo "  make docker-push     - push the container image"
 	@echo "  make docker-up       - start local Postgres + Valkey + LocalStack (for \`make run\` against a live stack)"
@@ -327,7 +329,10 @@ docs-serve: run
 # CI
 # -----------------------------
 
-ci: tidy fmt-check vet lint test-ci build
+metrics-check:
+	bash scripts/check-metrics-compliance.sh
+
+ci: tidy fmt-check vet lint metrics-check test-ci build
 
 generate:
 	$(GO) generate ./...

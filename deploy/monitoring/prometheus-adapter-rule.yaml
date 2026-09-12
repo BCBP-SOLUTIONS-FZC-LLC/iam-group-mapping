@@ -1,5 +1,5 @@
 # Prometheus Adapter ConfigMap — maps Prometheus metrics to the Custom Metrics
-# API so the HPA can scale on group_mapping_requests_per_second.
+# API so the HPA can scale on iam_group_mapping_requests_per_second.
 #
 # Deploy into the namespace where prometheus-adapter runs (typically
 # kube-system or monitoring). Merge with any existing prometheus-adapter
@@ -9,7 +9,7 @@
 #   https://github.com/kubernetes-sigs/prometheus-adapter/blob/master/docs/config.md
 #
 # After applying, verify the metric is visible:
-#   kubectl get --raw /apis/custom.metrics.k8s.io/v1beta1 | jq '.resources[].name' | grep group_mapping
+#   kubectl get --raw /apis/custom.metrics.k8s.io/v1beta1 | jq '.resources[].name' | grep iam_group_mapping
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -21,13 +21,13 @@ metadata:
 data:
   config.yaml: |
     rules:
-      # Expose per-pod RPS as group_mapping_requests_per_second so the HPA
-      # can use type: Pods / metric: group_mapping_requests_per_second (see
-      # deploy/helm/group-mapping/templates/hpa.yaml, gated on
-      # autoscaling.targetRPSPerReplica > 0). Computed from the Prometheus
-      # counter group_mapping_requests_total scraped via the ServiceMonitor
-      # (serviceMonitor.enabled: true in Helm values).
-      - seriesQuery: 'group_mapping_requests_total{namespace!="",pod!=""}'
+      # Expose per-pod RPS as iam_group_mapping_requests_per_second so the
+      # HPA can use type: Pods / metric: iam_group_mapping_requests_per_second
+      # (see deploy/helm/group-mapping/templates/hpa.yaml, gated on
+      # autoscaling.targetRPSPerReplica > 0). Derived from platform-gincommon's
+      # http_requests_total{job="group-mapping"} — the canonical HTTP counter
+      # for this service scraped via the ServiceMonitor.
+      - seriesQuery: 'http_requests_total{job="group-mapping",namespace!="",pod!=""}'
         resources:
           overrides:
             namespace:
@@ -35,6 +35,6 @@ data:
             pod:
               resource: pod
         name:
-          matches: "^(.*)_total$"
-          as: "${1}_per_second"
+          matches: ".*"
+          as: "iam_group_mapping_requests_per_second"
         metricsQuery: 'sum(rate(<<.Series>>{<<.LabelMatchers>>}[2m])) by (<<.GroupBy>>)'

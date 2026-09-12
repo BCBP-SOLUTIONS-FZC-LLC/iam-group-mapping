@@ -30,7 +30,7 @@ func newTestService(t *testing.T, catalogSrv *httptest.Server) *service.GroupMap
 	cache := valkey.NewCache(redisC)
 	var logger port.Logger
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	metrics, err := observability.NewMetricsOn(prometheus.NewRegistry())
+	metrics, err := observability.NewMetricsOn(prometheus.NewRegistry(), "iam", "test")
 	if err != nil {
 		t.Fatalf("metrics: %v", err)
 	}

@@ -99,7 +99,7 @@ func runTestMain(m *testing.M) int {
 
 	var logger port.Logger
 	tracer := nooptrace.NewTracerProvider().Tracer("e2e")
-	metrics, err := observability.NewMetricsOn(prometheus.NewRegistry())
+	metrics, err := observability.NewMetricsOn(prometheus.NewRegistry(), "iam", "test")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "build metrics:", err)
 		return 1

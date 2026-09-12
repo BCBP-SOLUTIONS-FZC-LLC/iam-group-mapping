@@ -59,6 +59,6 @@ Order of operations for production:
    aws sqs get-queue-attributes --queue-url <tenant_lifecycle_groupmap_queue_url>  # expect Attributes
    ```
 3. Deploy the new image + Helm chart.
-4. Watch `group_mapping_tenant_offboarding_cascade_total{result="error"}` —
+4. Watch `iam_group_mapping_tenant_offboarding_cascade_total{result="error"}` —
    a rising rate immediately after rollout means the policy did not apply
    (SQS access denied). Roll back if so.

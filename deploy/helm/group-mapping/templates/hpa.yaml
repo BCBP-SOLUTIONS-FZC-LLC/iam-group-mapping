@@ -39,7 +39,7 @@ spec:
     - type: Pods
       pods:
         metric:
-          name: group_mapping_requests_per_second
+          name: iam_group_mapping_requests_per_second
         target:
           type: AverageValue
           averageValue: {{ .Values.autoscaling.targetRPSPerReplica }}

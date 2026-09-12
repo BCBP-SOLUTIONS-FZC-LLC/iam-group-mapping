@@ -13,7 +13,7 @@ import (
 
 func testMetrics(t *testing.T) *Metrics {
 	t.Helper()
-	m, err := NewMetricsOn(prometheus.NewRegistry())
+	m, err := NewMetricsOn(prometheus.NewRegistry(), "iam", "test")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -32,11 +32,11 @@ func TestNewMetricsOn_Success(t *testing.T) {
 }
 
 func TestNewMetrics_Idempotent(t *testing.T) {
-	a, err := NewMetrics()
+	a, err := NewMetrics("iam", "test")
 	if err != nil {
 		t.Fatalf("first NewMetrics: %v", err)
 	}
-	b, err := NewMetrics()
+	b, err := NewMetrics("iam", "test")
 	if err != nil {
 		t.Fatalf("second NewMetrics: %v", err)
 	}
@@ -50,27 +50,28 @@ func TestNewMetricsOn_CarriesGincommonConstLabels(t *testing.T) {
 		ServiceName:  "group-mapping-jit-config",
 		BuildVersion: "test",
 	})
-	if len(gincommonLabels()) == 0 {
+	if len(gincommon.MetricsConstLabels()) == 0 {
 		t.Fatal("expected gincommon {service, version} const labels after ObservabilityMiddlewares")
 	}
-	if _, err := NewMetricsOn(prometheus.NewRegistry()); err != nil {
+	if _, err := NewMetricsOn(prometheus.NewRegistry(), "iam", "test"); err != nil {
 		t.Fatalf("register with const labels: %v", err)
 	}
 }
 
 func TestNewMetricsOn_DuplicateRegistration(t *testing.T) {
 	reg := prometheus.NewRegistry()
-	if _, err := NewMetricsOn(reg); err != nil {
+	if _, err := NewMetricsOn(reg, "iam", "test"); err != nil {
 		t.Fatalf("first register: %v", err)
 	}
-	if _, err := NewMetricsOn(reg); err == nil {
+	if _, err := NewMetricsOn(reg, "iam", "test"); err == nil {
 		t.Fatal("expected duplicate registration error")
 	}
 }
 
 func TestNewMetricsOn_PropagatesEachInstrumentError(t *testing.T) {
-	for failOn := 1; failOn <= 6; failOn++ {
-		_, err := NewMetricsOn(&failNthRegisterer{failOn: failOn})
+	// 12 instruments: 6 canonical (iam_group_mapping_*) + 6 legacy (group_mapping_*).
+	for failOn := 1; failOn <= 12; failOn++ {
+		_, err := NewMetricsOn(&failNthRegisterer{failOn: failOn}, "iam", "test")
 		if err == nil {
 			t.Fatalf("expected error when instrument %d registration fails", failOn)
 		}

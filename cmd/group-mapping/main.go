@@ -81,7 +81,7 @@ func run() error {
 	ginCfg, tracer, shutdownTelemetry := setupTelemetry(logger)
 	defer shutdownTelemetry()
 
-	metrics, err := observability.NewMetrics()
+	metrics, err := observability.NewMetrics("iam", cfg.Environment)
 	if err != nil {
 		return fmt.Errorf("build metrics: %w", err)
 	}

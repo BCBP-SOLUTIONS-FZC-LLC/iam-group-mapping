@@ -150,7 +150,7 @@ spec:
             description: >-
               POST /internal/tenants/:id/group-resolution p95 is
               {{ "{{ $value | humanizeDuration }}" }}, exceeding the 100ms target.
-              Check group_mapping_cache_hit_ratio and Postgres query latency
+              Check iam_group_mapping_cache_hit_ratio and Postgres query latency
               across the three mapping tables.
             runbook: "group-mapping-jit-config/gm-i1-latency"
 
@@ -198,7 +198,7 @@ spec:
           # (every call falls through to cache miss) or write traffic is
           # invalidating faster than resolution calls can re-warm it.
           expr: |
-            group_mapping_cache_hit_ratio{job={{ include "group-mapping.fullname" . | quote }}} < 0.3
+            iam_group_mapping_cache_hit_ratio{job={{ include "group-mapping.fullname" . | quote }}} < 0.3
           for: 30m
           labels:
             severity: warning
@@ -206,7 +206,7 @@ spec:
           annotations:
             summary: group-mapping mappings cache hit ratio below 30%
             description: >-
-              group_mapping_cache_hit_ratio has been {{ "{{ $value | humanizePercentage }}" }}
+              iam_group_mapping_cache_hit_ratio has been {{ "{{ $value | humanizePercentage }}" }}
               for 30 minutes. Check Valkey connectivity (readyz) and whether
               GM-2/GM-4/GM-5 writes are unusually frequent for the affected tenants.
             runbook: "group-mapping-jit-config/cache-hit-ratio-low"
@@ -219,7 +219,7 @@ spec:
           # OffboardingService), so a rising error rate means a persistent
           # dependency failure, not transient contention.
           expr: |
-            increase(group_mapping_tenant_offboarding_cascade_total{job={{ include "group-mapping.fullname" . | quote }}, result="error"}[30m]) > 0
+            increase(iam_group_mapping_tenant_offboarding_cascade_total{job={{ include "group-mapping.fullname" . | quote }}, result="error"}[30m]) > 0
           for: 5m
           labels:
             severity: page
