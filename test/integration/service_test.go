@@ -27,7 +27,7 @@ func newTestService(t *testing.T, catalogSrv *httptest.Server) *service.GroupMap
 	deptRoleRepo := postgres.NewGroupDeptRoleRepository(pgPool)
 	tenantRoleRepo := postgres.NewGroupTenantRoleRepository(pgPool)
 	deptRepo := postgres.NewGroupDeptRepository(pgPool)
-	cache := valkey.NewCache(redisC)
+	cache := valkey.NewCache(redisC, valkey.CacheConfig{})
 	var logger port.Logger
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
 	metrics, err := observability.NewMetricsOn(prometheus.NewRegistry(), "iam", "test")
@@ -94,7 +94,7 @@ func TestService_ReplaceMappings_InvalidatesRealCache(t *testing.T) {
 		t.Fatalf("warm cache: %v", err)
 	}
 
-	cache := valkey.NewCache(redisC)
+	cache := valkey.NewCache(redisC, valkey.CacheConfig{})
 	if _, hit, err := cache.GetMappings(ctx, tenantID); err != nil || !hit {
 		t.Fatalf("expected cache to be warm before write, hit=%v err=%v", hit, err)
 	}

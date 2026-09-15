@@ -170,7 +170,10 @@ func run() error {
 			logger.Error("valkey client close failed", map[string]any{"error": closeErr.Error()})
 		}
 	}()
-	cache := valkey.NewCache(valkeyClient)
+	cache := valkey.NewCache(valkeyClient, valkey.CacheConfig{
+		DepartmentsTTL:      cfg.CatalogDepartmentsCacheTTL,
+		DepartmentsStaleTTL: cfg.CatalogDepartmentsStaleTTL,
+	})
 
 	catalogClient := catalogclient.NewClient(cfg.CatalogServiceBaseURL, nil, cache, metrics, logger, tracer)
 

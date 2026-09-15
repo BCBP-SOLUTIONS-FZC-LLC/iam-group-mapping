@@ -15,27 +15,46 @@ import (
 )
 
 const (
-	departmentsKey = "gm:departments"
-	departmentsTTL = 600 * time.Second
-	// Gap-16: stale-if-error key — 24h so GM-4 stays functional during Catalog outages.
+	departmentsKey      = "gm:departments"
 	departmentsStaleKey = "gm:departments:stale"
-	departmentsStaleTTL = 24 * time.Hour
 
 	mappingsKeyPrefix = "gm:mappings:"
 	mappingsKeySuffix = ":local"
 	mappingsTTL       = 120 * time.Second
 )
 
+// CacheConfig holds tunable TTLs for the departments cache region.
+// Zero values fall back to the production-safe defaults (600s primary, 24h stale).
+type CacheConfig struct {
+	// DepartmentsTTL is the TTL for the primary gm:departments key.
+	// Stacked with catalog-admin's own TTL (~60s), it controls the worst-case
+	// propagation delay for a department retirement. Default: 600s.
+	DepartmentsTTL time.Duration
+	// DepartmentsStaleTTL is the TTL for the stale-if-error fallback key
+	// (Gap-16). Controls how long GM-4 stays functional during a sustained
+	// catalog-admin outage. Default: 24h.
+	DepartmentsStaleTTL time.Duration
+}
+
 // Cache implements port.Cache against Valkey.
 type Cache struct {
-	client *redis.Client
+	client              *redis.Client
+	departmentsTTL      time.Duration
+	departmentsStaleTTL time.Duration
 }
 
 var _ port.Cache = (*Cache)(nil)
 
 // NewCache builds a Cache from an already-constructed go-redis client.
-func NewCache(client *redis.Client) *Cache {
-	return &Cache{client: client}
+// Zero-value CacheConfig fields fall back to the production defaults.
+func NewCache(client *redis.Client, cfg CacheConfig) *Cache {
+	if cfg.DepartmentsTTL <= 0 {
+		cfg.DepartmentsTTL = 600 * time.Second
+	}
+	if cfg.DepartmentsStaleTTL <= 0 {
+		cfg.DepartmentsStaleTTL = 24 * time.Hour
+	}
+	return &Cache{client: client, departmentsTTL: cfg.DepartmentsTTL, departmentsStaleTTL: cfg.DepartmentsStaleTTL}
 }
 
 func mappingsKey(tenantID uuid.UUID) string {
@@ -71,13 +90,13 @@ func (c *Cache) GetDepartments(ctx context.Context) ([]domain.DepartmentValidity
 }
 
 // SetDepartments implements the write side of the gm:departments
-// Cache-Aside region, with a 600s TTL.
+// Cache-Aside region. TTL is set from CacheConfig.DepartmentsTTL (default 600s).
 func (c *Cache) SetDepartments(ctx context.Context, departments []domain.DepartmentValidity) error {
 	payload, err := json.Marshal(departments)
 	if err != nil {
 		return fmt.Errorf("valkey: marshal %s: %w", departmentsKey, err)
 	}
-	if err := c.client.Set(ctx, departmentsKey, payload, departmentsTTL).Err(); err != nil {
+	if err := c.client.Set(ctx, departmentsKey, payload, c.departmentsTTL).Err(); err != nil {
 		return fmt.Errorf("valkey: set %s: %w", departmentsKey, err)
 	}
 	return nil
@@ -99,14 +118,15 @@ func (c *Cache) GetDepartmentsStale(ctx context.Context) ([]domain.DepartmentVal
 	return departments, true, nil
 }
 
-// SetDepartmentsStale populates the 24h stale-if-error key (Gap-16).
+// SetDepartmentsStale populates the stale-if-error key (Gap-16).
 // Called on every successful Catalog fetch alongside SetDepartments.
+// TTL is set from CacheConfig.DepartmentsStaleTTL (default 24h).
 func (c *Cache) SetDepartmentsStale(ctx context.Context, departments []domain.DepartmentValidity) error {
 	payload, err := json.Marshal(departments)
 	if err != nil {
 		return fmt.Errorf("valkey: marshal %s: %w", departmentsStaleKey, err)
 	}
-	if err := c.client.Set(ctx, departmentsStaleKey, payload, departmentsStaleTTL).Err(); err != nil {
+	if err := c.client.Set(ctx, departmentsStaleKey, payload, c.departmentsStaleTTL).Err(); err != nil {
 		return fmt.Errorf("valkey: set %s: %w", departmentsStaleKey, err)
 	}
 	return nil

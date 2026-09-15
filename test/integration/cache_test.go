@@ -14,7 +14,7 @@ import (
 )
 
 func TestCache_MappingsRoundTrip(t *testing.T) {
-	cache := valkey.NewCache(redisC)
+	cache := valkey.NewCache(redisC, valkey.CacheConfig{})
 	ctx := context.Background()
 	tenantID := uuid.New()
 
@@ -51,7 +51,7 @@ func TestCache_MappingsRoundTrip(t *testing.T) {
 }
 
 func TestCache_DepartmentsRoundTrip(t *testing.T) {
-	cache := valkey.NewCache(redisC)
+	cache := valkey.NewCache(redisC, valkey.CacheConfig{})
 	ctx := context.Background()
 
 	departments := []domain.DepartmentValidity{
@@ -72,7 +72,7 @@ func TestCache_DepartmentsRoundTrip(t *testing.T) {
 }
 
 func TestCache_Ping(t *testing.T) {
-	cache := valkey.NewCache(redisC)
+	cache := valkey.NewCache(redisC, valkey.CacheConfig{})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := cache.Ping(ctx); err != nil {
@@ -81,7 +81,7 @@ func TestCache_Ping(t *testing.T) {
 }
 
 func TestCache_GetDepartments_MissBeforeAnySet(t *testing.T) {
-	cache := valkey.NewCache(redisC)
+	cache := valkey.NewCache(redisC, valkey.CacheConfig{})
 	ctx := context.Background()
 
 	// Other tests in this package may have already populated
@@ -99,7 +99,7 @@ func TestCache_GetDepartments_MissBeforeAnySet(t *testing.T) {
 // deterministically without disturbing the shared redisC used by every
 // other test in this package.
 func brokenCache() *valkey.Cache {
-	return valkey.NewCache(valkey.NewClient(valkey.ClientConfig{Addr: "127.0.0.1:1"}))
+	return valkey.NewCache(valkey.NewClient(valkey.ClientConfig{Addr: "127.0.0.1:1"}), valkey.CacheConfig{})
 }
 
 func TestCache_GetDepartments_ConnectionError(t *testing.T) {
@@ -145,7 +145,7 @@ func TestCache_GetDepartments_MalformedCacheValue(t *testing.T) {
 	}
 	defer redisC.Del(ctx, "gm:departments")
 
-	cache := valkey.NewCache(redisC)
+	cache := valkey.NewCache(redisC, valkey.CacheConfig{})
 	if _, _, err := cache.GetDepartments(ctx); err == nil {
 		t.Fatal("expected an unmarshal error for a corrupted cache value")
 	}
@@ -159,7 +159,7 @@ func TestCache_GetMappings_MalformedCacheValue(t *testing.T) {
 		t.Fatalf("corrupt the cache value: %v", err)
 	}
 
-	cache := valkey.NewCache(redisC)
+	cache := valkey.NewCache(redisC, valkey.CacheConfig{})
 	if _, _, err := cache.GetMappings(ctx, tenantID); err == nil {
 		t.Fatal("expected an unmarshal error for a corrupted cache value")
 	}

@@ -83,7 +83,7 @@ func runTestMain(m *testing.M) int {
 
 	redisC = redis.NewClient(&redis.Options{Addr: valkeyAddr})
 	defer redisC.Close()
-	cache = valkey.NewCache(redisC)
+	cache = valkey.NewCache(redisC, valkey.CacheConfig{})
 
 	// Mirrors CAT-I1's exact wire shape (Catalog Service LLD §7.1):
 	// {"departments": [{"id","code","name","is_system","is_active","record_version"}], "as_of": "..."}.

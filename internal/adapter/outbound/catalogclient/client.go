@@ -57,11 +57,16 @@ func (c *Client) closeBody(ctx context.Context, resp *http.Response) {
 	}
 }
 
+// catalogAPIVersion is the catalog-admin API version this client targets.
+// Bump to "v2" here (and update catalog-admin to serve /api/v2/...) when a
+// breaking schema change requires a coordinated deploy.
+const catalogAPIVersion = "v1"
+
 // internalDepartmentsPath is CAT-I1 (Catalog Service LLD §7.1): mesh-only
 // by role check + NetworkPolicy, NOT by a distinct URL namespace — it
 // keeps the same /api/v1 prefix as every other route in that service
 // (CAT-D8).
-const internalDepartmentsPath = "/api/v1/internal/departments"
+const internalDepartmentsPath = "/api/" + catalogAPIVersion + "/internal/departments"
 
 // setInternalHeaders authenticates as the reserved iam-system principal,
 // which CAT-I1's RequireSystemRole middleware checks for — the mesh-only

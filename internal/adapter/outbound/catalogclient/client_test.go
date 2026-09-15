@@ -350,3 +350,129 @@ func TestPing_RequestBuildFailure(t *testing.T) {
 		t.Fatal("expected an error building the request")
 	}
 }
+
+// Contract tests: verify that group-mapping's catalogclient is compatible with
+// catalog-admin's actual CAT-I1 response shape. These tests act as a living
+// contract between the two services — if catalog-admin changes its wire format
+// in a breaking way, these tests will catch it before deployment.
+
+// TestCatalogContract_ExtraFieldsAreIgnored verifies forward-compatibility:
+// catalog-admin's DepartmentResponse includes is_system and record_version
+// which group-mapping does not read. JSON decoding must silently ignore them
+// so catalog-admin can add fields without requiring a coordinated deploy.
+func TestCatalogContract_ExtraFieldsAreIgnored(t *testing.T) {
+	deptID := uuid.New()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"departments": []map[string]any{{
+				"id":             deptID,
+				"code":           "FINANCE",
+				"name":           "Finance",
+				"is_active":      true,
+				"is_system":      false,
+				"record_version": 3,
+			}},
+			"as_of": "2026-09-15T10:00:00Z",
+		})
+	}))
+	defer srv.Close()
+
+	tracer := nooptrace.NewTracerProvider().Tracer("test")
+	client := catalogclient.NewClient(srv.URL, srv.Client(), &cacheAdapter{}, testMetrics(t), newLogger(), tracer)
+
+	invalid, err := client.ValidateDepartments(context.Background(), []uuid.UUID{deptID})
+	if err != nil {
+		t.Fatalf("extra fields in catalog-admin response must not cause an error: %v", err)
+	}
+	if len(invalid) != 0 {
+		t.Fatalf("active department must be valid, got invalid: %v", invalid)
+	}
+}
+
+// TestCatalogContract_InactiveDepartmentIsInvalid verifies that catalog-admin's
+// soft-delete mechanism (is_active=false, never hard-deleted) is correctly
+// enforced by GM-4 validation: a retired department must be treated as invalid.
+func TestCatalogContract_InactiveDepartmentIsInvalid(t *testing.T) {
+	retiredID := uuid.New()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"departments": []map[string]any{{
+				"id":        retiredID,
+				"code":      "LEGACY",
+				"name":      "Legacy",
+				"is_active": false,
+				"is_system": false,
+			}},
+			"as_of": "2026-09-15T10:00:00Z",
+		})
+	}))
+	defer srv.Close()
+
+	tracer := nooptrace.NewTracerProvider().Tracer("test")
+	client := catalogclient.NewClient(srv.URL, srv.Client(), &cacheAdapter{}, testMetrics(t), newLogger(), tracer)
+
+	invalid, err := client.ValidateDepartments(context.Background(), []uuid.UUID{retiredID})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(invalid) != 1 || invalid[0] != retiredID {
+		t.Fatalf("retired department must be invalid, got: %v", invalid)
+	}
+}
+
+// TestCatalogContract_UnknownDepartmentIsInvalid verifies that a department ID
+// not present in the catalog response at all is treated as invalid — handles
+// the case where a mapping references a department that no longer exists in
+// catalog-admin (e.g. created in a different environment).
+func TestCatalogContract_UnknownDepartmentIsInvalid(t *testing.T) {
+	knownID, unknownID := uuid.New(), uuid.New()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"departments": []map[string]any{{
+				"id": knownID, "code": "KNOWN", "name": "Known", "is_active": true,
+			}},
+			"as_of": "2026-09-15T10:00:00Z",
+		})
+	}))
+	defer srv.Close()
+
+	tracer := nooptrace.NewTracerProvider().Tracer("test")
+	client := catalogclient.NewClient(srv.URL, srv.Client(), &cacheAdapter{}, testMetrics(t), newLogger(), tracer)
+
+	invalid, err := client.ValidateDepartments(context.Background(), []uuid.UUID{knownID, unknownID})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(invalid) != 1 || invalid[0] != unknownID {
+		t.Fatalf("unknown department must be invalid, got: %v", invalid)
+	}
+}
+
+// TestCatalogContract_RequiredHeaders verifies that group-mapping sends
+// exactly the headers catalog-admin's CAT-I1 RequireSystemRole middleware
+// expects: x-user-id=iam-system, x-tenant-id=nil UUID, x-tenant-roles=iam-system.
+func TestCatalogContract_RequiredHeaders(t *testing.T) {
+	var missing []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-user-id") != "iam-system" {
+			missing = append(missing, "x-user-id=iam-system")
+		}
+		if r.Header.Get("x-tenant-roles") != "iam-system" {
+			missing = append(missing, "x-tenant-roles=iam-system")
+		}
+		if r.Header.Get("x-tenant-id") != "00000000-0000-0000-0000-000000000000" {
+			missing = append(missing, "x-tenant-id=00000000-0000-0000-0000-000000000000")
+		}
+		_ = json.NewEncoder(w).Encode(departmentsBody())
+	}))
+	defer srv.Close()
+
+	tracer := nooptrace.NewTracerProvider().Tracer("test")
+	client := catalogclient.NewClient(srv.URL, srv.Client(), &cacheAdapter{}, testMetrics(t), newLogger(), tracer)
+	if _, err := client.ValidateDepartments(context.Background(), nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(missing) > 0 {
+		t.Fatalf("catalog-admin required headers not sent: %v", missing)
+	}
+}

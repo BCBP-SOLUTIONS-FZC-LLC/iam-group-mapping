@@ -22,7 +22,9 @@ type config struct {
 	ValkeyAddr     string
 	ValkeyPassword string
 
-	CatalogServiceBaseURL string
+	CatalogServiceBaseURL      string
+	CatalogDepartmentsCacheTTL time.Duration
+	CatalogDepartmentsStaleTTL time.Duration
 
 	SQSQueueURL    string
 	AWSRegion      string
@@ -43,6 +45,8 @@ func loadConfig() (config, error) {
 		ValkeyAddr:                     getEnv("VALKEY_ADDR", "localhost:6379"),
 		ValkeyPassword:                 os.Getenv("VALKEY_PASSWORD"),
 		CatalogServiceBaseURL:          os.Getenv("CATALOG_SERVICE_BASE_URL"),
+		CatalogDepartmentsCacheTTL:     time.Duration(getEnvInt("CATALOG_DEPARTMENTS_CACHE_TTL_SECONDS", 600)) * time.Second,
+		CatalogDepartmentsStaleTTL:     time.Duration(getEnvInt("CATALOG_DEPARTMENTS_STALE_TTL_SECONDS", 86400)) * time.Second,
 		SQSQueueURL:                    os.Getenv("SQS_QUEUE_URL"),
 		AWSRegion:                      getEnv("AWS_REGION", "us-east-1"),
 		AWSEndpointURL:                 os.Getenv("AWS_ENDPOINT_URL"),
