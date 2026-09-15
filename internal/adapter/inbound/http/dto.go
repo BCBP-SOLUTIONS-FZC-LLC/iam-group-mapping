@@ -11,7 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/domain"
 )
 
 // DeptRoleMappingDTO is the wire representation of a

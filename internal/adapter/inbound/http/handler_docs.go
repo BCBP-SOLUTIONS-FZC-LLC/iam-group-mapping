@@ -5,7 +5,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/bcbp/group-mapping-jit-config/api"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/api"
 )
 
 // serveAsyncAPISpec returns the raw AsyncAPI 3.0 spec documenting the one

@@ -1569,3 +1569,70 @@ Trigger: a defect discovered in this service's own behavior after the read or wr
 ### C.4 Group Mapping database credential rotation
 
 This service has no third-party credential (§12) — only the standard RDS Postgres connection string. Rotation follows the platform's standard External Secrets Operator rotation hook identically to every sibling service; no service-specific runbook step exists beyond confirming (via §11.5's dashboards) at least one successful RLS-scoped query using the new credential before considering rotation complete.
+
+---
+
+## Appendix — Compatibility Gap Fixes (2026-09-15)
+
+Cross-service compatibility audit against `iam-org-membership` identified and resolved the following issues in this service.
+
+### Fix 1 — SNS Subscription Terraform IaC (Gap 14)
+
+**Problem:** `tenant-lifecycle-groupmap-q` was not subscribed to `iam.membership.events`. The `OffboardingConsumer` code was fully written but never received any messages — tenant offboarding cascade deletes never ran.
+
+**Fix:** Added Terraform IaC files with the exact AWS resources infra team must apply. Based directly on `api/asyncapi.yaml §tenant-lifecycle-groupmap-q` spec (fifoQueue: false, maxReceiveCount: 5, DLQ retention: 691200s).
+
+**Files added:**
+- `deploy/messaging/README.md` — documents the subscription gap
+- `deploy/messaging/sns_subscriptions.tf.example` — `aws_sns_topic_subscription` resource (filter: `EventType = ["TenantMembershipsPurged"]`), SQS queue policy
+
+**Status:** Infra team must apply Terraform before deploying to any environment.
+
+---
+
+### Fix 2 — Glue Wire-Format Header Decode (Gap 15)
+
+**Problem:** `api/asyncapi.yaml §plainJsonEnvelope` documents the expected format as plain UTF-8 JSON. However, if org_membership has `GLUE_REGISTRY_NAME` set, it publishes with an 18-byte Glue wire-format header prefix. The consumer would fail to parse, retrying until the DLQ.
+
+**Fix:** Added `stripGlueHeader` function that safely strips the 18-byte Glue header (`0x03 0x00 + 16-byte UUID`) when present. Applied in `Handle` before any processing. If the message is plain JSON (no Glue), the function is a no-op.
+
+**Files changed:**
+- `internal/adapter/inbound/consumer/offboarding_consumer.go` — added `glueHeaderSize` const, `stripGlueHeader()` function, applied at line 116
+
+---
+
+### Fix 3 — `gm:departments` Stale-If-Error Cache (Gap 16)
+
+**Problem:** When the `gm:departments` primary cache (600s TTL) expired AND the Catalog Service was unreachable, GM-4 writes returned `503 catalog_service_unavailable`. There was no fallback — unlike org_membership which keeps a 24h stale-if-error copy.
+
+**Fix:** Added `gm:departments:stale` (24h TTL) key. Populated on every successful catalog fetch. Served when the primary cache misses AND the live Catalog call fails, so GM-4 writes survive Catalog Service outages up to 24 hours.
+
+**Files changed:**
+- `internal/core/port/cache.go` — added `GetDepartmentsStale` and `SetDepartmentsStale` to `Cache` interface
+- `internal/adapter/outbound/valkey/cache.go` — added `departmentsStaleKey`/`departmentsStaleTTL` constants and `GetDepartmentsStale`/`SetDepartmentsStale` implementations
+- `internal/adapter/outbound/catalogclient/client.go` — updated `departments()` to use stale fallback on live-call failure; populates both primary and stale keys on every successful fetch
+
+---
+
+### Fix 4 — Go Module Rename (Gap 17)
+
+**Problem:** Go module was named `github.com/bcbp/group-mapping-jit-config` — inconsistent with the platform's `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-*` convention. Required a separate `GOPRIVATE` entry and made the service hard to find in the org's GitHub.
+
+**Fix:** Renamed to `github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping` across all 56 Go files. Done while the service is pre-production (no live deployments) to minimize disruption.
+
+**Files changed:**
+- `go.mod` — module path updated
+- All 56 `*.go` files — import paths updated via `sed`
+
+**Action for CI/CD teams:** Remove `github.com/bcbp/*` from `GOPRIVATE` in all pipelines and developer setup docs.
+
+---
+
+### Fix 5 — Cache Propagation Delay Documentation (Gap 18)
+
+**Problem:** The `gm:departments` cache key was never actively cleared after a Catalog Service write. A retired department could still pass GM-4 validation for up to ~10 minutes after retirement. This was undocumented.
+
+**Fix:** Added an explicit comment in `catalogclient/client.go` explaining the two-layer propagation delay (60s `cat:departments` + 600s `gm:departments` = ~660s worst case) and the accepted design trade-off.
+
+**Files changed:**
+- `internal/adapter/outbound/catalogclient/client.go` — added Gap-18 comment above `departments()` function

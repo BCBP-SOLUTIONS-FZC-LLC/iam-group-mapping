@@ -14,10 +14,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 
-	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/catalogclient"
-	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
-	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
-	"github.com/bcbp/group-mapping-jit-config/internal/observability"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/adapter/outbound/catalogclient"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/observability"
 )
 
 // cacheAdapter is a minimal in-memory port.Cache stand-in, local to this
@@ -56,7 +56,13 @@ func (f *cacheAdapter) SetMappings(context.Context, uuid.UUID, domain.GroupResol
 	return nil
 }
 func (f *cacheAdapter) InvalidateMappings(context.Context, uuid.UUID) error { return nil }
-func (f *cacheAdapter) Ping(context.Context) error                          { return nil }
+func (f *cacheAdapter) GetDepartmentsStale(context.Context) ([]domain.DepartmentValidity, bool, error) {
+	return nil, false, nil
+}
+func (f *cacheAdapter) SetDepartmentsStale(_ context.Context, _ []domain.DepartmentValidity) error {
+	return nil
+}
+func (f *cacheAdapter) Ping(context.Context) error { return nil }
 
 func newLogger() port.Logger { return nil }
 

@@ -10,13 +10,16 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 
-	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
-	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/port"
 )
 
 const (
 	departmentsKey = "gm:departments"
 	departmentsTTL = 600 * time.Second
+	// Gap-16: stale-if-error key — 24h so GM-4 stays functional during Catalog outages.
+	departmentsStaleKey = "gm:departments:stale"
+	departmentsStaleTTL = 24 * time.Hour
 
 	mappingsKeyPrefix = "gm:mappings:"
 	mappingsKeySuffix = ":local"
@@ -76,6 +79,35 @@ func (c *Cache) SetDepartments(ctx context.Context, departments []domain.Departm
 	}
 	if err := c.client.Set(ctx, departmentsKey, payload, departmentsTTL).Err(); err != nil {
 		return fmt.Errorf("valkey: set %s: %w", departmentsKey, err)
+	}
+	return nil
+}
+
+// GetDepartmentsStale implements the stale-if-error read side (Gap-16).
+func (c *Cache) GetDepartmentsStale(ctx context.Context) ([]domain.DepartmentValidity, bool, error) {
+	raw, err := c.client.Get(ctx, departmentsStaleKey).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("valkey: get %s: %w", departmentsStaleKey, err)
+	}
+	var departments []domain.DepartmentValidity
+	if err := json.Unmarshal(raw, &departments); err != nil {
+		return nil, false, fmt.Errorf("valkey: unmarshal %s: %w", departmentsStaleKey, err)
+	}
+	return departments, true, nil
+}
+
+// SetDepartmentsStale populates the 24h stale-if-error key (Gap-16).
+// Called on every successful Catalog fetch alongside SetDepartments.
+func (c *Cache) SetDepartmentsStale(ctx context.Context, departments []domain.DepartmentValidity) error {
+	payload, err := json.Marshal(departments)
+	if err != nil {
+		return fmt.Errorf("valkey: marshal %s: %w", departmentsStaleKey, err)
+	}
+	if err := c.client.Set(ctx, departmentsStaleKey, payload, departmentsStaleTTL).Err(); err != nil {
+		return fmt.Errorf("valkey: set %s: %w", departmentsStaleKey, err)
 	}
 	return nil
 }

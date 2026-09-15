@@ -1,0 +1,131 @@
+# Terraform — SNS subscription for tenant-lifecycle-groupmap-q
+#
+# Gap 14 fix: provisions the MISSING iam.membership.events →
+# tenant-lifecycle-groupmap-q subscription.
+#
+# All values are taken directly from api/asyncapi.yaml (AsyncAPI 3.0):
+#   - Queue:             tenant-lifecycle-groupmap-q  (§servers.tenantLifecycleQueue)
+#   - DLQ:              tenant-lifecycle-groupmap-q-dlq
+#   - maxReceiveCount:   5                             (§channels.bindings.sqs.deadLetterQueue)
+#   - DLQ retention:     691200 s (8 days)             (§channels.bindings.sqs.deadLetterQueue)
+#   - fifoQueue:         false                         (§channels.bindings.sqs)
+#   - Event type filter: TenantMembershipsPurged (PascalCase — org-membership convention)
+#   - Wire format:       plain UTF-8 JSON, NO Glue wire-format header
+#                        (§components.messageTraits.plainJsonEnvelope — confirmed in AsyncAPI)
+#
+# NOTE on wire format (Gap-15 vs Gap-14):
+#   api/asyncapi.yaml §plainJsonEnvelope states: "plain UTF-8 JSON — no AWS
+#   Glue Schema Registry wire-format header and no compression".
+#   The consumer code (offboarding_consumer.go) has a defensive stripGlueHeader()
+#   that handles both plain JSON and Glue-encoded payloads safely — so even if
+#   the producer ever enables Glue encoding, this consumer will not break.
+#   Set raw_message_delivery = false so the full SNS notification envelope is
+#   delivered (not stripped), which is what platform-events' SQS consumer expects.
+#
+# This file is *illustrative*, not applied automatically.
+# Platform Terraform owns the authoritative version of these resources.
+# Adapt ARN/region/account references before applying.
+
+# ── Data sources ──────────────────────────────────────────────────────────
+
+data "aws_sns_topic" "iam_membership_events" {
+  # Topic published by iam-org-membership (Core).
+  # Confirm the exact topic name with the Core team.
+  name = "iam-membership-events"
+}
+
+data "aws_sqs_queue" "tenant_lifecycle_groupmap_q" {
+  name = "tenant-lifecycle-groupmap-q"
+}
+
+data "aws_sqs_queue" "tenant_lifecycle_groupmap_dlq" {
+  # DLQ — 8-day retention (691200 s), as specified in api/asyncapi.yaml
+  name = "tenant-lifecycle-groupmap-q-dlq"
+}
+
+# ── Gap 14: SNS → SQS subscription ────────────────────────────────────────
+
+resource "aws_sns_topic_subscription" "groupmap_tenant_memberships_purged" {
+  # Source: iam-org-membership's iam.membership.events topic
+  topic_arn = data.aws_sns_topic.iam_membership_events.arn
+
+  # Target: this service's own SQS queue
+  protocol  = "sqs"
+  endpoint  = data.aws_sqs_queue.tenant_lifecycle_groupmap_q.arn
+
+  # Filter: deliver ONLY TenantMembershipsPurged messages.
+  # PascalCase ("TenantMembershipsPurged") matches the EventType message
+  # attribute stamped by iam-org-membership — confirmed in asyncapi.yaml
+  # §components.messages.TenantMembershipsPurged.payload example:
+  #   type: "TenantMembershipsPurged"
+  filter_policy = jsonencode({
+    EventType = ["TenantMembershipsPurged"]
+  })
+
+  # raw_message_delivery = false (default).
+  # Do NOT set this to true — platform-events' SQS consumer (events.NewSQSConsumer)
+  # expects the full SNS notification envelope, not the bare message body.
+  # The plainJsonEnvelope wire format in asyncapi.yaml refers to the MESSAGE
+  # BODY inside the SNS envelope, not the envelope itself.
+  raw_message_delivery = false
+}
+
+# ── SQS queue: standard (not FIFO) ────────────────────────────────────────
+# asyncapi.yaml §channels.bindings.sqs: fifoQueue = false
+# Already created by platform infra. Shown here for reference only.
+
+# resource "aws_sqs_queue" "tenant_lifecycle_groupmap_q" {
+#   name                       = "tenant-lifecycle-groupmap-q"
+#   visibility_timeout_seconds = 30   # SQS default; do NOT override in consumer config
+#   redrive_policy = jsonencode({
+#     deadLetterTargetArn = aws_sqs_queue.tenant_lifecycle_groupmap_dlq.arn
+#     maxReceiveCount     = 5         # asyncapi.yaml §channels.bindings.sqs.deadLetterQueue.maxReceiveCount
+#   })
+# }
+
+# resource "aws_sqs_queue" "tenant_lifecycle_groupmap_dlq" {
+#   name                       = "tenant-lifecycle-groupmap-q-dlq"
+#   message_retention_seconds  = 691200  # 8 days — asyncapi.yaml §channels.bindings.sqs.deadLetterQueue.retentionPeriodSeconds
+# }
+
+# ── SQS queue policy ──────────────────────────────────────────────────────
+# Allows iam.membership.events SNS topic to publish to this queue.
+
+data "aws_iam_policy_document" "tenant_lifecycle_groupmap_q_policy" {
+  statement {
+    sid    = "AllowSNSFromMembershipEvents"
+    effect = "Allow"
+    principals {
+      type        = "Service"
+      identifiers = ["sns.amazonaws.com"]
+    }
+    actions   = ["sqs:SendMessage"]
+    resources = [data.aws_sqs_queue.tenant_lifecycle_groupmap_q.arn]
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = [data.aws_sns_topic.iam_membership_events.arn]
+    }
+  }
+}
+
+resource "aws_sqs_queue_policy" "tenant_lifecycle_groupmap_q" {
+  queue_url = data.aws_sqs_queue.tenant_lifecycle_groupmap_q.url
+  policy    = data.aws_iam_policy_document.tenant_lifecycle_groupmap_q_policy.json
+}
+
+# ── Helm value to set after provisioning ──────────────────────────────────
+# Once the queue is confirmed alive, set in iam-group-mapping's Helm values:
+#
+#   env:
+#     SQS_QUEUE_URL: "https://sqs.ap-south-1.amazonaws.com/<account>/tenant-lifecycle-groupmap-q"
+#
+# The consumer (OffboardingConsumer) is already wired in cmd/group-mapping/main.go
+# and will start processing TenantMembershipsPurged events immediately.
+
+# ── Outputs ───────────────────────────────────────────────────────────────
+
+output "groupmap_membership_purged_subscription_arn" {
+  description = "ARN of the iam.membership.events → tenant-lifecycle-groupmap-q subscription (Gap 14)"
+  value       = aws_sns_topic_subscription.groupmap_tenant_memberships_purged.arn
+}

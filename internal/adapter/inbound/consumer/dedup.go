@@ -7,9 +7,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/observability"
 	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
-	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
-	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
 
 const processedEventsConsumer = "offboarding_consumer"

@@ -4,7 +4,7 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/domain"
 )
 
 func TestReconcile_RetainInsertDelete(t *testing.T) {

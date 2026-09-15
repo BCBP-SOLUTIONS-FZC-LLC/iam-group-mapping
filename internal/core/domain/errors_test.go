@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/domain"
 )
 
 func TestError_Error(t *testing.T) {

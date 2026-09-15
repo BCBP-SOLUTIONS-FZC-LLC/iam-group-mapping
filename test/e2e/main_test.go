@@ -19,15 +19,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 
+	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/adapter/inbound/http"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/adapter/outbound/catalogclient"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/adapter/outbound/postgres"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/adapter/outbound/valkey"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/service"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/observability"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/test/testutil"
 	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
-	httpadapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/http"
-	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/catalogclient"
-	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/postgres"
-	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/valkey"
-	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
-	"github.com/bcbp/group-mapping-jit-config/internal/core/service"
-	"github.com/bcbp/group-mapping-jit-config/internal/observability"
-	"github.com/bcbp/group-mapping-jit-config/test/testutil"
 
 	"encoding/json"
 

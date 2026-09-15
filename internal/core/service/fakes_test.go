@@ -6,7 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/domain"
 )
 
 // fakeDeptRoleRepo is an in-memory port.GroupDeptRoleRepository used only
@@ -246,6 +246,12 @@ func (f *fakeCache) InvalidateMappings(_ context.Context, tenantID uuid.UUID) er
 	return nil
 }
 
+func (f *fakeCache) GetDepartmentsStale(_ context.Context) ([]domain.DepartmentValidity, bool, error) {
+	return nil, false, nil
+}
+func (f *fakeCache) SetDepartmentsStale(_ context.Context, _ []domain.DepartmentValidity) error {
+	return nil
+}
 func (f *fakeCache) Ping(context.Context) error { return nil }
 
 // fakeCatalogClient is an in-memory port.CatalogClient.

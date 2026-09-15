@@ -13,8 +13,8 @@ import (
 	"github.com/google/uuid"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 
-	httpadapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/http"
-	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/adapter/inbound/http"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/domain"
 )
 
 // fakeService is an in-memory port.GroupMappingService stand-in used only

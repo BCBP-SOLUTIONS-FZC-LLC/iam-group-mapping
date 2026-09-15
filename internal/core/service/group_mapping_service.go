@@ -15,9 +15,9 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
-	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
-	"github.com/bcbp/group-mapping-jit-config/internal/observability"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/observability"
 )
 
 // GroupMappingService implements port.GroupMappingService.

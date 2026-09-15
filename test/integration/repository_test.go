@@ -10,9 +10,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/postgres"
-	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
-	"github.com/bcbp/group-mapping-jit-config/test/testutil"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/adapter/outbound/postgres"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/test/testutil"
 )
 
 // withRevokedPrivilege revokes privilege (e.g. "SELECT", "DELETE") on table

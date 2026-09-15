@@ -12,14 +12,14 @@ import (
 	ginSwagger "github.com/swaggo/gin-swagger"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/port"
 	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
-	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
 
 	// Blank import for its init()-time swag.Register call, which is what
 	// gin-swagger's WrapHandler below actually serves at /swagger/index.html.
 	// Regenerate this package with `make swag` after changing any handler's
 	// `// @…` annotations or cmd/group-mapping/swagger_info.go.
-	_ "github.com/bcbp/group-mapping-jit-config/docs/swagger"
+	_ "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/docs/swagger"
 )
 
 // serviceName is the OTel tracer scope and Prometheus "service" const label

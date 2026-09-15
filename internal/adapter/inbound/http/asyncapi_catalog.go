@@ -13,7 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gopkg.in/yaml.v3"
 
-	"github.com/bcbp/group-mapping-jit-config/api"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/api"
 )
 
 // asyncSpecCache holds the parsed AsyncAPI spec after the first successful

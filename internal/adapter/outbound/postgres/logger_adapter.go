@@ -3,7 +3,7 @@ package postgres
 import (
 	pgdomain "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/domain"
 
-	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/port"
 )
 
 // LoggerAdapter implements platform-pgcommon's pkg/domain.Logger

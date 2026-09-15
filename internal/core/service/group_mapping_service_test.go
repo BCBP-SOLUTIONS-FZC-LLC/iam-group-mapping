@@ -9,10 +9,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 
-	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
-	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
-	"github.com/bcbp/group-mapping-jit-config/internal/core/service"
-	"github.com/bcbp/group-mapping-jit-config/internal/observability"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/service"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/observability"
 )
 
 // testLogger returns nil, which port.SlogStyleLogger treats identically to

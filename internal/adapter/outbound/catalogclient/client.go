@@ -18,8 +18,8 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
-	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/port"
 )
 
 // Client implements port.CatalogClient over HTTP.
@@ -136,10 +136,20 @@ func (c *Client) fetchDepartments(ctx context.Context) ([]domain.DepartmentValid
 }
 
 // departments returns the full department list, preferring the warm cache
-// and falling back to the Catalog Service on a miss. The only case that
-// returns an error is a cold cache combined with an unreachable/erroring
-// Catalog Service — exactly the condition the service layer maps to
-// domain.ErrCatalogUnavailable (HTTP 503).
+// and falling back to the Catalog Service on a miss.
+//
+// Gap-18: cache propagation delay — a department retirement (is_active=false)
+// takes up to ~10 min to be reflected here:
+//   - Catalog Service's own cat:departments TTL: 60s
+//   - This service's gm:departments TTL:         600s
+//   - Total worst case:                          ~660s (~11 min)
+//
+// This is accepted (CAT-D7) — retirements are rare planned operator actions.
+// Operators should wait ~11 min before assuming a retirement is enforced in
+// GM-4 validation.
+//
+// Gap-16: on a cache miss + live-call failure, the 24h stale-if-error key
+// (gm:departments:stale) is served instead of failing the write outright.
 func (c *Client) departments(ctx context.Context) ([]domain.DepartmentValidity, error) {
 	if cached, hit, err := c.cache.GetDepartments(ctx); err != nil {
 		c.logger.WarnContext(ctx, "departments cache read failed, falling back to catalog service", "error", err.Error())
@@ -151,11 +161,21 @@ func (c *Client) departments(ctx context.Context) ([]domain.DepartmentValidity, 
 
 	fetched, err := c.fetchDepartments(ctx)
 	if err != nil {
+		// Gap-16: primary cache missed AND live call failed — try stale fallback.
+		if stale, hit, serr := c.cache.GetDepartmentsStale(ctx); serr == nil && hit {
+			c.logger.WarnContext(ctx, "catalog service unreachable — serving stale gm:departments (up to 24h old)",
+				"live_error", err.Error())
+			return stale, nil
+		}
 		return nil, err
 	}
 
+	// Populate both primary (600s) and stale (24h) keys on every successful fetch.
 	if err := c.cache.SetDepartments(ctx, fetched); err != nil {
 		c.logger.WarnContext(ctx, "departments cache population failed", "error", err.Error())
+	}
+	if err := c.cache.SetDepartmentsStale(ctx, fetched); err != nil {
+		c.logger.WarnContext(ctx, "departments stale cache population failed", "error", err.Error())
 	}
 	return fetched, nil
 }

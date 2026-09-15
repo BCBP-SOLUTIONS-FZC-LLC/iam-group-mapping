@@ -12,7 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
-	httpadapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/http"
+	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/adapter/inbound/http"
 )
 
 func doJSON(t *testing.T, method, path string, body any, tenantID uuid.UUID, roles string) *httptest.ResponseRecorder {

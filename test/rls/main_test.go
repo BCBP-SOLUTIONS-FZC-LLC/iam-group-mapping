@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/test/testutil"
 	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
-	"github.com/bcbp/group-mapping-jit-config/test/testutil"
 )
 
 var (

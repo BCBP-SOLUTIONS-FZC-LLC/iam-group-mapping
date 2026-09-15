@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/postgres"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/adapter/outbound/postgres"
 )
 
 func TestDSNFromEnv_UsesDATABASE_URL(t *testing.T) {

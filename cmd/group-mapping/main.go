@@ -26,15 +26,15 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"golang.org/x/sync/errgroup"
 
-	httpadapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/http"
+	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/adapter/inbound/http"
 
-	consumeradapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/consumer"
-	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/catalogclient"
-	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/postgres"
-	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/valkey"
-	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
-	"github.com/bcbp/group-mapping-jit-config/internal/core/service"
-	"github.com/bcbp/group-mapping-jit-config/internal/observability"
+	consumeradapter "github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/adapter/inbound/consumer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/adapter/outbound/catalogclient"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/adapter/outbound/postgres"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/adapter/outbound/valkey"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/service"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/observability"
 )
 
 // buildVersion is stamped at build time via

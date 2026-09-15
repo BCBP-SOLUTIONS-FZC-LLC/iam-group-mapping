@@ -10,8 +10,8 @@ import (
 	"github.com/google/uuid"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/adapter/inbound/consumer"
 	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
-	"github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/consumer"
 )
 
 // fakeOffboardingService records how many times it was invoked, and for

@@ -21,9 +21,9 @@ import (
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/observability"
 	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
-	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
-	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
 
 // Metrics for the offboarding cascade itself
@@ -39,6 +39,27 @@ import (
 // cmd/group-mapping/main.go, not here at MarkProcessed time.
 
 const tenantMembershipsPurgedEventType = "TenantMembershipsPurged"
+
+// glueHeaderSize is the fixed length of the AWS Glue Schema Registry
+// wire-format header prepended to every SNS message when the producer
+// (iam-org-membership) has GLUE_REGISTRY_NAME set:
+//   - byte 0:    0x03 — header version
+//   - byte 1:    0x00 — no compression
+//   - bytes 2–17: 16-byte schema-version UUID (big-endian)
+//
+// Gap-15 fix: strip this header before JSON decoding so this consumer
+// works whether or not the upstream producer has Glue encoding enabled.
+const glueHeaderSize = 18
+
+// stripGlueHeader removes the 18-byte Glue wire-format header when present.
+// Returns the original slice unchanged if the payload does not start with
+// the 0x03 magic byte — safe to call unconditionally on every message.
+func stripGlueHeader(data json.RawMessage) json.RawMessage {
+	if len(data) > glueHeaderSize && data[0] == 0x03 {
+		return data[glueHeaderSize:]
+	}
+	return data
+}
 
 // OffboardingConsumer implements a platform-events Handler for
 // tenant-lifecycle-groupmap-q. The envelope's own ID/Type/TenantID fields
@@ -89,6 +110,10 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 	if env.Type != "" && env.Type != tenantMembershipsPurgedEventType {
 		return ackUnknown(ctx, c.idempotency, c.metrics, c.logger, env)
 	}
+
+	// Gap-15 fix: strip Glue wire-format header if present so this consumer
+	// works whether iam-org-membership has GLUE_REGISTRY_NAME set or not.
+	env.Payload = stripGlueHeader(env.Payload)
 
 	eventID, err := uuid.Parse(env.ID)
 	if err != nil || eventID == uuid.Nil {

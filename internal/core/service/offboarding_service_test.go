@@ -8,8 +8,8 @@ import (
 	"github.com/google/uuid"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 
-	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
-	"github.com/bcbp/group-mapping-jit-config/internal/core/service"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/service"
 )
 
 func newTestOffboardingService(t *testing.T) (*service.OffboardingService, *fakeDeptRoleRepo, *fakeTenantRoleRepo, *fakeDeptRepo, *fakeCache) {

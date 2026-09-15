@@ -3,7 +3,7 @@ package valkey_test
 import (
 	"testing"
 
-	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/valkey"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/adapter/outbound/valkey"
 )
 
 func TestNewClient(t *testing.T) {

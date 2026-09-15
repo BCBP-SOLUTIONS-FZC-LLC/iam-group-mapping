@@ -5,7 +5,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/internal/core/domain"
 )
 
 // Cache is the outbound port for the Valkey-backed cache-aside layer.
@@ -26,6 +26,10 @@ import (
 type Cache interface {
 	GetDepartments(ctx context.Context) ([]domain.DepartmentValidity, bool, error)
 	SetDepartments(ctx context.Context, departments []domain.DepartmentValidity) error
+	// Gap-16: stale-if-error fallback (24h TTL). Populated on every successful
+	// Catalog fetch; served when the primary key expires AND live call fails.
+	GetDepartmentsStale(ctx context.Context) ([]domain.DepartmentValidity, bool, error)
+	SetDepartmentsStale(ctx context.Context, departments []domain.DepartmentValidity) error
 
 	GetMappings(ctx context.Context, tenantID uuid.UUID) (domain.GroupResolution, bool, error)
 	SetMappings(ctx context.Context, tenantID uuid.UUID, snapshot domain.GroupResolution) error

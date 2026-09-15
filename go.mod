@@ -1,4 +1,4 @@
-module github.com/bcbp/group-mapping-jit-config
+module github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping
 
 go 1.26.6
 
