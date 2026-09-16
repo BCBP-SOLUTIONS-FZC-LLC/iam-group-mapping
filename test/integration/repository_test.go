@@ -716,7 +716,7 @@ func TestGroupDeptRepository_ReplaceMappings_InternalDelete_PermissionDeniedErro
 }
 
 func TestProcessedEventsRepository_IdempotencyLifecycle(t *testing.T) {
-	repo := postgres.NewProcessedEventsRepository(pgPool)
+	repo := postgres.NewProcessedEventsRepository(pgPool, "offboarding_consumer")
 	ctx := context.Background()
 	eventID := uuid.New()
 
@@ -749,7 +749,7 @@ func TestProcessedEventsRepository_IdempotencyLifecycle(t *testing.T) {
 func TestProcessedEventsRepository_IsProcessed_PermissionDeniedError(t *testing.T) {
 	// pgPool (group_mapping_app), not adminDB (superuser) — a superuser
 	// connection would never see the revoked grant take effect.
-	repo := postgres.NewProcessedEventsRepository(pgPool)
+	repo := postgres.NewProcessedEventsRepository(pgPool, "offboarding_consumer")
 	withRevokedPrivilege(t, "processed_events", "SELECT", func() {
 		if _, err := repo.IsProcessed(context.Background(), uuid.New()); err == nil {
 			t.Fatal("expected a permission-denied error")
@@ -758,7 +758,7 @@ func TestProcessedEventsRepository_IsProcessed_PermissionDeniedError(t *testing.
 }
 
 func TestProcessedEventsRepository_MarkProcessed_PermissionDeniedError(t *testing.T) {
-	repo := postgres.NewProcessedEventsRepository(pgPool)
+	repo := postgres.NewProcessedEventsRepository(pgPool, "offboarding_consumer")
 	withRevokedPrivilege(t, "processed_events", "INSERT", func() {
 		if err := repo.MarkProcessed(context.Background(), uuid.New()); err == nil {
 			t.Fatal("expected a permission-denied error")
@@ -767,7 +767,7 @@ func TestProcessedEventsRepository_MarkProcessed_PermissionDeniedError(t *testin
 }
 
 func TestProcessedEventsRepository_CleanupExpired_PermissionDeniedError(t *testing.T) {
-	repo := postgres.NewProcessedEventsRepository(pgPool)
+	repo := postgres.NewProcessedEventsRepository(pgPool, "offboarding_consumer")
 	withRevokedPrivilege(t, "processed_events", "DELETE", func() {
 		if _, err := repo.CleanupExpired(context.Background(), 24*time.Hour); err == nil {
 			t.Fatal("expected a permission-denied error")
@@ -776,7 +776,7 @@ func TestProcessedEventsRepository_CleanupExpired_PermissionDeniedError(t *testi
 }
 
 func TestProcessedEventsRepository_CleanupExpired(t *testing.T) {
-	repo := postgres.NewProcessedEventsRepository(pgPool)
+	repo := postgres.NewProcessedEventsRepository(pgPool, "offboarding_consumer")
 	ctx := context.Background()
 
 	// CleanupExpired now prunes by batched-delete against processed_at (no
@@ -818,7 +818,7 @@ func TestProcessedEventsRepository_CleanupExpired(t *testing.T) {
 // sub-day retention (e.g. 90 minutes) deleted nothing until a full day had
 // passed, silently more lenient than requested.
 func TestProcessedEventsRepository_CleanupExpired_HonorsSubDayPrecision(t *testing.T) {
-	repo := postgres.NewProcessedEventsRepository(pgPool)
+	repo := postgres.NewProcessedEventsRepository(pgPool, "offboarding_consumer")
 	ctx := context.Background()
 
 	pastRetention := uuid.New()

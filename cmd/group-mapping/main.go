@@ -1,9 +1,11 @@
 // Command group-mapping runs the group-mapping-jit-config service: the
 // system of record for group_dept_role_mappings, group_tenant_role_mappings,
 // and group_dept_mappings, exposing tenant-admin configuration APIs and an
-// internal JIT group-resolution API, and consuming TenantMembershipsPurged events
-// to cascade-delete a tenant's mappings. It stores no memberships, makes no
-// authorization decisions, and publishes zero events.
+// internal JIT group-resolution API, and consuming two event types:
+// TenantMembershipsPurged (cascade-delete a tenant's mappings) and
+// DepartmentCatalogChanged (evict the gm:departments cache immediately so
+// GM-4 validation reflects catalog changes in <1 second). It stores no
+// memberships, makes no authorization decisions, and publishes zero events.
 package main
 
 import (
@@ -180,7 +182,12 @@ func run() error {
 	deptRoleRepo := postgres.NewGroupDeptRoleRepository(pgPool)
 	tenantRoleRepo := postgres.NewGroupTenantRoleRepository(pgPool)
 	deptRepo := postgres.NewGroupDeptRepository(pgPool)
-	processedEvents := postgres.NewProcessedEventsRepository(pgPool)
+	// Each consumer gets its own ProcessedEventsRepository so their dedup
+	// namespaces are isolated in the composite (event_id, consumer) PK.
+	// The cleanup goroutine only needs to run once — CleanupExpired prunes
+	// by time across all consumer rows.
+	offboardingEvents := postgres.NewProcessedEventsRepository(pgPool, "offboarding_consumer")
+	catalogEvents := postgres.NewProcessedEventsRepository(pgPool, "catalog_consumer")
 
 	groupMappingService := service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, catalogClient, metrics, logger, tracer)
 	offboardingService := service.NewOffboardingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, metrics, logger, tracer)
@@ -208,7 +215,7 @@ func run() error {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	offboardingConsumer := consumeradapter.NewOffboardingConsumer(offboardingService, processedEvents, metrics, logger, tracer)
+	offboardingConsumer := consumeradapter.NewOffboardingConsumer(offboardingService, offboardingEvents, metrics, logger, tracer)
 	eventsConsumer, err := events.NewSQSConsumer(events.SQSConfig{
 		QueueURL:    cfg.SQSQueueURL,
 		Region:      cfg.AWSRegion,
@@ -233,10 +240,27 @@ func run() error {
 		// SQS queue's own configured VisibilityTimeout remains the source
 		// of truth.
 		events.WithMaxReceiveCount(5),
-		events.WithDeadLetterHandler(deadLetterHandler(logger)),
+		events.WithDeadLetterHandler(deadLetterHandler(logger, "tenant-lifecycle-groupmap-q")),
 	)
 	if err != nil {
 		return fmt.Errorf("create events consumer: %w", err)
+	}
+
+	catalogConsumer := consumeradapter.NewCatalogConsumer(cache, catalogEvents, metrics, logger, tracer)
+	catalogEventsConsumer, err := events.NewSQSConsumer(events.SQSConfig{
+		QueueURL:    cfg.CatalogSQSQueueURL,
+		Region:      cfg.AWSRegion,
+		EndpointURL: cfg.AWSEndpointURL,
+		MaxMessages: 10,
+		WaitSeconds: 20,
+		Logger:      logger,
+	}, catalogConsumer.Handle,
+		events.WithConcurrency(getEnvInt("CONSUMER_CONCURRENCY", 4)),
+		events.WithMaxReceiveCount(5),
+		events.WithDeadLetterHandler(deadLetterHandler(logger, "catalog-groupmap-q")),
+	)
+	if err != nil {
+		return fmt.Errorf("create catalog events consumer: %w", err)
 	}
 
 	group, gctx := errgroup.WithContext(baseCtx)
@@ -265,7 +289,14 @@ func run() error {
 	})
 
 	group.Go(func() error {
-		runProcessedEventsCleanup(gctx, processedEvents, cfg.ProcessedEventsCleanupInterval, logger)
+		if err := catalogEventsConsumer.Start(gctx); err != nil && !errors.Is(err, context.Canceled) {
+			return fmt.Errorf("catalog events consumer: %w", err)
+		}
+		return nil
+	})
+
+	group.Go(func() error {
+		runProcessedEventsCleanup(gctx, offboardingEvents, cfg.ProcessedEventsCleanupInterval, logger)
 		return nil
 	})
 
@@ -286,6 +317,9 @@ func run() error {
 		if err := eventsConsumer.Stop(); err != nil {
 			logger.Error("events consumer stop failed", map[string]any{"error": err.Error()})
 		}
+		if err := catalogEventsConsumer.Stop(); err != nil {
+			logger.Error("catalog events consumer stop failed", map[string]any{"error": err.Error()})
+		}
 		return nil
 	})
 
@@ -299,13 +333,10 @@ func run() error {
 // handler is deliberately observability-only: it always returns a non-nil
 // error, so platform-events never deletes the message itself on our
 // behalf, leaving the actual DLQ move entirely to SQS's redrive policy.
-// Its only job is to emit one clearly-labeled, immediately-actionable log
-// line — with the tenant id that's about to fail cascade-delete — before
-// the CloudWatch DLQ-depth alert (deploy/monitoring/app-alerts.yml) would
-// otherwise be the first signal an operator sees.
-func deadLetterHandler(logger port.Logger) events.Handler {
+// queue is the source queue name, used only for the log message.
+func deadLetterHandler(logger port.Logger, queue string) events.Handler {
 	return func(_ context.Context, env events.Envelope[json.RawMessage]) error {
-		logger.Error("tenant-lifecycle-groupmap-q: message exhausted retries, SQS will move it to the DLQ", map[string]any{
+		logger.Error(queue+": message exhausted retries, SQS will move it to the DLQ", map[string]any{
 			"event_id":                     env.ID,
 			"event_type":                   env.Type,
 			observability.LogFieldTenantID: env.TenantID,

@@ -12,28 +12,30 @@ import (
 	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 )
 
-// consumerName identifies this service's one consumer in processed_events'
-// composite (event_id, consumer) key. Hardcoded, not a constructor
-// parameter, because this service has exactly one consumer today — adding
-// a second one is exactly the case the composite key (rather than a bare
-// UNIQUE(event_id)) exists to support without a schema change.
-const consumerName = "offboarding_consumer"
-
 // ProcessedEventsRepository implements port.IdempotencyStore against the
 // processed_events table. Unlike the mapping repositories, this table is
 // not tenant-scoped and carries no Row-Level Security policy (see
 // migrations/0001_init.up.sql), so it uses withPool rather than
 // withTenantTx — no GUCSet is ever bound on ctx here, so pgcommon injects
 // no GUCs (see tenanttx.go).
+//
+// consumerName is the per-consumer partition in the composite
+// (event_id, consumer) primary key. Each consumer (offboarding_consumer,
+// catalog_consumer) is constructed with its own name so their dedup
+// namespaces remain independent even if two different event types share a
+// UUID (practically impossible but structurally safe).
 type ProcessedEventsRepository struct {
-	pool *pgcommon.Pool
+	pool         *pgcommon.Pool
+	consumerName string
 }
 
 var _ port.IdempotencyStore = (*ProcessedEventsRepository)(nil)
 
 // NewProcessedEventsRepository builds a ProcessedEventsRepository.
-func NewProcessedEventsRepository(pool *pgcommon.Pool) *ProcessedEventsRepository {
-	return &ProcessedEventsRepository{pool: pool}
+// consumerName must match one of the service's named consumers
+// ("offboarding_consumer" or "catalog_consumer").
+func NewProcessedEventsRepository(pool *pgcommon.Pool, consumerName string) *ProcessedEventsRepository {
+	return &ProcessedEventsRepository{pool: pool, consumerName: consumerName}
 }
 
 // IsProcessed reports whether eventID has already been recorded as
@@ -43,7 +45,7 @@ func (r *ProcessedEventsRepository) IsProcessed(ctx context.Context, eventID uui
 	err := withPool(ctx, r.pool, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx,
 			`SELECT EXISTS (SELECT 1 FROM processed_events WHERE event_id = $1 AND consumer = $2)`,
-			eventID, consumerName,
+			eventID, r.consumerName,
 		).Scan(&exists)
 	})
 	if err != nil {
@@ -62,7 +64,7 @@ func (r *ProcessedEventsRepository) MarkProcessed(ctx context.Context, eventID u
 			INSERT INTO processed_events (event_id, consumer)
 			VALUES ($1, $2)
 			ON CONFLICT (event_id, consumer) DO NOTHING`,
-			eventID, consumerName,
+			eventID, r.consumerName,
 		)
 		return err
 	})

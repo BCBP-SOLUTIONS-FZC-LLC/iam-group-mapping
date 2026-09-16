@@ -6,14 +6,12 @@ info:
     Event contract for the Group Mapping & JIT Config Service.
 
     This service is **receive-only** on the event bus: it consumes exactly
-    one event type, `TenantMembershipsPurged`, and publishes **zero** events.
-    There is no outbox table and no SNS/EventBridge producer in this
-    service — its entire event-driven footprint is the single consumer
-    operation defined below.
+    two event types and publishes **zero** events. There is no outbox table
+    and no SNS/EventBridge producer in this service.
 
     ## Consumer behavior
 
-    On receipt of a `TenantMembershipsPurged` event, the service:
+    **`TenantMembershipsPurged`** (tenant-lifecycle-groupmap-q):
 
       1. Deletes all rows scoped to the event's `tenant_id` from
          `group_dept_role_mappings`, `group_tenant_role_mappings`, and
@@ -22,9 +20,13 @@ info:
          (8-day retention) to guarantee idempotent, dedup-safe processing
          if the same event is redelivered.
 
-    This consumption is the **only** event-driven behavior in the
-    service — no other inbound event types are handled, and no outbound
-    events are ever published.
+    **`DepartmentCatalogChanged`** (catalog-groupmap-q):
+
+      1. Immediately evicts `gm:departments` and `gm:departments:stale`
+         from Valkey so GM-4 validation reflects the catalog change in
+         <1 second rather than waiting for the primary TTL (~11 min).
+      2. Records the event's `id` in `processed_events` for dedup under
+         the `catalog_consumer` key partition.
 
     ## Delivery semantics
 
@@ -112,9 +114,8 @@ info:
         - "Record id in processed_events (8-day retention) for idempotency/dedup"
       publishes_events: false
       note: >-
-        This is the ONLY event-driven behavior in the service. The service
-        never publishes any event, under any circumstance (no outbox, no
-        SNS/EventBridge producer).
+        The service never publishes any event, under any circumstance (no outbox,
+        no SNS/EventBridge producer).
       retry_and_dlq: >-
         At-least-once redelivery; maxReceiveCount=5 before DLQ routing;
         WithDeadLetterHandler is observability-only (never acks on our
@@ -123,8 +124,23 @@ info:
       replay: >-
         No event store, no outbox — SQS/DLQ redrive (8-day window) is the
         only replay path. Past that window, recovery is a direct re-run
-        of the tenant-scoped DELETE, not an event replay. See "Replay &
-        recovery" above.
+        of the tenant-scoped DELETE, not an event replay.
+    DepartmentCatalogChanged:
+      on_receipt:
+        - "Evict gm:departments from Valkey (primary key)"
+        - "Evict gm:departments:stale from Valkey (stale-if-error fallback)"
+        - "Record id in processed_events under catalog_consumer partition for dedup"
+      publishes_events: false
+      note: >-
+        Plain CloudEvents 1.0 JSON — no Glue wire-format header. Do NOT call
+        stripGlueHeader(). env.TenantID is empty (global, non-tenant-scoped
+        event). Only env.ID (idempotency key) and env.Type are used by the
+        consumer; the data payload is intentionally not read.
+      retry_and_dlq: >-
+        At-least-once redelivery; maxReceiveCount=5 before DLQ routing.
+        Cache invalidation is idempotent — clearing gm:departments twice
+        is always safe. A missed delivery self-heals within the primary
+        TTL (~11 min) configured via CATALOG_DEPARTMENTS_CACHE_TTL_SECONDS.
 
 defaultContentType: application/json
 
@@ -154,6 +170,26 @@ servers:
     security:
       - $ref: '#/components/securitySchemes/iamRole'
 
+  catalogGroupmapQueue:
+    host: sqs.amazonaws.com
+    protocol: sqs
+    description: >-
+      AWS SQS queue `catalog-groupmap-q`, subscribed to SNS topic
+      `iam-catalog-events` with filter policy
+      `{ "EventType": ["DepartmentCatalogChanged"] }`. Provisioned by
+      platform Terraform (no infra change needed — queue already exists).
+      A companion dead-letter queue (`catalog-groupmap-q-dlq`) receives
+      messages after `maxReceiveCount=5` failed attempts. The pod's IRSA
+      role is scoped to sqs:ReceiveMessage, sqs:DeleteMessage,
+      sqs:GetQueueAttributes, and sqs:ChangeMessageVisibility on this
+      queue's ARN (deploy/iam/policy.json). Messages are plain CloudEvents
+      1.0 JSON — no Glue wire-format header.
+    bindings:
+      sqs:
+        queueUrl: "https://sqs.us-east-1.amazonaws.com/000000000000/catalog-groupmap-q"
+    security:
+      - $ref: '#/components/securitySchemes/iamRole'
+
 channels:
   tenant-lifecycle-groupmap-q:
     address: tenant-lifecycle-groupmap-q
@@ -177,7 +213,66 @@ channels:
           maxReceiveCount: 5
           retentionPeriodSeconds: 691200
 
+  catalog-groupmap-q:
+    address: catalog-groupmap-q
+    title: Catalog change events (group-mapping consumer)
+    description: >-
+      Inbound-only channel over which this service receives catalog
+      department change notifications from `iam-catalog-admin` via SNS
+      `iam-catalog-events`. Carries exactly one message type,
+      `DepartmentCatalogChanged`. Messages are plain CloudEvents 1.0 JSON —
+      no Glue wire-format header.
+    servers:
+      - $ref: "#/servers/catalogGroupmapQueue"
+    messages:
+      DepartmentCatalogChanged:
+        $ref: "#/components/messages/DepartmentCatalogChanged"
+    bindings:
+      sqs:
+        queue:
+          name: catalog-groupmap-q
+          fifoQueue: false
+        deadLetterQueue:
+          name: catalog-groupmap-q-dlq
+          maxReceiveCount: 5
+          retentionPeriodSeconds: 345600
+
 operations:
+  receiveDepartmentCatalogChanged:
+    action: receive
+    channel:
+      $ref: "#/channels/catalog-groupmap-q"
+    tags:
+      - $ref: '#/components/tags/consumed'
+    title: Receive DepartmentCatalogChanged
+    summary: >-
+      Consume a DepartmentCatalogChanged event and immediately clear the
+      gm:departments cache so GM-4 validation reflects the change in <1 second.
+    description: >-
+      Receives a `DepartmentCatalogChanged` event from `catalog-groupmap-q`
+      and, if `id` has not already been recorded under the `catalog_consumer`
+      key in `processed_events`, evicts `gm:departments` and
+      `gm:departments:stale` from Valkey, then records the `id` for dedup.
+
+      Processing order (`catalog_consumer.go`):
+        1. Reject (log + ack as a no-op) any event whose `type` is set and
+           is not `DepartmentCatalogChanged`.
+        2. Parse and validate `id` as a non-nil UUID; an invalid envelope
+           is a processing error (left on queue for redelivery).
+        3. Check `processed_events` for `id` under the `catalog_consumer`
+           partition — a duplicate delivery acks immediately.
+        4. Call `cache.InvalidateDepartments()` — deletes both
+           `gm:departments` and `gm:departments:stale` in one pipeline call.
+        5. Record `id` in `processed_events` only after the invalidation
+           fully succeeds.
+
+      Important: do NOT call `stripGlueHeader()` on this message — catalog-admin
+      publishes plain CloudEvents 1.0 JSON with no Glue wire-format header.
+      `env.TenantID` is intentionally empty; this is a global, non-tenant-scoped
+      catalog event.
+    messages:
+      - $ref: "#/channels/catalog-groupmap-q/messages/DepartmentCatalogChanged"
+
   receiveTenantMembershipsPurged:
     action: receive
     channel:
@@ -225,16 +320,15 @@ components:
       description: |
         This service is a pure consumer, never a producer, of the tagged
         message/operation. Canonical schema ownership sits with the
-        producing service — iam-org-membership ("Core"), which emits
-        `TenantMembershipsPurged` on `iam.membership.events` as its own
-        tenant-scoped cascade-delete relay. This is a distinct event from,
-        and not a re-emission of, Realm Provisioner's own `TenantOffboarded`
-        event (which Core only consumes internally, on `iam.tenant.events`,
-        for its own purposes) — everything tagged `consumed` here is
-        this service's consumer-side documentation, kept in sync with
-        upstream, not the source of truth for it. GM-EVT-5/GM-EVT-1
-        (LLD §7.5): this service's asyncapi.yaml declares exactly one
-        `receive` operation and zero `send` operations.
+        producing service. This service declares exactly two `receive`
+        operations and zero `send` operations (GM-EVT-1, LLD §7.5):
+
+        - `TenantMembershipsPurged` — owned by iam-org-membership ("Core"),
+          emitted on `iam.membership.events`. Consumer-side documentation
+          only; kept in sync with upstream.
+        - `DepartmentCatalogChanged` — owned by iam-catalog-admin, emitted
+          on `iam-catalog-events` (SNS). Consumer-side documentation only;
+          schema source of truth is catalog-admin's own asyncapi.yaml.
     published:
       name: published
       description: >-
@@ -273,6 +367,40 @@ components:
         offboarding_consumer.go decodes it directly.
 
   messages:
+    DepartmentCatalogChanged:
+      name: DepartmentCatalogChanged
+      title: Department Catalog Changed
+      summary: >-
+        A department in the global catalog was created, renamed, or retired.
+        On receipt this service clears gm:departments and gm:departments:stale.
+      tags:
+        - $ref: '#/components/tags/consumed'
+      contentType: application/json
+      description: >-
+        Plain CloudEvents 1.0 JSON published by iam-catalog-admin to
+        iam-catalog-events (SNS), then fan-out to catalog-groupmap-q (SQS).
+        No Glue wire-format header — consumers decode the body directly.
+        This service only reads `id` (dedup key) and `type` (event guard);
+        the `data` payload (department_id, code, change_type) is not parsed.
+        Schema source of truth: catalog-admin/api/asyncapi.yaml.
+      payload:
+        $ref: "#/components/schemas/DepartmentCatalogChangedPayload"
+      examples:
+        - name: DepartmentRetiredExample
+          summary: An operator retired a department.
+          payload:
+            id: "550e8400-e29b-41d4-a716-446655440000"
+            type: "DepartmentCatalogChanged"
+            source: "iam-catalog-admin"
+            specversion: "1.0"
+            datacontenttype: "application/json"
+            time: "2026-09-16T10:30:00Z"
+            subject: "departments"
+            data:
+              department_id: "d1e2f3a4-b5c6-7890-abcd-ef1234567890"
+              code: "ENGINEERING"
+              change_type: "retired"
+
     TenantMembershipsPurged:
       name: TenantMembershipsPurged
       title: Tenant Memberships Purged
@@ -322,6 +450,58 @@ components:
         # it; there is no CI check that will surface it automatically.
 
   schemas:
+    DepartmentCatalogChangedPayload:
+      type: object
+      description: >-
+        CloudEvents 1.0 envelope published by iam-catalog-admin.
+        This consumer reads only `id` (dedup key) and `type` (event guard) —
+        the `data` payload is never parsed. `tenant_id` is absent; this is a
+        global, non-tenant-scoped event. Schema source of truth: catalog-admin.
+      required:
+        - id
+        - type
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: >-
+            UUID uniquely identifying this event occurrence, generated by
+            iam-catalog-admin at publish time. Used as the idempotency/dedup
+            key against `processed_events` (catalog_consumer partition).
+          examples: ["550e8400-e29b-41d4-a716-446655440000"]
+        type:
+          type: string
+          const: DepartmentCatalogChanged
+          description: CloudEvents event type discriminator.
+        source:
+          type: string
+          description: Identifier of the event producer. Expected "iam-catalog-admin".
+        specversion:
+          type: string
+          description: CloudEvents specification version.
+        time:
+          type: string
+          format: date-time
+          description: UTC time the event was published.
+        subject:
+          type: string
+          description: Always "departments" for this event type.
+        data:
+          type: object
+          description: >-
+            Payload describing which department changed and how. This consumer
+            never reads it — a cache clear is safe for any change_type.
+          properties:
+            department_id:
+              type: string
+              format: uuid
+            code:
+              type: string
+            change_type:
+              type: string
+              enum: [created, renamed, retired]
+      additionalProperties: true
+
     TenantMembershipsPurgedPayload:
       type: object
       description: >-

@@ -173,6 +173,19 @@ func (c *Cache) SetMappings(ctx context.Context, tenantID uuid.UUID, snapshot do
 	return nil
 }
 
+// InvalidateDepartments evicts gm:departments and gm:departments:stale in
+// one pipeline call. Called by CatalogConsumer on DepartmentCatalogChanged
+// receipt so GM-4 validation reflects a catalog write in <1 second.
+func (c *Cache) InvalidateDepartments(ctx context.Context) error {
+	pipe := c.client.Pipeline()
+	pipe.Del(ctx, departmentsKey)
+	pipe.Del(ctx, departmentsStaleKey)
+	if _, err := pipe.Exec(ctx); err != nil {
+		return fmt.Errorf("valkey: invalidate departments: %w", err)
+	}
+	return nil
+}
+
 // InvalidateMappings evicts the gm:mappings:{tenant}:local entry. Called by
 // the service layer after every successful GM-2/GM-4/GM-5 write and after
 // the tenant offboarding cascade.

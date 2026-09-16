@@ -55,6 +55,7 @@ func (f *cacheAdapter) GetMappings(context.Context, uuid.UUID) (domain.GroupReso
 func (f *cacheAdapter) SetMappings(context.Context, uuid.UUID, domain.GroupResolution) error {
 	return nil
 }
+func (f *cacheAdapter) InvalidateDepartments(context.Context) error         { return nil }
 func (f *cacheAdapter) InvalidateMappings(context.Context, uuid.UUID) error { return nil }
 func (f *cacheAdapter) GetDepartmentsStale(context.Context) ([]domain.DepartmentValidity, bool, error) {
 	return nil, false, nil

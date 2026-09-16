@@ -15,6 +15,19 @@
       ]
     },
     {
+      "Sid": "ConsumeCatalogGroupmapQueue",
+      "Effect": "Allow",
+      "Action": [
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage",
+        "sqs:GetQueueAttributes",
+        "sqs:ChangeMessageVisibility"
+      ],
+      "Resource": [
+        "${catalog_groupmap_queue_arn}"
+      ]
+    },
+    {
       "Sid": "CloudWatchLogs",
       "Effect": "Allow",
       "Action": [

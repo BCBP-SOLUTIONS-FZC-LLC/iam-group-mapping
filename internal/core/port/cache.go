@@ -31,6 +31,12 @@ type Cache interface {
 	GetDepartmentsStale(ctx context.Context) ([]domain.DepartmentValidity, bool, error)
 	SetDepartmentsStale(ctx context.Context, departments []domain.DepartmentValidity) error
 
+	// InvalidateDepartments evicts both gm:departments and the stale-if-error
+	// fallback (gm:departments:stale). Called by CatalogConsumer on receipt of
+	// DepartmentCatalogChanged so downstream GM-4 validation reflects catalog
+	// writes in <1 second rather than waiting for the primary TTL (600s).
+	InvalidateDepartments(ctx context.Context) error
+
 	GetMappings(ctx context.Context, tenantID uuid.UUID) (domain.GroupResolution, bool, error)
 	SetMappings(ctx context.Context, tenantID uuid.UUID, snapshot domain.GroupResolution) error
 	InvalidateMappings(ctx context.Context, tenantID uuid.UUID) error

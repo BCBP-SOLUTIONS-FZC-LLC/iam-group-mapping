@@ -26,9 +26,10 @@ type config struct {
 	CatalogDepartmentsCacheTTL time.Duration
 	CatalogDepartmentsStaleTTL time.Duration
 
-	SQSQueueURL    string
-	AWSRegion      string
-	AWSEndpointURL string
+	SQSQueueURL        string
+	CatalogSQSQueueURL string
+	AWSRegion          string
+	AWSEndpointURL     string
 
 	Environment string
 
@@ -48,6 +49,7 @@ func loadConfig() (config, error) {
 		CatalogDepartmentsCacheTTL:     time.Duration(getEnvInt("CATALOG_DEPARTMENTS_CACHE_TTL_SECONDS", 600)) * time.Second,
 		CatalogDepartmentsStaleTTL:     time.Duration(getEnvInt("CATALOG_DEPARTMENTS_STALE_TTL_SECONDS", 86400)) * time.Second,
 		SQSQueueURL:                    os.Getenv("SQS_QUEUE_URL"),
+		CatalogSQSQueueURL:             os.Getenv("CATALOG_SQS_QUEUE_URL"),
 		AWSRegion:                      getEnv("AWS_REGION", "us-east-1"),
 		AWSEndpointURL:                 os.Getenv("AWS_ENDPOINT_URL"),
 		Environment:                    getEnv("ENVIRONMENT", "production"),
@@ -61,6 +63,9 @@ func loadConfig() (config, error) {
 	}
 	if cfg.SQSQueueURL == "" {
 		return config{}, fmt.Errorf("SQS_QUEUE_URL is required")
+	}
+	if cfg.CatalogSQSQueueURL == "" {
+		return config{}, fmt.Errorf("CATALOG_SQS_QUEUE_URL is required")
 	}
 
 	return cfg, nil

@@ -1,9 +1,13 @@
-// Package consumer implements the inbound adapter for this service's ONLY
-// event-driven behavior: consuming TenantMembershipsPurged from
-// tenant-lifecycle-groupmap-q and cascading the deletion of every mapping
-// owned by that tenant. This service publishes zero events — there is no
-// outbox, no SNS producer, and no glue registration anywhere in this
-// codebase.
+// Package consumer implements the inbound adapters for this service's two
+// event-driven behaviors:
+//   - OffboardingConsumer: consumes TenantMembershipsPurged from
+//     tenant-lifecycle-groupmap-q and cascades deletion of a tenant's mappings.
+//   - CatalogConsumer: consumes DepartmentCatalogChanged from catalog-groupmap-q
+//     and immediately clears gm:departments so GM-4 validation reflects catalog
+//     writes in <1 second rather than waiting for the TTL.
+//
+// This service publishes zero events — there is no outbox, no SNS producer,
+// and no glue registration anywhere in this codebase.
 //
 // TenantMembershipsPurged is iam-org-membership's tenant-scoped cascade
 // signal on iam.membership.events (renamed from TenantOffboarded so it no
@@ -38,6 +42,7 @@ import (
 // the processedEventRetention constant and CleanupExpired call in
 // cmd/group-mapping/main.go, not here at MarkProcessed time.
 
+const offboardingConsumerName = "offboarding_consumer"
 const tenantMembershipsPurgedEventType = "TenantMembershipsPurged"
 
 // glueHeaderSize is the fixed length of the AWS Glue Schema Registry
@@ -108,7 +113,7 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 	defer span.End()
 
 	if env.Type != "" && env.Type != tenantMembershipsPurgedEventType {
-		return ackUnknown(ctx, c.idempotency, c.metrics, c.logger, env)
+		return ackUnknown(ctx, c.idempotency, c.metrics, c.logger, offboardingConsumerName, env)
 	}
 
 	// Gap-15 fix: strip Glue wire-format header if present so this consumer
@@ -124,7 +129,7 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 		return fmt.Errorf("offboardingconsumer: envelope %s has invalid or missing tenant_id %q", env.ID, env.TenantID)
 	}
 
-	processed, err := skipDuplicate(ctx, c.idempotency, c.metrics, eventID)
+	processed, err := skipDuplicate(ctx, c.idempotency, c.metrics, offboardingConsumerName, eventID)
 	if err != nil {
 		return fmt.Errorf("offboardingconsumer: check idempotency for event %s: %w", eventID, err)
 	}

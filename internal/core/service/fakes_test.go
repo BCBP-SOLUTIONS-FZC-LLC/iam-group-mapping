@@ -246,6 +246,7 @@ func (f *fakeCache) InvalidateMappings(_ context.Context, tenantID uuid.UUID) er
 	return nil
 }
 
+func (f *fakeCache) InvalidateDepartments(_ context.Context) error { return nil }
 func (f *fakeCache) GetDepartmentsStale(_ context.Context) ([]domain.DepartmentValidity, bool, error) {
 	return nil, false, nil
 }
