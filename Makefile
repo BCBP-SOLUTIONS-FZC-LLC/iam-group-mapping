@@ -128,7 +128,7 @@ help:
 	@echo "  make ci              - tidy + fmt-check + vet + lint + metrics-check + test-ci + build"
 	@echo "  make docker-build    - build the container image (IMAGE=repo:tag to override)"
 	@echo "  make docker-push     - push the container image"
-	@echo "  make docker-up       - start local Postgres + Valkey + LocalStack (for \`make run\` against a live stack)"
+	@echo "  make docker-up       - start local Postgres + Valkey + Floci (for \`make run\` against a live stack)"
 	@echo "  make docker-down     - stop containers started by docker-up/compose-up"
 	@echo "  make compose-up      - start the full local dev stack (postgres, valkey, service — migrations run in-process at startup)"
 	@echo "  make compose-down    - stop and remove the local dev stack, including volumes"
@@ -267,7 +267,7 @@ docker-push: docker-build
 	docker push $(IMAGE)
 
 docker-up:
-	docker compose up -d postgres valkey localstack
+	docker compose up -d postgres valkey floci
 
 docker-down:
 	docker compose down

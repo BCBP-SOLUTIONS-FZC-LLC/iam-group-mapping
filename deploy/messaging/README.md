@@ -40,7 +40,7 @@ This queue is subscribed to `iam-catalog-events` (SNS) with filter policy
 
 | Source Topic | Event Type | Status |
 |---|---|---|
-| `iam-catalog-events` | `DepartmentCatalogChanged` | ✅ **Already provisioned** |
+| `iam-catalog-events` | `DepartmentCatalogChanged` | ❌ **Gap B — Infra must apply `iam-catalog-admin/deploy/messaging/sns_infrastructure.tf.example`** |
 
 `iam-catalog-events` is owned by `iam-catalog-admin`. When an operator creates,
 renames, or retires a department via the catalog admin API (CAT-1/CAT-2),

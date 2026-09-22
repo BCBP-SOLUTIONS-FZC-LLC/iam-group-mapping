@@ -271,7 +271,9 @@ operations:
       `env.TenantID` is intentionally empty; this is a global, non-tenant-scoped
       catalog event.
     messages:
-      - $ref: "#/channels/catalog-groupmap-q/messages/DepartmentCatalogChanged"
+      - $ref: "#/channels/
+      
+      /messages/DepartmentCatalogChanged"
 
   receiveTenantMembershipsPurged:
     action: receive

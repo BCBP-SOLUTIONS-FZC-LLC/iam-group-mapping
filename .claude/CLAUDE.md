@@ -19,7 +19,7 @@ This file provides guidance to Claude Code when working with the **Group Mapping
 
 ```bash
 make setup             # Copy .env.example -> .env, install .githooks/pre-commit (run once before anything else)
-make docker-up         # Start PostgreSQL + Valkey + LocalStack (Docker required)
+make docker-up         # Start PostgreSQL + Valkey + Floci (Docker required)
 make docker-down       # Stop containers
 make compose-up        # Full stack incl. the service itself, built fresh
 make compose-down      # Full stack down, drops volumes too
@@ -58,7 +58,7 @@ go test ./test/rls/... -tags=rls -run TestRLS_NoGUCLeakageAcrossPooledConnection
 
 **Coverage note:** CI enforces a statement-coverage gate of **≥ 95%** on the merged `coverage.out` (`.github/scripts/coverage-gate.sh`); actual merged coverage is ~97.7–97.8%. Ratchet the gate up over time, never down. `COVER_PKG_LIST` is computed dynamically via `go list ./internal/...`.
 
-**Testcontainers note:** integration/RLS/e2e tests spin up real Postgres + Valkey (+ LocalStack SQS for e2e) via `testcontainers-go`. Docker must be running; `TESTCONTAINERS_RYUK_DISABLED=true` is set in CI.
+**Testcontainers note:** integration/RLS/e2e tests spin up real Postgres + Valkey via `testcontainers-go`. Docker must be running; `TESTCONTAINERS_RYUK_DISABLED=true` is set in CI.
 
 **Tool directive note:** `golangci-lint`, `swag`, and `govulncheck` are declared as `tool` entries in `go.mod` and invoked via `go tool <name>` — no separate install needed.
 
@@ -140,7 +140,7 @@ iam-group-mapping/
 │   │   └── mermaid/                   # layer-model, package-dependencies, request-flow, reconcile-write-flow, event-consumer-flow, cache-strategy, rls-guc-flow, observability-stack (.mmd)
 │   └── lld/iam-lld-group-mapping-jit-config-service.md   # the approved Low-Level Design document
 ├── scripts/                           # local dev + build tooling (no governance logic)
-│   ├── init-localstack.sh             # provisions the SQS queue + DLQ in LocalStack for local dev
+│   ├── init-floci.sh                  # provisions both SQS queues + DLQs in Floci for local dev
 │   ├── merge_coverage.py              # merges unit/integration/rls coverage profiles
 │   └── patch-swagger-extensions.py    # post-processes generated swagger.json/yaml
 ├── deploy/

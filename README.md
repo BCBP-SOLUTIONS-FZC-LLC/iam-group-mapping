@@ -163,7 +163,7 @@ There is **no CronJob** in this service's Helm chart. The only periodic work —
 ### Prerequisites
 
 - Go 1.26.6+ (matches `go.mod`)
-- Docker (required for Postgres/Valkey integration+RLS tests via `testcontainers-go`, and for LocalStack SQS emulation)
+- Docker (required for Postgres/Valkey integration+RLS tests via `testcontainers-go`, and for Floci SQS emulation)
 - `golangci-lint`, `swag`, and `govulncheck` are managed as Go tools — no separate install needed
 
 ### Setup
@@ -172,7 +172,7 @@ There is **no CronJob** in this service's Helm chart. The only periodic work —
 git clone <this-repo>
 cd iam-group-mapping
 make setup       # copies .env.example -> .env, installs .githooks/pre-commit
-make docker-up   # start PostgreSQL + Valkey + LocalStack
+make docker-up   # start PostgreSQL + Valkey + Floci
 make run          # start the service on :8080 (sources .env automatically;
                   # migrations run in-process at startup, see "Migrations" below)
 ```
@@ -235,12 +235,12 @@ This service is **receive-only** — there is no outbox and nothing to publish, 
 make docker-up
 ```
 
-`scripts/init-localstack.sh` runs automatically and provisions `tenant-lifecycle-groupmap-q` plus its DLQ (`maxReceiveCount=5`) — `SERVICES=sqs` only, since this service never publishes and Glue Schema Registry (Pro-only) is unused here.
+`scripts/init-floci.sh` runs automatically and provisions `tenant-lifecycle-groupmap-q` and `catalog-groupmap-q`, each with a DLQ (`maxReceiveCount=5`). This service is receive-only and publishes nothing, so no SNS topic or Glue registry is created.
 
-### Step 2 — Verify the queue exists
+### Step 2 — Verify the queues exist
 
 ```bash
-docker compose exec localstack awslocal sqs list-queues --region us-east-1
+docker compose exec floci aws --region ap-south-1 sqs list-queues
 ```
 
 ### Step 3 — Send a message and watch the cascade
@@ -248,7 +248,7 @@ docker compose exec localstack awslocal sqs list-queues --region us-east-1
 ```bash
 make run
 # in another shell:
-docker compose exec localstack awslocal sqs send-message \
+docker compose exec floci aws --region ap-south-1 sqs send-message \
   --queue-url http://localhost:4566/000000000000/tenant-lifecycle-groupmap-q \
   --message-body '{"id":"018f4c3e-a1b2-7000-9d3e-4f8c1a2b3d4e","type":"TenantMembershipsPurged","source":"iam-org-membership","specversion":"1","tenant_id":"<tenant-uuid>","time":"2026-08-14T03:15:00Z","data":{"tenant_id":"<tenant-uuid>"}}'
 ```
@@ -313,8 +313,8 @@ make cover-func    # per-function coverage summary
 | `CATALOG_SERVICE_BASE_URL` | Yes | — | Catalog Service base URL (GM-4 department validation) |
 | `SQS_QUEUE_URL` | Yes | — | `tenant-lifecycle-groupmap-q` URL |
 | `AWS_REGION` | No | `us-east-1` | AWS region for the SQS client |
-| `AWS_ENDPOINT_URL` | No | — | Override for LocalStack in local dev |
-| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | No | — | Static creds for LocalStack; production uses IRSA (see `deploy/iam/`) |
+| `AWS_ENDPOINT_URL` | No | — | Override for Floci in local dev |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | No | — | Static creds for Floci; production uses IRSA (see `deploy/iam/`) |
 | `CONSUMER_CONCURRENCY` | No | `4` | SQS consumer goroutine concurrency |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | No | — | OTLP/gRPC trace export target (bare `host:port`, no scheme); metrics are scraped via Prometheus, not exported here |
 | `OTEL_EXPORTER_OTLP_INSECURE` | No | `false` outside `APP_ENV=dev` | Set `true` for a plaintext (non-TLS) collector |
@@ -373,20 +373,21 @@ Since this service has never been deployed, the schema is one consolidated `0001
 ## Docker
 
 ```bash
-make docker-up     # start Postgres + Valkey + LocalStack
+make docker-up     # start Postgres + Valkey + Floci
 make build           # compile bin/group-mapping
 make run             # run against the local stack, sourcing .env (migrations run in-process at startup)
 ```
 
 ### What the bundled `docker-compose.yml` starts
 
-`make docker-up` only starts `postgres`/`valkey`/`localstack`, not `group-mapping` itself — local dev typically still runs the service via `make run` for fast rebuilds:
+`make docker-up` only starts `postgres`/`valkey`/`floci`, not `group-mapping` itself — local dev typically still runs the service via `make run` for fast rebuilds:
 
 | Container | Image | Host port(s) | Purpose |
 |---|---|---|---|
 | `postgres` | `postgres:16-alpine` | `5535 → 5432` | Primary store (offset from sibling services' ports so stacks can coexist) |
 | `valkey` | `valkey/valkey:7-alpine` | `6379` | Advisory cache |
-| `localstack` | `localstack/localstack:4.4.0` | `4568 → 4566` | SQS only (`SERVICES: sqs`) — no SNS, since this service publishes zero events; Glue Schema Registry (Pro-only) is unused |
+| `floci` | `floci/floci:2.1.0-compat` | `4568 → 4566` | SQS emulation — no SNS/Glue, since this service publishes zero events |
+| `floci-ui` | `floci/floci-ui:0.5.0` | `4500` | Web console for browsing SQS queues at http://localhost:4500 |
 | `group-mapping` | built from local `Dockerfile` | `8080` (HTTP), `9090` (metrics) | The service itself, only via `make compose-up`, not `make docker-up` |
 
 To run the whole stack containerized, including the service itself:

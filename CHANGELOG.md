@@ -30,6 +30,15 @@ everything to date lives here under `[Unreleased]`.
 - `preStop` lifecycle hook in the Helm `deployment.yaml`.
 
 ### Changed
+- Replaced LocalStack Community (`localstack/localstack:4.4.0`) with Floci
+  (`floci/floci:2.1.0-compat`) in `docker-compose.yml` — open-source
+  drop-in replacement that removes the Pro-tier dependency and aligns the
+  local dev stack with sibling IAM services. `scripts/init-localstack.sh`
+  replaced by `scripts/init-floci.sh` (uses the plain `aws` CLI instead of
+  `awslocal`; region standardised to `ap-south-1`; credentials changed from
+  `localstack`/`localstack` to `test`/`test`). A `floci-ui` sidecar
+  (`:4500`) is added for queue browsing. No behavior change — SQS API is
+  identical; production never used LocalStack.
 - Bumped direct dependencies to latest: `jackc/pgx/v5` v5.10.0 → v5.11.0,
   `prometheus/client_model` v0.6.2 → v0.6.3, `go.opentelemetry.io/otel`(`/trace`)
   v1.45.0 → v1.46.0, `golang.org/x/sync` v0.22.0 → v0.23.0, and the

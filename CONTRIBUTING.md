@@ -5,7 +5,7 @@ This is an internal IAM microservice for the XpertPMS platform. This guide cover
 ## Prerequisites
 
 - Go 1.26.6+ (matches `go.mod`)
-- Docker (required for PostgreSQL + Valkey integration/RLS tests via `testcontainers-go`, and for LocalStack SQS emulation)
+- Docker (required for PostgreSQL + Valkey integration/RLS tests via `testcontainers-go`, and for Floci SQS emulation)
 - `golangci-lint`, `swag`, and `govulncheck` are managed as Go tools (`go.mod`'s `tool` directive) — no separate install needed
 - No private-registry credentials needed: `third_party/platform-*` are vendored stand-ins consumed via `replace` directives in `go.mod`, not fetched over the network
 
@@ -16,7 +16,7 @@ git clone <this-repo>
 cd iam-group-mapping
 make setup          # copies .env.example -> .env, installs .githooks/pre-commit
 make tidy            # go mod tidy
-make docker-up       # start PostgreSQL + Valkey + LocalStack
+make docker-up       # start PostgreSQL + Valkey + Floci
 make lint             # verify the linter passes
 make test             # run all tests (requires Docker)
 make run              # start the server on :8080 — migrations run in-process at startup

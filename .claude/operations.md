@@ -68,7 +68,7 @@ All six are plain `prometheus.CounterVec`/`GaugeVec` collectors registered direc
 | `DOCS_ENABLED` | `false` | Exposes the docs surface when `ENVIRONMENT=production` (always on otherwise) |
 | `DOCS_AUTH_TOKEN` | `""` | If set (and in production), requires `Authorization: Bearer <token>` on all docs routes |
 
-Not read by Go code, but present in `.env.example` for infra tooling: `AWS_ENDPOINT_URL` (LocalStack override), `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` (dummy LocalStack creds). `ProcessedEventsCleanupInterval` is hard-coded to `time.Hour` in `main.go`, not env-driven. **No `SQS_DLQ_URL` exists** — the DLQ is configured entirely via the source queue's SQS redrive policy, not by this service.
+Not read by Go code, but present in `.env.example` for infra tooling: `AWS_ENDPOINT_URL` (Floci override), `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` (static Floci creds). `ProcessedEventsCleanupInterval` is hard-coded to `time.Hour` in `main.go`, not env-driven. **No `SQS_DLQ_URL` exists** — the DLQ is configured entirely via the source queue's SQS redrive policy, not by this service.
 
 See `.env.example` for the full list.
 
@@ -98,7 +98,7 @@ GitHub Actions (`.github/workflows/`):
 
 **`Dockerfile`** — builder `golang:1.26.6-bookworm` (digest-pinned), sets `GOPRIVATE`/`GONOSUMDB` for `BCBP-SOLUTIONS-FZC-LLC/*`, uses a `go_private_token` **build secret** (a GitHub PAT, used transiently to rewrite git URL insteadOf, never baked into a layer) — the build fails if the secret is missing. `CGO_ENABLED=0`, `-trimpath -ldflags="-s -w -X main.buildVersion=..."`. Runtime: `gcr.io/distroless/static-debian12:nonroot` (digest-pinned) — no shell, bundled CA certs, preconfigured `nonroot` uid/gid 65532. `EXPOSE 8080 9090`. `make pin-base-images` maintains `.docker-digests`; CI rejects any un-pinned `FROM`.
 
-**`docker-compose.yml`** (local dev only) — `postgres` (16-alpine), `valkey` (7-alpine), `localstack` (`SERVICES: sqs` only — no SNS/Glue, since this service publishes nothing), `group-mapping` (built locally, depends on the three infra services being healthy; applies its own migrations in-process at startup — no separate `migrate` service).
+**`docker-compose.yml`** (local dev only) — `postgres` (16-alpine), `valkey` (7-alpine), `floci` (`floci/floci:2.1.0-compat` — SQS only; no SNS/Glue, since this service publishes nothing), `floci-ui` (web console at :4500), `group-mapping` (built locally, depends on the four infra services being healthy; applies its own migrations in-process at startup — no separate `migrate` service).
 
 **`deploy/` directory:**
 - `deploy/helm/group-mapping/` — full Helm chart: `deployment`, `service`, `serviceaccount`, `hpa` (CPU/memory always on, optional RPS-based), `pdb` (`minAvailable: 1`), `networkpolicy` (ingress restricted to the gateway namespace + monitoring namespace for `/metrics`), `servicemonitor`+`prometheusrule` (gated on `serviceMonitor.enabled`), `httproute`/`ingress`/`securitypolicy` (Gateway API `HTTPRoute` recommended; classic `Ingress` as fallback; `ingress.enabled: false` by default — normally reached only in-cluster), `secret` (renders from `secretValues` unless `existingSecret` is set). **No CronJob template** — this service has no reconciler binary, no scheduled batch job; the deployment topology is one pod running the HTTP API + in-process SQS consumer together.
