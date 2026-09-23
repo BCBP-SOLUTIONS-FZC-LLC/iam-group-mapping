@@ -138,7 +138,7 @@ Real private `github.com/BCBP-SOLUTIONS-FZC-LLC` Go modules: `platform-gincommon
 | Direction | Call | Notes |
 |---|---|---|
 | Org & Membership (I-10) → this | `POST /internal/tenants/:id/group-resolution` (GM-I1) | JIT resolution on a SAML/OIDC group-claim login. Fails open on Org & Membership's side — a resolution-call failure defers a login's *new* group grant, it never blocks the login itself |
-| Org & Membership → events → this | `TenantMembershipsPurged` on `tenant-lifecycle-groupmap-q` | Tenant offboarding — cascades a delete across all three mapping tables |
+| Org & Membership → events → this | `TenantMembershipsPurged` on `tenant-lifecycle-groupmap-q` | Tenant offboarding — cascades a delete across all three mapping tables. Core may publish it Glue-encoded (`dataschema` set); the consumer's registry-free `GlueDecoder` strips the header before `Handle` |
 
 Org & Membership is this service's **only** caller of any kind, and its **only** event producer. There is no other inbound relationship in this codebase.
 
@@ -267,7 +267,8 @@ docker compose exec postgres psql -U group_mapping -d group_mapping -c \
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Message never disappears from the queue | The consumer errored (check logs) — a non-nil error leaves the message for redelivery | Fix the underlying error; after `maxReceiveCount=5` the message moves to `tenant-lifecycle-groupmap-q-dlq` |
+| Message never disappears from the queue | The consumer errored (check logs) — a non-nil error leaves the message for redelivery | Fix the underlying error; on the 5th delivery `DeadLetterHandler` logs `message exhausted retries` and SQS then moves the message to `tenant-lifecycle-groupmap-q-dlq` |
+| A message with `dataschema` set always fails with a codec decode error | The consumer was built without `events.WithConsumerCodec(GlueDecoder{})` | Build the consumer with `consumer.Options(...)` — it includes the decoder |
 | Mappings still present after a successful-looking send | Wrong field names in `--message-body` (e.g. `event_id`/`event_type`/`occurred_at` instead of `id`/`type`/`tenant_id`/`time`) | `offboarding_consumer.go` validates `Type`/`ID`/`TenantID` up front and errors on a malformed envelope — check the container logs for the exact rejection |
 | Redelivering the same `id` re-runs the cascade | It shouldn't — this is exactly what `processed_events` prevents | Check `IsProcessed`/`MarkProcessed` ordering wasn't bypassed; see `TestHandle_DuplicateEvent_SkipsCascade` |
 

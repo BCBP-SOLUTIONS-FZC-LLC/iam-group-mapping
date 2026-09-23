@@ -267,11 +267,12 @@ The natural key per table (see `internal/adapter/outbound/postgres/migrations/00
 
 ## Event consumer flow
 
-This service is **receive-only** on the event bus: it consumes exactly one event type and publishes zero. There is no outbox table, no SNS/EventBridge producer, and no Glue schema registration anywhere in this codebase.
+This service is **receive-only** on the event bus: it consumes exactly one event type and publishes zero. There is no outbox table, no SNS/EventBridge producer, and no Glue schema registration anywhere in this codebase. The one Glue-aware piece is inbound: Core publishes `TenantMembershipsPurged` through its Glue codec when its registry is configured, and platform-events decodes `data` before `Handle` whenever `dataschema` is set, so the consumer carries a registry-free `GlueDecoder` (`internal/adapter/inbound/consumer/glue_decoder.go`) that strips the 18-byte header. The consumer's options live in `internal/adapter/inbound/consumer/options.go` (`Options`): `WithMaxReceiveCount(4)` + `DeadLetterHandler`, so the observability-only dead-letter log fires on the 5th and last delivery before SQS's own redrive.
 
 ```mermaid
 sequenceDiagram
     participant SQS as tenant-lifecycle-groupmap-q
+    participant PE as platform-events SQS consumer<br/>(consumer.Options)
     participant C as OffboardingConsumer
     participant Idem as processed_events
     participant SVC as OffboardingService
@@ -282,7 +283,15 @@ sequenceDiagram
 
     Note over SQS,DLQ: This service is receive-only on the event bus.<br/>It consumes exactly one event type and publishes zero — no outbox, no SNS producer.
 
-    SQS ->>+ C: TenantMembershipsPurged{id, type, tenant_id, time}
+    SQS ->>+ PE: TenantMembershipsPurged{id, type, tenant_id, time, data}
+    opt dataschema set (Core published through its Glue codec)
+        PE ->> PE: GlueDecoder.Decode — strip 18-byte header, no registry lookup<br/>(without WithConsumerCodec this decode fails and Handle never runs)
+    end
+    alt ApproximateReceiveCount > 4 (5th and last delivery)
+        PE ->> PE: DeadLetterHandler — log "exhausted retries", return error (never acks)
+        Note over PE,DLQ: SQS's RedrivePolicy (maxReceiveCount=5) then moves it to the DLQ
+    end
+    PE ->>+ C: Handle(env) — deliveries 1-4
     C ->> C: validate env.Type/env.ID (uuid)/env.TenantID (uuid) present
 
     C ->>+ Idem: IsProcessed(ctx, event_id)
@@ -313,10 +322,11 @@ sequenceDiagram
             C -->> SQS: nil (ack — message deleted)
         else cascade failed
             C -->> SQS: error (message stays on queue for redelivery)
-            Note over SQS,DLQ: after maxReceiveCount=5 failed attempts,<br/>SQS moves the message to the DLQ (8-day retention)
+            Note over SQS,DLQ: redelivered — Handle sees deliveries 1-4, DeadLetterHandler the 5th,<br/>then SQS moves the message to the DLQ (8-day retention)
         end
     end
     deactivate C
+    deactivate PE
 ```
 
 > Source: [`docs/architecture/mermaid/event-consumer-flow.mmd`](docs/architecture/mermaid/event-consumer-flow.mmd)
@@ -518,7 +528,8 @@ The actual concurrency control is the `SELECT ... FOR UPDATE` row lock taken ins
 | PostgreSQL | unreachable | `/readyz` returns 503; all reads/writes fail; RLS never bypassed even under connection errors |
 | Valkey | unreachable | GM-I1 resolution falls through to Postgres on every call (slower, still correct); GM-4 catalog validation falls through to a live Catalog Service call; writes proceed, cache invalidation is logged and swallowed |
 | Catalog Service | unreachable | GM-4 `PUT` fails closed with `ErrCatalogUnavailable` (503) if `gm:departments` is also cold — no write is applied without a validated department list |
-| SQS (`tenant-lifecycle-groupmap-q`) | consumer down or erroring | Messages redeliver (SQS visibility timeout) until `maxReceiveCount=5`, then move to the DLQ; no data loss, cascade delay only |
+| SQS (`tenant-lifecycle-groupmap-q`) | consumer down or erroring | Messages redeliver (SQS visibility timeout) until `maxReceiveCount=5`, then move to the DLQ — `DeadLetterHandler` logs the 5th delivery first (`WithMaxReceiveCount(4)`); no data loss, cascade delay only |
+| Producer (Core) publishing Glue-encoded | `dataschema` set, `data` = base64 Glue wire format | The consumer's `GlueDecoder` (`events.WithConsumerCodec`) strips the header before `Handle` — no registry lookup, no AWS permission. Without it every such message would fail decode and land in the DLQ with the cascade never run |
 | This service, entirely down | — | No other service is blocked: nothing publishes to this service, and the only caller of GM-I1 (JIT resolution) is on a login-time path, not every request |
 
 ## Key invariants

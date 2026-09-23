@@ -62,6 +62,22 @@ everything to date lives here under `[Unreleased]`.
   `deploy/monitoring/app-alerts.yml`.
 
 ### Fixed
+- **Glue-encoded `TenantMembershipsPurged` could not be decoded** (LLD rev
+  2.19). The consumer had no `events.WithConsumerCodec`, and iam-org-membership
+  publishes this event through its Glue codec whenever its registry is
+  configured; platform-events decodes `data` before `Handle` whenever
+  `dataschema` is set, so every such message would have failed decode and
+  ended in the DLQ with the tenant's mappings never purged. New registry-free
+  `consumer.GlueDecoder`; `api/asyncapi.yaml`'s "plain JSON, no Glue header"
+  claims corrected (trait renamed `platformEventsEnvelope`).
+- **The dead-letter handler never fired.** `WithMaxReceiveCount(5)` made
+  platform-events call it only on a 6th delivery, which SQS never makes (it
+  redrives after the 5th). Now `WithMaxReceiveCount(4)`: `Handle` sees
+  deliveries 1–4, `DeadLetterHandler` logs the 5th, then SQS moves the
+  message. The consumer's options and dead-letter handler moved from
+  `cmd/group-mapping/main.go` to `internal/adapter/inbound/consumer/options.go`
+  (`Options`, `DeadLetterHandler`). Both fixes are proven against floci SQS
+  by `test/integration/consumer_floci_test.go`, which fails without either.
 - Bumped `google.golang.org/grpc` v1.83.1 → v1.83.2, fixing CVE-2026-84445
   (gRPC-Go xDS server DoS via a missing nil check) flagged by CI's Trivy
   scan; this service runs no gRPC server of its own, only an OTLP/gRPC

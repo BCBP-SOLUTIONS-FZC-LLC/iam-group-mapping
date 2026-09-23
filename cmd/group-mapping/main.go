@@ -8,7 +8,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -214,23 +213,7 @@ func run() error {
 		WaitSeconds: 20,
 		Logger:      logger,
 	}, offboardingConsumer.Handle,
-		events.WithConcurrency(getEnvInt("CONSUMER_CONCURRENCY", 4)),
-		// WithMaxReceiveCount matches tenant-lifecycle-groupmap-q-dlq's own
-		// SQS redrive policy (maxReceiveCount=5, see api/asyncapi.yaml) so
-		// deadLetterHandler observes a poison message at the same
-		// threshold SQS itself uses to move it to the DLQ. Deliberately
-		// observability-only: it always returns a non-nil error, so
-		// platform-events never deletes the message itself — the actual
-		// DLQ move stays entirely SQS's own redrive policy's job, exactly
-		// as documented in api/asyncapi.yaml and ARCHITECTURE.md. This
-		// mirrors iam-tender-acl's real WithMaxReceiveCount(5) usage;
-		// WithVisibilityTimeout is deliberately not set here, matching
-		// every sibling service's own consumer — none overrides it, and no
-		// specific value is documented anywhere for this queue, so the
-		// SQS queue's own configured VisibilityTimeout remains the source
-		// of truth.
-		events.WithMaxReceiveCount(5),
-		events.WithDeadLetterHandler(deadLetterHandler(logger)),
+		consumeradapter.Options(getEnvInt("CONSUMER_CONCURRENCY", 4), logger)...,
 	)
 	if err != nil {
 		return fmt.Errorf("create events consumer: %w", err)
@@ -288,27 +271,6 @@ func run() error {
 
 	logger.Info("group-mapping started", map[string]any{"environment": cfg.Environment, "build_version": buildVersion})
 	return group.Wait()
-}
-
-// deadLetterHandler returns an events.Handler invoked when a message's
-// ApproximateReceiveCount exceeds WithMaxReceiveCount — i.e. a poison
-// message SQS's own redrive policy is about to move to the DLQ. This
-// handler is deliberately observability-only: it always returns a non-nil
-// error, so platform-events never deletes the message itself on our
-// behalf, leaving the actual DLQ move entirely to SQS's redrive policy.
-// Its only job is to emit one clearly-labeled, immediately-actionable log
-// line — with the tenant id that's about to fail cascade-delete — before
-// the CloudWatch DLQ-depth alert (deploy/monitoring/app-alerts.yml) would
-// otherwise be the first signal an operator sees.
-func deadLetterHandler(logger port.Logger) events.Handler {
-	return func(_ context.Context, env events.Envelope[json.RawMessage]) error {
-		logger.Error("tenant-lifecycle-groupmap-q: message exhausted retries, SQS will move it to the DLQ", map[string]any{
-			"event_id":                     env.ID,
-			"event_type":                   env.Type,
-			observability.LogFieldTenantID: env.TenantID,
-		})
-		return errors.New("deadLetterHandler: observability-only, leaving DLQ routing to SQS's own redrive policy")
-	}
 }
 
 // processedEventRetention is how long a processed_events row is kept

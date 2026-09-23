@@ -39,7 +39,10 @@ stop — none of those belong to this service.
 - **No SNS.** This service publishes zero events. It consumes
   `TenantMembershipsPurged` and nothing else.
 - **No Glue Schema Registry.** There is no schema governance step here —
-  `api/asyncapi.yaml` documents the one consumed event by hand.
+  `api/asyncapi.yaml` documents the one consumed event by hand. A
+  Glue-encoded inbound message needs no `glue:*` permission either: the
+  consumer's `GlueDecoder` strips the self-describing wire-format header
+  locally, with no registry lookup.
 - **No S3.** Never read, written, or listed.
 - **No KMS.** RDS-at-rest encryption uses an AWS-managed key; the pod does
   not participate. No client-side envelope encryption is performed.

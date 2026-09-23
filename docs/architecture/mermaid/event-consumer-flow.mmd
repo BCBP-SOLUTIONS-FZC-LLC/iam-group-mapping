@@ -1,5 +1,6 @@
 sequenceDiagram
     participant SQS as tenant-lifecycle-groupmap-q
+    participant PE as platform-events SQS consumer<br/>(consumer.Options)
     participant C as OffboardingConsumer
     participant Idem as processed_events
     participant SVC as OffboardingService
@@ -10,7 +11,15 @@ sequenceDiagram
 
     Note over SQS,DLQ: This service is receive-only on the event bus.<br/>It consumes exactly one event type and publishes zero — no outbox, no SNS producer.
 
-    SQS ->>+ C: TenantMembershipsPurged{id, type, tenant_id, time}
+    SQS ->>+ PE: TenantMembershipsPurged{id, type, tenant_id, time, data}
+    opt dataschema set (Core published through its Glue codec)
+        PE ->> PE: GlueDecoder.Decode — strip 18-byte header, no registry lookup<br/>(without WithConsumerCodec this decode fails and Handle never runs)
+    end
+    alt ApproximateReceiveCount > 4 (5th and last delivery)
+        PE ->> PE: DeadLetterHandler — log "exhausted retries", return error (never acks)
+        Note over PE,DLQ: SQS's RedrivePolicy (maxReceiveCount=5) then moves it to the DLQ
+    end
+    PE ->>+ C: Handle(env) — deliveries 1-4
     C ->> C: validate env.Type/env.ID (uuid)/env.TenantID (uuid) present
 
     C ->>+ Idem: IsProcessed(ctx, event_id)
@@ -41,7 +50,8 @@ sequenceDiagram
             C -->> SQS: nil (ack — message deleted)
         else cascade failed
             C -->> SQS: error (message stays on queue for redelivery)
-            Note over SQS,DLQ: after maxReceiveCount=5 failed attempts,<br/>SQS moves the message to the DLQ (8-day retention)
+            Note over SQS,DLQ: redelivered — Handle sees deliveries 1-4, DeadLetterHandler the 5th,<br/>then SQS moves the message to the DLQ (8-day retention)
         end
     end
     deactivate C
+    deactivate PE

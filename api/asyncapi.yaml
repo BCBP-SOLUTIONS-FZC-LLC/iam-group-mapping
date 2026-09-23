@@ -50,7 +50,9 @@ info:
     - **DLQ routing:** after `maxReceiveCount=5` failed attempts, SQS
       itself moves the message to `tenant-lifecycle-groupmap-q-dlq`
       (8-day retention). This service's `WithDeadLetterHandler` callback
-      fires at that same threshold but is deliberately
+      (`WithMaxReceiveCount(4)` — platform-events calls it only when the
+      receive count *exceeds* that value, so it takes the 5th and last
+      delivery, just before SQS moves the message) is deliberately
       **observability-only**: it always returns a non-nil error so
       `platform-events` never deletes the message on our behalf — the
       actual DLQ move is entirely SQS's own redrive policy, never
@@ -95,7 +97,15 @@ info:
 
     This service decodes every message as `events.Envelope[json.RawMessage]`
     (`platform-events` v1.4.0's canonical wire format) and reads only
-    `id`, `type`, and `tenant_id` from it (`offboarding_consumer.go`) — it
+    `id`, `type`, and `tenant_id` from it (`offboarding_consumer.go`).
+    When the producer (iam-org-membership) has its Glue registry
+    configured, `data` arrives as a base64 string of
+    `[0x03][0x00][16-byte schema version UUID]` + JSON with `dataschema`
+    set, and platform-events decodes it *before* `Handle` runs — so the
+    consumer carries `GlueDecoder` (`events.WithConsumerCodec`), which
+    strips the self-describing header with no Glue client, registry, or
+    AWS permission. Without it every such message would fail decode and
+    end in the DLQ with the cascade never run. It
     never calls `json.Decoder.DisallowUnknownFields()` or an equivalent
     strict-mode decoder, and `TenantMembershipsPurgedPayload` below declares
     `additionalProperties: true`. A producer-side backward-compatible
@@ -147,7 +157,8 @@ servers:
       sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes, and
       sqs:ChangeMessageVisibility (deploy/iam/policy.json) — schema
       registration/lookup actions are absent because this service has no
-      Glue Schema Registry integration of its own (§7.4).
+      Glue Schema Registry integration of its own (§7.4); stripping an
+      inbound Glue header needs no registry call.
     bindings:
       sqs:
         queueUrl: "https://sqs.us-east-1.amazonaws.com/000000000000/tenant-lifecycle-groupmap-q"
@@ -262,15 +273,17 @@ components:
         only; no STS AssumeRole chaining beyond IRSA.
 
   messageTraits:
-    plainJsonEnvelope:
+    platformEventsEnvelope:
       description: |
         Message body is the platform-events canonical envelope
         (`events.Envelope[json.RawMessage]`, platform-events v1.4.0) as
-        plain UTF-8 JSON — no AWS Glue Schema Registry wire-format header
-        and no compression, unlike SNS-fronted topics in sibling services
-        that use GlueCodec. This service has no Glue client dependency at
-        all (§7.4); SQS delivers the JSON body as-is and
-        offboarding_consumer.go decodes it directly.
+        UTF-8 JSON. `data` is plain JSON when the producer runs without a
+        Glue registry (dev/test); otherwise it is a base64 string of the
+        Glue wire format (`[0x03][0x00][16-byte schema version UUID]` +
+        JSON, no compression) and `dataschema` carries that version UUID.
+        This service has no Glue client dependency (§7.4): its consumer's
+        GlueDecoder (`events.WithConsumerCodec`) strips the header locally
+        before offboarding_consumer.go sees the envelope.
 
   messages:
     TenantMembershipsPurged:
@@ -281,7 +294,7 @@ components:
         - $ref: '#/components/tags/consumed'
       contentType: application/json
       traits:
-        - $ref: '#/components/messageTraits/plainJsonEnvelope'
+        - $ref: '#/components/messageTraits/platformEventsEnvelope'
       payload:
         $ref: "#/components/schemas/TenantMembershipsPurgedPayload"
       examples:
@@ -301,8 +314,9 @@ components:
         # This service is a pure CONSUMER of TenantMembershipsPurged — it does not
         # own, version, or register this schema. There is no Glue Schema
         # Registry integration here (no platform-schemagov, no GlueCodec):
-        # SQS delivers plain JSON and offboarding_consumer.go decodes it
-        # directly via the real platform-events events.Envelope[T] shape.
+        # a Glue-framed data field is header-stripped by the consumer's
+        # registry-free GlueDecoder, and offboarding_consumer.go reads the
+        # real platform-events events.Envelope[T] shape.
         # This block exists only to make our dependency on the PRODUCER's
         # schema shape explicit, since we have no tooling that would
         # otherwise catch a breaking upstream change.
@@ -411,7 +425,10 @@ components:
             real field on platform-events' events.Envelope[T] struct.
         dataschema:
           type: string
-          description: Producer schema-registry identifier, if the producer uses one.
+          description: >-
+            Producer's Glue schema version UUID, set when the producer uses
+            its Glue codec — then `data` is base64 Glue wire format, which
+            this consumer's GlueDecoder strips before Handle.
         data:
           description: >-
             The producer populates this with `{tenant_id, actor_id}` (Core's
