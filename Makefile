@@ -110,6 +110,7 @@ help:
 	@echo "  make fmt-check       - verify gofmt formatting (mirrors CI)"
 	@echo "  make vet             - go vet (default build + every test build tag)"
 	@echo "  make lint            - run golangci-lint (via go tool)"
+	@echo "  make arch-lint       - run go-arch-lint against .go-arch-lint.yml"
 	@echo "  make mod-verify      - go mod verify"
 	@echo "  make vuln-check      - govulncheck on cmd/ + internal/"
 	@echo "  make test            - unit + integration + rls tests, in parallel (requires Docker)"
@@ -123,7 +124,7 @@ help:
 	@echo "  make cover-func      - coverage summary by function"
 	@echo "  make run             - run the service locally (go run), sourcing .env if present"
 	@echo "  make build           - compile the group-mapping binary to bin/"
-	@echo "  make ci              - tidy + fmt-check + vet + lint + test-ci + build"
+	@echo "  make ci              - tidy + fmt-check + vet + lint + arch-lint + test-ci + build"
 	@echo "  make docker-build    - build the container image (IMAGE=repo:tag to override)"
 	@echo "  make docker-push     - push the container image"
 	@echo "  make docker-up       - start local Postgres + Valkey + LocalStack (for \`make run\` against a live stack)"
@@ -170,6 +171,12 @@ vuln-check:
 lint:
 	$(GO) tool golangci-lint run ./...
 	$(GO) tool golangci-lint run --build-tags=$(ALL_TEST_TAGS) ./...
+
+# arch-lint: enforce .go-arch-lint.yml component boundaries — the same script
+# CI runs (validate-test.yml).
+.PHONY: arch-lint
+arch-lint:
+	bash .github/scripts/arch-lint.sh
 
 # -----------------------------
 # BUILD / RUN
@@ -327,7 +334,7 @@ docs-serve: run
 # CI
 # -----------------------------
 
-ci: tidy fmt-check vet lint test-ci build
+ci: tidy fmt-check vet lint arch-lint test-ci build
 
 generate:
 	$(GO) generate ./...
