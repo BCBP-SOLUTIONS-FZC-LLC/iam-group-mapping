@@ -430,6 +430,8 @@ everything to date lives here under `[Unreleased]`.
 
 
 ### Security
+- Bump `github.com/moby/go-archive` 0.2.0 → 0.3.0 (tar path traversal;
+  indirect, test-only via testcontainers-go — not in the service binary).
 - The queue policy's blanket `SendMessage` Deny also blocked the break-glass
   roles, so the documented DLQ redrive (`start-message-move-task`) would have
   failed; the Deny now exempts `aws:PrincipalArn` in the break-glass list.
