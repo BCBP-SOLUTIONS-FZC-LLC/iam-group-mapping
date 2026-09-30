@@ -10,7 +10,7 @@ sequenceDiagram
 
     H ->>+ SVC: ReplaceDeptRoleMappings / ReplaceTenantRoleMappings / ReplaceDeptMappings(ctx, tenantID, desired)
 
-    Note over SVC: domain-level Validate() on every desired row first<br/>(e.g. role != "member" -> ErrInvalidRole, 422, no I/O yet)
+    Note over SVC: domain-level Validate() on every desired row first<br/>(e.g. role != "member" -> ErrInvalidRole, no I/O yet)
 
     opt GM-4 department mappings only
         SVC ->>+ Catalog: ValidateDepartments(ctx, departmentIDs)
@@ -30,15 +30,17 @@ sequenceDiagram
     SVC ->>+ Repo: ReplaceMappings(ctx, tenantID, desired)
     Repo ->>+ TX: WithTenantTx(ctx, pool, tenantID, fn)
     TX ->>+ DB: SELECT set_config('app.tenant_id', $1, true)
-    TX ->>+ DB: SELECT ... WHERE tenant_id=$1 FOR UPDATE
-    Note over DB: row-lock the tenant's current mappings for the rest of<br/>this transaction — two concurrent PUTs for the same tenant<br/>serialize instead of racing to compute conflicting diffs
+    TX ->>+ DB: set_config('statement_timeout', …, true), set_config('lock_timeout', …, true)
+    TX ->>+ DB: SELECT pg_advisory_xact_lock(hashtextextended('<table>:<tenant>', 0))
+    Note over DB: per-tenant, per-table lock held until COMMIT/ROLLBACK — two concurrent<br/>PUTs (even a tenant's first, with no rows to lock) serialize instead of<br/>racing. A waiter past PG_LOCK_TIMEOUT fails 55P03 → 409 mapping_conflict
+    TX ->>+ DB: SELECT ... WHERE tenant_id=$1 (read after the lock)
     DB -->>- TX: current rows
 
     TX ->> TX: domain.Reconcile[T](current, desired, key)
     Note over TX: generic set diff keyed by the row's natural key.<br/>toInsert = in desired, not in current (by key)<br/>toDelete = in current, not in desired (by key)<br/>rows present in both are left untouched — no spurious UPDATEs
 
     TX ->>+ DB: DELETE ... WHERE id = ANY(toDelete ids)
-    TX ->>+ DB: INSERT INTO ... VALUES ... (one per row in toInsert)
+    TX ->>+ DB: INSERT ... SELECT FROM unnest(...) (one statement for all of toInsert)
     TX ->>+ DB: SELECT ... WHERE tenant_id=$1 (reselect final state)
     Note over DB: delete+insert+reselect commit or roll back together.<br/>Re-submitting the same desired set twice is a no-op the second<br/>time (toInsert/toDelete both empty) — PUT is idempotent.
     DB -->>- TX: final rows
@@ -46,7 +48,7 @@ sequenceDiagram
     Repo -->>- SVC: updated mapping set
 
     SVC ->>+ Cache: InvalidateMappings(ctx, tenantID)
-    Note over Cache: DEL gm:mappings:{tenant}:local — best-effort,<br/>a failed DEL just means the next GM-1/GM-3/GM-6 read<br/>serves a stale snapshot until the 120s TTL expires<br/>(GM-I1 is unaffected either way — it never reads this key)
+    Note over Cache: SET gm:mappings:{tenant}:local = __invalidated__ (15s fence) — best-effort,<br/>a failed write just means the next GM-1/GM-3/GM-6 read<br/>serves a stale snapshot until the 120s TTL expires<br/>(GM-I1 is unaffected either way — it never reads this key)
     Cache -->>- SVC: ok (or logged, non-fatal)
 
     SVC ->> SVC: metrics.RecordWrite(ctx, mappingType, "success"|"error")

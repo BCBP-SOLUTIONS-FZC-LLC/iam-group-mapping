@@ -1,6 +1,6 @@
 graph TD
     subgraph cmd["Composition Root  —  cmd/group-mapping/"]
-        main["main.go\nbuild the shared gincommon-backed logger · pgcommon.ConfigFromEnv() + pgcommon.Pool\n(migrations applied in-process via pgmigrate.Runner) + Valkey client + Catalog Service client\nrouter registration · SQS consumer goroutine\nbackground: runProcessedEventsCleanup (hourly)\ngraceful shutdown order: HTTP+metrics servers -> cancel errgroup ctx -> SQS Run returns -> gincommon.Shutdown"]
+        main["main.go\nbuild the shared gincommon-backed logger · pgcommon.ConfigFromEnv() + pgcommon.Pool\n(migrations applied in-process via pgmigrate.Runner) + Valkey client + Catalog Service client\nrouter registration · SQS consumer goroutine\nbackground: runProcessedEventsCleanup (startup sweep after jitter, then hourly)\nlisteners: HTTP_PORT (tenant-admin, health, docs) · INTERNAL_HTTP_PORT (GM-I1 only) · METRICS_PORT\ngraceful shutdown order: HTTP+internal+metrics servers -> cancel errgroup ctx -> SQS Run returns -> gincommon.Shutdown"]
         config["config.go\nenv-driven config (non-Postgres settings), fails fast on missing\nCATALOG_SERVICE_BASE_URL / SQS_QUEUE_URL"]
         swagger_info["swagger_info.go\nSwaggo API metadata annotations"]
     end

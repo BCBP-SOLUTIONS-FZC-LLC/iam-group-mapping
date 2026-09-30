@@ -14,6 +14,101 @@ This service has never been deployed and no version has ever been tagged —
 everything to date lives here under `[Unreleased]`.
 
 ### Added
+- Deploy-gate cluster credentials via GitHub OIDC (`AWS_DEPLOY_ROLE_ARN`,
+  `EKS_CLUSTER_NAME`, `AWS_REGION`, `aws eks update-kubeconfig`) or a
+  self-contained `KUBECONFIG_B64`; `DEPLOY_RUNNER` selects a self-hosted
+  runner for private endpoints / in-cluster Prometheus; the job fails fast
+  when the API server is unreachable.
+- README "GM-I1 caller contract" (endpoint, request/response JSON, errors,
+  mesh/NetworkPolicy obligations); runbook first-release steps for the
+  database + migration role, the committed filled overlay, Keycloak client
+  mappers (audience, single-string `tenant_roles`), Gateway `allowedRoutes`,
+  the forged-header go-live test, and accepted residual risks.
+- `values-production.yaml`: separate placeholders for the Gateway resource's
+  namespace and the Envoy proxy namespace, and a `metricsIngress`
+  placeholder (a wrong scrape peer made the first install uninstall itself).
+- `strictProduction` requires a tenant-admin API route owner:
+  `ingress.enabled` with JWT providers (chart-rendered HTTPRoute + SecurityPolicy,
+  every provider mapping all three identity headers) or
+  `ingress.externallyManaged.owner`; also non-empty
+  `serviceMonitor.additionalLabels` (or `allowNoSelectorLabels`), and
+  `allowUnauthenticated: false`. `values-production.yaml` ships the chart-owned
+  route with `REPLACE_ME` placeholders.
+- CI always runs and reports one required check, `CI OK`; a `changes` job
+  skips the expensive jobs on docs-only commits (runbooks excepted), so
+  docs-only PRs no longer wait forever on required checks.
+- Startup precondition check (`postgres.VerifyRuntime`): the service refuses
+  to start if its role — or any role it is a member of — is SUPERUSER or
+  BYPASSRLS, or if the mapping tables lack `group_key` (a database migrated
+  by the pre-amendment `0001_init`; recreate dev volumes with
+  `make compose-down`).
+- `STALE_PURGE_OVERRIDE_EVENT_IDS`: operator override letting confirmed
+  `TenantMembershipsPurged` events older than 8 days through the stale-purge
+  guard (docs/runbooks.md).
+- Domain-level `CheckDistinctKeys` in every `Replace*`: desired rows that fold
+  to the same key are rejected in the service, not only in the HTTP DTOs.
+- `deploy/helm/group-mapping/values-production.yaml`: production overlay with
+  `REPLACE_ME_*` placeholders and `strictProduction` guards (fails on any
+  leftover placeholder, empty egress peers, an inline migration DSN, or a
+  missing image digest); `release.yml` deploys with it
+  (`PRODUCTION_VALUES_FILE` override).
+- `request_timeout` (HTTP 503) error code for statement timeouts and expired
+  request deadlines.
+- k6 load test (`test/load/`) with SLO-1 thresholds and a recorded baseline.
+- Grafana dashboard (`deploy/monitoring/grafana-dashboard.json`, optional
+  ConfigMap via `grafanaDashboard.enabled`); alerts for SQS delete errors
+  and absent CloudWatch-exporter metrics; promtool unit tests for the
+  burn-rate rules; runbook sections for deploy/rollback and backup/restore.
+- Optional `kms:Decrypt` IAM statement for CMK-encrypted queues
+  (`deploy/iam/policy-kms.json`).
+- Write audit log: every GM-2/GM-4/GM-5 logs actor, tenant, mapping type,
+  and inserted/updated/deleted counts (repositories return a
+  `domain.ReconcileSummary`).
+- `role_assignment_forbidden` (HTTP 403) error code.
+- `VALKEY_TLS` and `VALKEY_USERNAME` (ElastiCache transit encryption and
+  RBAC users); explicit Valkey dial/read/write timeouts.
+- Page alerts `GroupMappingPurgeMessageMalformed` and
+  `GroupMappingPurgeMessageDeadLettered` for lost `TenantMembershipsPurged`
+  messages (the GDPR deletion path).
+- `docs/runbooks.md` with a section per alert; every alert's `runbook_url`
+  points at it.
+- CI chart gate `validate-chart.yml` (`.github/scripts/validate-chart.sh`):
+  Helm lint/render, kubeconform, promtool, monitoring drift, runbook-anchor
+  and `fail()`-guard checks; required by `ci.yml` and `release.yml`.
+- Helm pre-install/pre-upgrade migration Job (`templates/migration-job.yaml`,
+  `migration.*` values) running the binary with the new `MIGRATE_ONLY=true`
+  mode; app pods get `RUN_MIGRATIONS=false` and no longer carry
+  `MIGRATION_DATABASE_URL`. Releases name a pre-provisioned migration Secret
+  (`MIGRATION_EXISTING_SECRET` var or `migration.existingSecret`).
+- `mapping_conflict` (HTTP 409) error code for concurrent writes to the same
+  tenant (`23505 unique_violation`, the reconcile lock's own
+  `55P03 lock_not_available`, retry-exhausted `40P01`/`40001`).
+- `PG_LOCK_TIMEOUT` (default 3s), `RUN_MIGRATIONS`, `MIGRATE_ONLY` settings.
+- `0001_init` uniqueness is case-insensitive: a `group_key text NOT NULL`
+  column on all three mapping tables (computed in Go by `domain.GroupKey`)
+  backs unique indexes `uq_*_group_key*` on
+  `(tenant_id, group_key[, department_id])`, replacing the case-sensitive
+  `UNIQUE` constraints and the separate `idx_*_tenant` indexes (folded into
+  the single pre-deploy migration — the service has never been deployed).
+- `INTERNAL_HTTP_PORT` (default 8081): GM-I1 on its own listener
+  (`Router.InternalHandler()`); chart NetworkPolicy splits the two ports.
+- `port.GroupResolver` / `postgres.GroupResolutionRepository`: GM-I1's three
+  table lookups in one `withTenantTx` on one connection;
+  `NewGroupMappingService` takes a `resolver` parameter.
+- Metrics `group_mapping_cache_invalidation_failures_total` and
+  `group_mapping_db_up`; alerts `GroupMappingNotReady` and
+  `GroupMappingDatabaseDown`.
+- Nightly `.github/workflows/scheduled-security.yml` (govulncheck + Trivy of
+  the released and `main` images).
+- Tests: `test/rls/repository_path_test.go` (real `withTenantTx` path, DELETE
+  policy), `test/integration/readiness_fixes_test.go`,
+  `cmd/group-mapping/readiness_test.go`, more `config_test.go` cases.
+- `group_mapping_cache_requests_total{key,result}` counter.
+- Optional Istio `AuthorizationPolicy`/`PeerAuthentication` (`mesh.*`),
+  Envoy Gateway JWT providers (`ingress.gateway.jwt.providers`),
+  `networkPolicy.internalCallers` allowlist, per-dependency egress peers,
+  zone/hostname topology spread, `image.digest`.
+- Consumer alerts: SQS receive errors and oldest-message age.
 - Initial implementation: system of record for `group_dept_role_mappings`,
   `group_tenant_role_mappings`, and `group_dept_mappings`, with GM-1..GM-6
   tenant-admin configuration APIs (full-replacement reconcile) and the
@@ -30,6 +125,91 @@ everything to date lives here under `[Unreleased]`.
 - `preStop` lifecycle hook in the Helm `deployment.yaml`.
 
 ### Changed
+- `group_mapping_writes_total{result}` distinguishes `rejected` (4xx) from
+  `error` (5xx); the write SLO counts server-side errors only, with
+  multi-window burn rates (1h/5m, 6h/30m) and a minimum-traffic floor.
+- A case-only rename of a group now updates the stored spelling.
+- Repository errors identify rows by index, never by group name; 503 and
+  409 logs include the underlying cause (`domain.Error.Cause`).
+- The Glue decoder rejects compressed payloads explicitly.
+- Release: fixed `deploy-production` concurrency group, Helm pinned to the
+  CI version with `--rollback-on-failure`, cosign verification of the digest
+  before deploy, `K8S_NAMESPACE` required, first-install failures uninstall.
+- Helm: istiod egress when the mesh is enabled, `GOMEMLIMIT`,
+  `priorityClassName`, chart-managed migration Secret also deleted on hook
+  failure; `GetQueueAttributes` dropped from the IAM policy (never called).
+- Group names are stored NFC-normalized; `domain.GroupKey` (NFC + Unicode
+  case folding, `golang.org/x/text/cases`) is the single case-folding
+  authority for DTO duplicate checks, reconcile keys, uniqueness, and
+  lookups (`group_key = ANY($2)`) — Postgres `lower()`, which depends on the
+  database's `LC_CTYPE`, is no longer used. GM-I1 drops names longer than
+  255 bytes.
+- `404` and `405` now return the standard JSON error envelope.
+- Every response carries `nosniff`, `X-Frame-Options: DENY`, a deny-all CSP
+  (docs routes keep their own), and `Cache-Control: no-store`.
+- Catalog refetch-on-rejection is limited to one per 30s; a canceled caller
+  stops waiting on a shared fetch.
+- Cache invalidation fence lengthened from 5s to 15s.
+- `group_mapping_unknown_event_acknowledged_total{event_type}` is capped at
+  20 distinct values plus `other`.
+- Helm: `PG_MAX_CONNS` 20, `Chart.yaml` `kubeVersion: ">=1.30.0-0"`.
+- `/readyz` gates on Postgres only; Valkey and the Catalog Service are
+  reported `"degraded"` (still 200), soft checks cached 30s, all checks run
+  concurrently within 2s.
+- GM-I1 resolves via SQL-filtered lookups (normalized names; no DB call for
+  an empty list) instead of loading each tenant's full configuration — all
+  three in one transaction on one pooled connection (`port.GroupResolver`),
+  not three concurrent transactions/connections per login.
+- GM-I1 moved off `HTTP_PORT` onto `INTERNAL_HTTP_PORT`; `HTTP_PORT` no
+  longer serves `/internal/*`, and `/healthz`, `/readyz` and docs are served
+  on `HTTP_PORT` only.
+- Reconcile inserts and updates go out as one statement each over
+  `unnest()`ed arrays (was one statement per row) under the advisory lock.
+- Post-commit cache invalidation runs on `context.WithoutCancel` with a 1s
+  timeout per attempt and one retry.
+- A client-canceled request counts as `result="canceled"` on
+  `group_mapping_writes_total` / `group_mapping_resolution_calls_total` and
+  answers `499 client_closed_request` (debug log), not a 500.
+- `/readyz`: a saturated pool (every connection acquired) reports ready
+  without pinging; the Catalog check reuses the refresh path (a successful
+  fetch within 10 minutes answers without I/O) and treats any non-200,
+  including 401/403, as unhealthy.
+- Graceful shutdown stops the HTTP and internal servers concurrently with a
+  20s timeout (> the 15s request timeout). The first `processed_events`
+  sweep runs at startup after up to 1 minute of jitter, then hourly.
+- `TenantMembershipsPurged` older than 8 days (the `processed_events`
+  retention) is refused (error → DLQ) instead of replayed; a zero timestamp
+  is accepted.
+- `CheckOwnerMappingsUnchanged` compares `tenant_owner` group names exactly:
+  a non-owner cannot change even the casing of an owner mapping.
+- Catalog failures keep their cause (`domain.WithCause`).
+- Migrations no longer inherit `PG_STATEMENT_TIMEOUT`:
+  `MigrationDSNFromEnv` returns `MIGRATION_DATABASE_URL` verbatim, falling
+  back to the pgcommon DSN without a timeout.
+- Release: validate jobs get `secrets: inherit`; the health gate passes with
+  a warning when there is no non-probe traffic; version/`latest` tags are
+  applied only after deploy-gate (`promote` job) and existing version tags
+  are never overwritten; `ci.yml` pushes the exact scanned digest; the smoke
+  test asserts exit code and messages.
+- Helm: HPA memory metric opt-in (default off); `GroupMappingReplicasMissing`
+  threshold templated from `autoscaling.minReplicas`.
+- `PG_STATEMENT_TIMEOUT` / `PG_LOCK_TIMEOUT` are applied per transaction
+  (`set_config(..., true)`), so they hold with `DATABASE_URL` and behind
+  PgBouncer.
+- Catalog client: singleflight on fetches, 8 MiB response cap, one refetch
+  when a cached department list rejects an ID.
+- Helm: preferred anti-affinity, PDB `maxUnavailable: 1`, rollout
+  `maxSurge 1 / maxUnavailable 0`, `OTEL_TRACES_SAMPLER_RATIO` default `0.1`,
+  only `DATABASE_URL` required in `secret.yaml`, `resource-policy: keep` off
+  by default, rate limiting moved to a `BackendTrafficPolicy`.
+- Local dev AWS emulator is now floci (`floci/floci:2.1.0-compat`, host
+  4568) plus the floci-ui console (http://localhost:4501), provisioned by
+  `scripts/init-floci.sh`.
+- `govulncheck` is a `go.mod` tool (`go tool govulncheck`); every workflow
+  action is pinned to a commit SHA.
+- `release.yml`: image pushed by digest, Trivy-scanned, then tagged; the
+  temporary release values file carries only the image digest and Secret
+  names; cosign verification matches the exact workflow ref.
 - Bumped direct dependencies to latest: `jackc/pgx/v5` v5.10.0 → v5.11.0,
   `prometheus/client_model` v0.6.2 → v0.6.3, `go.opentelemetry.io/otel`(`/trace`)
   v1.45.0 → v1.46.0, `golang.org/x/sync` v0.22.0 → v0.23.0, and the
@@ -62,6 +242,117 @@ everything to date lives here under `[Unreleased]`.
   `deploy/monitoring/app-alerts.yml`.
 
 ### Fixed
+- Health gate: the Istio check matched `response_flags="RBAC"`, which Envoy
+  never emits (a policy denial has `response_flags="-"`), so it could not
+  fire; it now counts `istio 403 − app 4xx` (a lower bound on sidecar
+  denials) plus flagged 503s. The 5xx check requires a minimum count, so one
+  legitimate 503 in a quiet window no longer rolls production back.
+- Rollback: `release-rollback.sh` treated any `helm status` error as "release
+  gone" and rolled back to "the previous revision". It now retries transient
+  errors (failing loudly with the manual command), only treats `release: not
+  found` as gone, and rolls back to the exact pre-deploy revision recorded
+  before the upgrade. It also runs on cancellation; deploy-gate has a 45m
+  timeout.
+- Release: a tag older than the version running in production is refused
+  (`allow_downgrade` dispatch input overrides). Promote runs under its own
+  concurrency group.
+- `VerifyRuntime` requires `tenant_isolation` to be the only permissive
+  policy applying to the runtime role, with the exact migrated USING/WITH
+  CHECK expressions — an extra `USING (true)` policy or a loosened
+  `tenant_isolation` fails startup. Restrictive policies remain allowed.
+- `group_mapping_tenant_offboarding_cascade_total{result}` is pre-initialized,
+  so the first cascade error on a pod is visible to `increase()`.
+- Readiness compares against an acquire-count sample at least one window
+  old, so an extra `/readyz` caller cannot shrink the kubelet's window.
+- Migration preflight: 30s timeout; golang-migrate `x-*` DSN options are not
+  sent to the server.
+- Duplicate-key repair keeps the row whose stored spelling the request names;
+  the GM-5 owner guard fails closed when rows folding to one key include an
+  owner.
+- Alerts: one pageable severity (`page`; `critical` retired);
+  `GroupMappingNotReady` no longer pages alongside `GroupMappingDatabaseDown`
+  or `GroupMappingDown`. Example Alertmanager routing + inhibit rules in
+  `deploy/monitoring/alertmanager/routing.example.yaml`.
+- Runbook: first-release checklist covers pooler auth, the SQS/DLQ/redrive
+  setup, the Catalog Service's ingress, the API route owner and Prometheus
+  selector labels; startup-refusal messages and grep match the code; a
+  missing role password is a CrashLoopBackOff, not a readiness failure.
+- `VerifyRuntime` resolved tables via `current_schema()`, so a schema named
+  after the role could fail a correct database with advice to recreate it;
+  tables now resolve via `to_regclass` (as the runtime's queries do), and the
+  check also refuses a runtime role that owns a mapping table, RLS disabled or
+  not forced, or a missing `tenant_isolation` policy. No error text suggests
+  recreating a database.
+- The migration's unsafe-role refusal happened after golang-migrate marked
+  the version dirty, blocking every later run; `RunMigrations` now checks
+  `group_mapping_app` (and its memberships) in Go first.
+- `Reconcile` deletes extra current rows sharing a key (possible after a
+  Unicode-table change) instead of shadowing them — the next PUT repairs the
+  collision rather than returning 409 forever.
+- `/readyz`'s progress baseline advances at most once per 10s, so extra
+  callers cannot consume the kubelet probe's progress window.
+- Offboarding's cache invalidation now has the write path's detached context,
+  retry and failure metric.
+- A statement timeout (certainly rolled back) is no longer audited as
+  "outcome unknown".
+- Removed the dead closed-pool branch (`wrapTxErr`); a closed pool surfaces
+  as `puddle.ErrClosedPool` and was already `503 db_unavailable`.
+- Release: `skip_health_gate` now skips even when `PROMETHEUS_URL` is set
+  (it rolled production back); `ALLOW_SKIP_HEALTH_GATE` only permits running
+  without Prometheus. The Istio check counts only Envoy-originated 403
+  (`response_flags="RBAC"`) and flagged 503s, not the app's own 403s. Any
+  post-deploy failure now rolls back via an idempotent final step. CI runs on
+  `docs/runbooks.md`-only changes.
+- `/readyz`'s saturated-pool shortcut now requires progress (new connection
+  acquires since the last probe) and never sets `group_mapping_db_up`, so a
+  hung database or leaked connections fail readiness and page.
+- A write that fails with a cancellation or timeout (possibly after COMMIT)
+  still fences the mappings cache and logs an `outcome_unknown` audit record.
+- Stale-purge guard runs after the dedup probe, so a late duplicate of an
+  applied purge is acked instead of dead-lettered.
+- The reconcile rewrites a retained row whose stored `group_key` no longer
+  matches `domain.GroupKey` (e.g. after a Unicode-table change).
+- Catalog readiness stops vouching for the Catalog Service as soon as any
+  department fetch fails, instead of up to 10 minutes later.
+- Canceled requests (499) are logged at INFO rather than DEBUG.
+- The release could not render the chart (no production values), so it
+  could not deploy at all.
+- Statement timeouts and expired request deadlines returned 500 and logged
+  group names at error level.
+- The write-error SLO paged on 403/409 client outcomes at low write volume.
+- Unclassified 500s were never logged or recorded on the trace; the cause
+  is now logged (with `trace_id`) and set on the span.
+- Every `55P03 lock_not_available` became `409 mapping_conflict`, including
+  reads stuck behind a migration's DDL lock; only the reconcile lock's
+  timeout is a 409 now, other lock timeouts are `503 db_unavailable`.
+- The `preStop` hook ran `sleep`, which the distroless image lacks, so the
+  endpoint-propagation delay never happened; it now uses the native
+  `lifecycle.preStop.sleep` action.
+- Docs: `OTEL_SERVICE_NAME` (overridden by `APP_NAME`) removed from
+  `.env.example`/compose; `InitTracing`, docs routes, and `APP_ENV` vs
+  `ENVIRONMENT` corrected; four processing attempts (not five) before the
+  DLQ; roles are `tenant_admin`/`tenant_owner` (not `owner`).
+- A PUT with a missing, misspelled, or `null` `mappings` key deleted every
+  mapping; `mappings` is now required (explicit `[]` still clears) and capped
+  at 500 entries. GM-I1 `groups` is required and capped at 1000.
+- Case-variant group names (`Admins`/`admins`) could be stored twice, giving
+  one group two roles and leaving a row no later PUT could delete. Duplicate
+  checks are case-insensitive and names are trimmed on write.
+- Concurrent PUTs for the same tenant could merge desired states or fail
+  with a 500: `SELECT ... FOR UPDATE` locked nothing on an empty tenant.
+  Reconciles now take a transaction-scoped advisory lock per tenant+table.
+- A Catalog or Valkey outage made every pod unready, taking GM-I1 (login)
+  down with it.
+- Stale admin reads for up to 120s after a write: invalidation now writes a
+  short fence and cache population uses `SET NX`.
+- False `422 department_not_in_catalog` for departments created within the
+  cache's 600s TTL.
+- SLO rules, the release 5xx gate, and the HPA adapter rule queried metrics
+  that don't exist, so they never fired or always passed; they now use
+  gincommon's `http_requests_total` / `http_request_duration_seconds`.
+- The cache-hit-ratio alert fired on idle pods.
+- Malformed `CONSUMER_CONCURRENCY` / timeout values silently fell back to
+  defaults; they now fail startup.
 - **Glue-encoded `TenantMembershipsPurged` could not be decoded** (LLD rev
   2.19). The consumer had no `events.WithConsumerCodec`, and iam-org-membership
   publishes this event through its Glue codec whenever its registry is
@@ -112,10 +403,108 @@ everything to date lives here under `[Unreleased]`.
   `catalogclient`).
 - Removed the dead `SQS_DLQ_URL` config value and `LOG_LEVEL` env var.
 - Simplified `newMetrics`'s collector registration to a loop over a slice.
+- Boolean env vars (`MIGRATE_ONLY`, `RUN_MIGRATIONS`, `VALKEY_TLS`,
+  `DOCS_ENABLED`, `PG_BOUNCER_MODE`) treated anything but `"true"` as false
+  (`MIGRATE_ONLY=1` started a full server in the migration Job); they are
+  parsed with `strconv.ParseBool` and an invalid value fails startup.
+- `PG_LOCK_TIMEOUT` of 0 or ≥ `PG_STATEMENT_TIMEOUT` turned every contended
+  PUT into a timeout; startup now rejects it. Equal `HTTP_PORT` /
+  `INTERNAL_HTTP_PORT` / `METRICS_PORT` are rejected too.
+- GM-I1 held three pooled connections per login and could exhaust the pool
+  at a handful of concurrent logins; it now holds one.
+- `/readyz` pinged through a saturated pool and timed out on every pod at
+  once under login load, turning a spike into a full outage.
+- Case folding via Postgres `lower()` folded only ASCII on a C/POSIX-ctype
+  database; `domain.GroupKey` now folds in Go.
+- A deadlock or
+  serialization failure that exhausted the write retries was a 500; it is
+  now `409 mapping_conflict`.
+- A migration inherited the 5s request-path `PG_STATEMENT_TIMEOUT` and could
+  fail mid-way on a populated table, leaving the schema dirty.
+- A write whose client disconnected after commit skipped cache
+  invalidation, leaving stale admin reads for the 120s TTL; failures now
+  increment `group_mapping_cache_invalidation_failures_total`.
+- Pods that never lived a full hour never swept `processed_events`.
+- HTTP shutdown's timeout was shorter than the 15s request timeout, so a
+  slow in-flight request could reach Postgres after the pool was closed.
 
+
+### Security
+- The queue policy's blanket `SendMessage` Deny also blocked the break-glass
+  roles, so the documented DLQ redrive (`start-message-move-task`) would have
+  failed; the Deny now exempts `aws:PrincipalArn` in the break-glass list.
+  `policy.tf.example` now carries the queue, DLQ (14-day retention),
+  `maxReceiveCount=5` redrive, `RedriveAllowPolicy` and the raw-delivery SNS
+  subscription as code (deliberately no MessageBody filter: the Glue-encoded
+  body is not plain JSON).
+- JWT providers must set `audiences` (a token minted for another client of
+  the realm is rejected).
+- Tenant-admin writes are capped per process (`WRITE_CONCURRENCY`, default
+  4); waiters hold no DB connection, so one tenant admin can no longer
+  exhaust the pool and starve GM-I1 logins for every tenant.
+- Gateway rate limit is per tenant (`x-tenant-id` distinct) instead of one
+  shared bucket, and required under `strictProduction`
+  (`acknowledgeDisabled` to opt out).
+- Production requires Valkey auth + TLS (`VALKEY_ALLOW_NO_AUTH` to opt out).
+  The chart's base values (plaintext in-cluster Valkey, `ENVIRONMENT=production`)
+  opt out explicitly so a default install doesn't crash-loop;
+  `values-production.yaml` sets `"false"` and `strictProduction` rejects `"true"`.
+- Releases: the signing identity is pinned to
+  `release.yml@refs/tags/<RELEASE_TAG>`, runs not started from the tag are
+  refused, and the tagged commit must be on `main`. Only `push` events write
+  the shared registry build cache.
+- `deploy/iam/queue-policy.json` + `aws_sqs_queue_policy` in
+  `policy.tf.example`: only Core's SNS topic may `SendMessage` to
+  `tenant-lifecycle-groupmap-q` (explicit Deny for every other principal), and
+  only this service's role (plus listed break-glass roles) may
+  receive/delete/purge. Previously nothing restricted senders, so any
+  principal in the account with `sqs:SendMessage` on `*` could forge a
+  `TenantMembershipsPurged` and wipe any tenant's mappings. First-release
+  checklist step added, with a verification command.
+- A `tenant_admin` could map a group it belongs to onto `tenant_owner` and
+  become owner at its next login, or strip an owner by omitting the mapping.
+  Only a `tenant_owner` may now grant, change, or remove `tenant_owner`
+  group mappings; a `tenant_admin` may manage `tenant_admin`/`tender_admin`
+  only (`403 role_assignment_forbidden`, checked under the reconcile lock).
+- An envelope with an empty `type` was treated as `TenantMembershipsPurged`
+  and purged the tenant; it is now an error. A payload `tenant_id` that
+  differs from the envelope's is rejected.
+- The production dev-password guard also checks `PG_PASSWORD`.
+- Gateway-trusted identity headers could be forged by any pod in the
+  namespace: the NetworkPolicy no longer admits all same-namespace pods, and
+  the chart refuses to render with an empty `internalCallers` list unless
+  `allowNoInternalCallers` is set.
+- Enabling ingress without a JWT provider now fails the render (unless
+  `ingress.gateway.allowUnauthenticated`), so clients cannot supply their own
+  `x-tenant-*` headers.
+- Production startup refuses `DOCS_ENABLED=true` without `DOCS_AUTH_TOKEN`,
+  and a `DATABASE_URL` using the checked-in dev app-role password. The docs
+  token is compared in constant time.
+- `http.Server.ReadTimeout` (10s) bounds slow-body clients.
+- Removed unused CloudWatch Logs actions from the reference IAM policy.
+- GM-I1 shared `HTTP_PORT` with the tenant-admin API, which trusts gateway
+  identity headers, so any internal caller could also reach `/api/v1` and
+  forge `x-tenant-roles`. GM-I1 now listens only on `INTERNAL_HTTP_PORT`;
+  the NetworkPolicy grants each port separately, `strictProduction` requires
+  a mesh `AuthorizationPolicy` + `PeerAuthentication` (or
+  `mesh.acknowledgeNoMesh`), and ingress paths must start with `/api/`.
+- Migration `0001_init` creates `group_mapping_app` `NOLOGIN` with no
+  password (the login password is provisioned out of band; docker-compose
+  via `deploy/local/postgres-init/01-app-role.sql`), refuses an existing
+  role that is `SUPERUSER` or `BYPASSRLS`, and revokes `CREATE` on schema
+  `public` from `PUBLIC`. The down migration no longer drops the role.
+- `ENVIRONMENT` must be one of `dev`, `development`, `local`, `test`,
+  `staging`, `production`: a typo such as `prod` silently disabled every
+  production-only guard.
+- `PG_BOUNCER_MODE=false` is rejected at startup (it would bind
+  `app.tenant_id` session-wide on pooled connections).
+- Release: app credentials must come from a pre-provisioned `existingSecret`
+  under `strictProduction` (`vars.APP_EXISTING_SECRET`); the
+  `RELEASE_DATABASE_URL` / `RELEASE_VALKEY_PASSWORD` /
+  `RELEASE_MIGRATION_DATABASE_URL` paths are removed.
 ### Documentation
 - Added `ARCHITECTURE.md`, `CONTRIBUTING.md`; rewrote `README.md`.
 - Aligned the LLD, `ARCHITECTURE.md`, and `README.md` with the current code.
 
 ### Testing
-- Statement coverage raised from ~56% to ~97.8%.
+- Statement coverage raised from ~56% to ~95.2% (gate ≥ 95%).

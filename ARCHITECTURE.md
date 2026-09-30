@@ -6,15 +6,16 @@ For the public contract (endpoints, request/response shapes, environment variabl
 
 ## Mental model, in one paragraph
 
-`group-mapping-jit-config` is the system of record for three small tenant-scoped tables — `group_dept_role_mappings`, `group_tenant_role_mappings`, `group_dept_mappings` — that map an IdP (Keycloak) group name to a department/role for a tenant. It exposes six tenant-admin configuration endpoints (GM-1..GM-6, full-replacement reconcile semantics on every `PUT`, cache-aside reads backed by Valkey) and one internal, mTLS-only endpoint (GM-I1) that other services call at login/token-issuance time to resolve a caller's IdP groups into department/role assignments — GM-I1 is deliberately never cached, always a live read (GM-D3). It stores no memberships and makes no authorization decisions itself — it just answers "given these group names, what departments/roles do they map to for this tenant?" It consumes exactly one event, `TenantMembershipsPurged`, to cascade-delete a tenant's mappings, and publishes zero events.
+`group-mapping-jit-config` is the system of record for three small tenant-scoped tables — `group_dept_role_mappings`, `group_tenant_role_mappings`, `group_dept_mappings` — that map an IdP (Keycloak) group name to a department/role for a tenant. It exposes six tenant-admin configuration endpoints (GM-1..GM-6, full-replacement reconcile semantics on every `PUT`, cache-aside reads backed by Valkey) and one internal, mTLS-only endpoint (GM-I1, on its own listener, `INTERNAL_HTTP_PORT`) that other services call at login/token-issuance time to resolve a caller's IdP groups into department/role assignments — GM-I1 is deliberately never cached, always a live read (GM-D3). It stores no memberships and makes no authorization decisions itself — it just answers "given these group names, what departments/roles do they map to for this tenant?" It consumes exactly one event, `TenantMembershipsPurged`, to cascade-delete a tenant's mappings, and publishes zero events.
 
 ## Layer model
 
 ```mermaid
 graph TD
     subgraph cmd["Composition Root  —  cmd/group-mapping/"]
-        main["main.go\nbuild the shared gincommon-backed logger · pgcommon.ConfigFromEnv() + pgcommon.Pool\n(migrations applied in-process via pgmigrate.Runner) + Valkey client + Catalog Service client\nrouter registration · SQS consumer goroutine\nbackground: runProcessedEventsCleanup (hourly)\ngraceful shutdown order: HTTP+metrics servers -> cancel errgroup ctx -> SQS Run returns -> gincommon.Shutdown"]
-        config["config.go\nenv-driven config (non-Postgres settings), fails fast on missing\nCATALOG_SERVICE_BASE_URL / SQS_QUEUE_URL"]
+        main["main.go\nbuild the shared gincommon-backed logger · pgcommon.ConfigFromEnv() + pgcommon.Pool\n(migrations applied in-process via pgmigrate.Runner) + Valkey client + Catalog Service client\nrouter: Handler() on HTTP_PORT, InternalHandler() (GM-I1 only) on INTERNAL_HTTP_PORT · SQS consumer goroutine\nbackground: runProcessedEventsCleanup (startup sweep after ≤1m jitter, then hourly)\ngraceful shutdown order: HTTP + internal servers concurrently (20s) -> metrics server -> SQS Stop() -> pool DrainAndClose -> gincommon.Shutdown"]
+        config["config.go\nenv-driven config (non-Postgres settings), errors.Join of every problem:\nmissing CATALOG_SERVICE_BASE_URL / SQS_QUEUE_URL, invalid booleans (ParseBool),\nunknown ENVIRONMENT, PG_BOUNCER_MODE=false, clashing ports, lock ≥ statement timeout"]
+        readiness["readiness.go\ndbReadiness — /readyz Postgres Pinger; saturated pool still\nacquiring = ready without a ping; real pings feed group_mapping_db_up"]
         swagger_info["swagger_info.go\nSwaggo API metadata annotations"]
     end
 
@@ -24,7 +25,7 @@ graph TD
     end
 
     subgraph adapters_out["Outbound Adapters  —  internal/adapter/outbound/"]
-        postgres["postgres/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · ProcessedEventsRepository\nall tenant-scoped repos go through pgcommon.WithTenantTx\nmigrations/ (embedded) · migrate.go (RunMigrations) · logger_adapter.go · dsn.go"]
+        postgres["postgres/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · GroupResolutionRepository (GM-I1, one tx)\nProcessedEventsRepository\nall tenant-scoped repos go through withTenantTx\nmigrations/ (embedded) · migrate.go (RunMigrations) · logger_adapter.go · dsn.go"]
         valkey["valkey/\nCache (go-redis/v9)\ngm:departments (600s) · gm:mappings:{tenant}:local (120s)"]
         catalogclient["catalogclient/\nClient — Catalog Service HTTP integration\nCache-Aside department validation (GM-4)"]
     end
@@ -39,8 +40,8 @@ graph TD
 
     subgraph core["Core  —  internal/core/"]
         service["service/\nGroupMappingService — GM-1..GM-6, GM-I1\nOffboardingService — cascade delete on TenantMembershipsPurged"]
-        port["port/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · Cache · CatalogClient\nIdempotencyStore · TenantOffboardingService"]
-        domain["domain/\nGroupDeptRoleMapping · GroupTenantRoleMapping\nGroupDeptMapping · GroupResolution · DepartmentValidity\nDeptRole / TenantRole enums · DomainError\nReconcile[T any](current, desired, key) — generic diff algorithm"]
+        port["port/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · GroupResolver · Cache · CatalogClient\nIdempotencyStore · TenantOffboardingService"]
+        domain["domain/\nGroupDeptRoleMapping · GroupTenantRoleMapping\nGroupDeptMapping · GroupResolution · DepartmentValidity\nDeptRole / TenantRole enums · DomainError\nReconcile[T any](current, desired, key) — generic diff algorithm\nGroupKey — NFC + Unicode case folding, the single match key"]
     end
 
     subgraph observability_grp["Cross-cutting  —  internal/observability/"]
@@ -160,17 +161,17 @@ sequenceDiagram
     participant DB as PostgreSQL (RLS)
 
     Client ->>+ GW: HTTP request (JWT already validated upstream)
-    GW ->>+ MW: inject X-Tenant-Id / X-User-Id / X-Roles headers
+    GW ->>+ MW: inject X-Tenant-Id / X-User-Id / X-Tenant-Roles headers
     Note over MW: maxBodySize (1 MiB cap, POST/PUT/PATCH) — oversized bodies → 400<br/>HandleMethodNotAllowed=true — wrong verb on known path → 405
     Note over MW: gincommon.ObservabilityMiddlewares — panic recovery, request-id,<br/>OTel HTTP server span (extracts incoming traceparent), correlation<br/>response headers, http_requests_total / _duration_seconds,<br/>structured http_request log
 
     alt tenant-admin config endpoint (GM-1..GM-6)
         MW ->>+ RBAC: c.Next()
-        Note over RBAC: gincommon.ProtectedMiddlewares parses X-Tenant-Id/X-User-Id/X-Roles<br/>into RequestContext, then requireRoles: 403 unless tenant_admin/owner,<br/>then requireOwnTenant: 403 unless rc.TenantID == :id (GM-D9)
+        Note over RBAC: gincommon.ProtectedMiddlewares parses X-Tenant-Id/X-User-Id/X-Tenant-Roles<br/>into RequestContext, then requireRoles: 403 unless tenant_admin/tenant_owner,<br/>then requireOwnTenant: 403 unless rc.TenantID == :id (GM-D9)
         RBAC ->>+ H: c.Next()
-    else internal JIT resolution (GM-I1)
+    else internal JIT resolution (GM-I1) — INTERNAL_HTTP_PORT only
         MW ->>+ H: c.Next()
-        Note over H: no RBAC, no ProtectedMiddlewares — mTLS-only network path,<br/>tenant isolation still enforced by RLS alone
+        Note over H: separate Gin engine (Router.InternalHandler) on its own listener;<br/>HTTP_PORT does not route /internal/*. No RBAC, no ProtectedMiddlewares —<br/>mTLS-only network path, tenant isolation still enforced by RLS alone
     end
 
     Note over H: path param :id parsed as tenant UUID (uuid.Parse)<br/>request body bound + domain-level Validate() called
@@ -185,7 +186,7 @@ sequenceDiagram
         SVC -->>- H: result or error
     end
 
-    H -->>- MW: response (200/201/4xx/5xx)
+    H -->>- MW: response (200/201/4xx/5xx, or 499 client_closed_request if the client canceled)
     MW -->>- GW: return
     Note over MW: http_requests_total / _duration_seconds recorded (gincommon)<br/>OTel span ended · structured http_request log written
     GW -->>- Client: HTTP response
@@ -212,7 +213,7 @@ sequenceDiagram
 
     H ->>+ SVC: ReplaceDeptRoleMappings / ReplaceTenantRoleMappings / ReplaceDeptMappings(ctx, tenantID, desired)
 
-    Note over SVC: domain-level Validate() on every desired row first<br/>(e.g. role != "member" -> ErrInvalidRole, 422, no I/O yet)
+    Note over SVC: domain-level Validate() on every desired row first<br/>(e.g. role != "member" -> ErrInvalidRole, no I/O yet)
 
     opt GM-4 department mappings only
         SVC ->>+ Catalog: ValidateDepartments(ctx, departmentIDs)
@@ -232,38 +233,41 @@ sequenceDiagram
     SVC ->>+ Repo: ReplaceMappings(ctx, tenantID, desired)
     Repo ->>+ TX: WithTenantTx(ctx, pool, tenantID, fn)
     TX ->>+ DB: SELECT set_config('app.tenant_id', $1, true)
-    TX ->>+ DB: SELECT ... WHERE tenant_id=$1 FOR UPDATE
-    Note over DB: row-lock the tenant's current mappings for the rest of<br/>this transaction — two concurrent PUTs for the same tenant<br/>serialize instead of racing to compute conflicting diffs
+    TX ->>+ DB: set_config('statement_timeout', …, true), set_config('lock_timeout', …, true)
+    TX ->>+ DB: SELECT pg_advisory_xact_lock(hashtextextended('<table>:<tenant>', 0))
+    Note over DB: per-tenant, per-table lock held until COMMIT/ROLLBACK — two concurrent<br/>PUTs (even a tenant's first, with no rows to lock) serialize instead of<br/>racing. A waiter past PG_LOCK_TIMEOUT fails 55P03 → 409 mapping_conflict<br/>(only this lock's 55P03 — any other lock wait is 503 db_unavailable)
+    TX ->>+ DB: SELECT ... WHERE tenant_id=$1 (read after the lock)
     DB -->>- TX: current rows
 
     TX ->> TX: domain.Reconcile[T](current, desired, key)
     Note over TX: generic set diff keyed by the row's natural key.<br/>toInsert = in desired, not in current (by key)<br/>toDelete = in current, not in desired (by key)<br/>rows present in both are left untouched — no spurious UPDATEs
 
     TX ->>+ DB: DELETE ... WHERE id = ANY(toDelete ids)
-    TX ->>+ DB: INSERT INTO ... VALUES ... (one per row in toInsert)
+    TX ->>+ DB: UPDATE ... FROM unnest(...) (one statement: retained rows whose spelling/role_code changed)
+    TX ->>+ DB: INSERT INTO ... SELECT FROM unnest(...) (one statement for all of toInsert)
     TX ->>+ DB: SELECT ... WHERE tenant_id=$1 (reselect final state)
     Note over DB: delete+insert+reselect commit or roll back together.<br/>Re-submitting the same desired set twice is a no-op the second<br/>time (toInsert/toDelete both empty) — PUT is idempotent.
     DB -->>- TX: final rows
     TX -->>- Repo: nil
     Repo -->>- SVC: updated mapping set
 
-    SVC ->>+ Cache: InvalidateMappings(ctx, tenantID)
-    Note over Cache: DEL gm:mappings:{tenant}:local — best-effort,<br/>a failed DEL just means the next GM-1/GM-3/GM-6 read<br/>serves a stale snapshot until the 120s TTL expires<br/>(GM-I1 is unaffected either way — it never reads this key)
+    SVC ->>+ Cache: InvalidateMappings(WithoutCancel(ctx) + 1s timeout, tenantID), one retry
+    Note over Cache: SET gm:mappings:{tenant}:local = __invalidated__ (15s fence) — detached from<br/>the request's cancellation (the write already committed). Still best-effort:<br/>a final failure is logged + counted (group_mapping_cache_invalidation_failures_total)<br/>and the next GM-1/GM-3/GM-6 read may serve a stale snapshot until the 120s TTL<br/>(GM-I1 is unaffected either way — it never reads this key)
     Cache -->>- SVC: ok (or logged, non-fatal)
 
-    SVC ->> SVC: metrics.RecordWrite(ctx, mappingType, "success"|"error")
+    SVC ->> SVC: metrics.RecordWrite(ctx, mappingType, "success"|"rejected"|"canceled"|"error")
     SVC -->>- H: updated mapping set
 ```
 
 > Source: [`docs/architecture/mermaid/reconcile-write-flow.mmd`](docs/architecture/mermaid/reconcile-write-flow.mmd)
 
-The natural key per table (see `internal/adapter/outbound/postgres/migrations/0001_init.up.sql`'s `UNIQUE` constraints, mirrored by each repository's `*Key` function):
+The natural key per table, enforced case-insensitively by the unique `uq_*_group_key*` indexes in `internal/adapter/outbound/postgres/migrations/0001_init.up.sql`. `group_key` is a stored column computed in Go by `domain.GroupKey` (NFC + Unicode case folding, `golang.org/x/text/cases`) — the single case-folding authority for DTO duplicate checks, reconcile keys, uniqueness, and lookups (`group_key = ANY($2)`); Postgres `lower()`, whose result depends on the database's `LC_CTYPE`, is never used:
 
 | Table | Natural key |
 |---|---|
-| `group_dept_role_mappings` | `(tenant_id, keycloak_group_name)` — one role per group, no department component |
-| `group_tenant_role_mappings` | `(tenant_id, keycloak_group_name)` — one role per group |
-| `group_dept_mappings` | `(tenant_id, keycloak_group_name, department_id)` — a group may map to multiple departments |
+| `group_dept_role_mappings` | `(tenant_id, group_key)` — one role per group, no department component |
+| `group_tenant_role_mappings` | `(tenant_id, group_key)` — one role per group |
+| `group_dept_mappings` | `(tenant_id, group_key, department_id)` — a group may map to multiple departments |
 
 ## Event consumer flow
 
@@ -293,6 +297,9 @@ sequenceDiagram
     end
     PE ->>+ C: Handle(env) — deliveries 1-4
     C ->> C: validate env.Type/env.ID (uuid)/env.TenantID (uuid) present
+    alt env.time older than 8 days (maxEventAge = processed_events retention)
+        C -->> SQS: error — stale purge refused, not replayed (ends in the DLQ; zero time accepted)
+    end
 
     C ->>+ Idem: IsProcessed(ctx, event_id)
     Idem -->>- C: true | false
@@ -333,6 +340,8 @@ sequenceDiagram
 
 Idempotency is checked **before** doing any work and recorded **only after** the cascade fully succeeds — never the reverse. Marking an event processed before the cascade completes would risk silently skipping a tenant's mappings forever if the process crashed in between.
 
+A `TenantMembershipsPurged` whose envelope `time` is older than 8 days (`maxEventAge`, equal to the `processed_events` retention) is refused with an error — so it ends in the DLQ — rather than replayed: past that window the dedup record may already be pruned, and a late redrive could wipe a tenant re-onboarded under the same id since. A zero timestamp is accepted.
+
 ### Schema dependency on the producer
 
 This service registers, versions, and governs nothing in a schema registry — it publishes zero events, so there is no `platform-schemagov`/Glue integration anywhere in this codebase (unlike sibling services that produce events, e.g. `iam-org-membership`). `api/asyncapi.yaml`'s `TenantMembershipsPurged` message carries an `x-consumer-schema-dependency` block instead of the producer-side `x-lifecycle` annotation, documenting the exact shape (`id`, `type`, `tenant_id`, `time` — the real `platform-events` `Envelope[T]` wire field names, confirmed against `pkg/events/envelope.go`) this consumer depends on.
@@ -356,73 +365,79 @@ flowchart TD
 
     subgraph adminreads["GM-1 / GM-3 / GM-6 — Tenant-Admin Reads  (GET .../department-roles, .../departments, .../tenant-roles)"]
         A1(["RBAC-checked caller"]) --> A2{"gm:mappings:{tenant}:local\ncache hit?"}
-        A2 -- yes --> A3["metrics.RecordCacheHit(true)\nextract this table's slice from the snapshot\nReturn 200 immediately"]
+        A2 -- "yes (fence = miss)" --> A3["metrics.RecordCacheHit(true)\nextract this table's slice from the snapshot\nReturn 200 immediately"]
         A2 -- no  --> A4["metrics.RecordCacheHit(false)\nload full snapshot: 3 repos in parallel\n(dept-role, tenant-role, dept), RLS-scoped"]
-        A4 --> A5["SetMappings — back-fill cache, 120s TTL"]
+        A4 --> A5["SetMappings — back-fill cache, 120s TTL\nSET NX: never overwrites an invalidation fence"]
         A5 --> A6["extract this table's slice from the snapshot\nReturn 200"]
     end
 
     subgraph resolve["GM-I1 — Internal JIT Resolution  (POST /internal/tenants/:id/group-resolution)"]
-        R1(["mTLS-only caller, no RBAC"]) --> R2["load full snapshot: 3 repos in parallel\n(dept-role, tenant-role, dept), RLS-scoped\n— gm:mappings:{tenant}:local is never read or written here"]
-        R2 --> R3["filter snapshot to requested groups\nReturn 200"]
+        R1(["mTLS-only caller, no RBAC\n(INTERNAL_HTTP_PORT)"]) --> R2["normalize names (trim/NFC, dedup by GroupKey)\nempty → return [] with no DB call"]
+        R2 --> R3["GroupResolver: 3 SQL-filtered lookups in ONE\nwithTenantTx on one connection:\ngroup_key = ANY($2), RLS-scoped\n— gm:mappings:{tenant}:local is never read or written here\nReturn 200"]
     end
 
     subgraph catalog["GM-4 — Department Validation  (PUT .../departments)"]
         C1(["ReplaceDeptMappings"]) --> C2{"gm:departments\ncache hit?"}
         C2 -- yes --> C3["Validate desired department ids against\ncached department list"]
         C2 -- no  --> C4["Fetch from Catalog Service over HTTP"]
-        C4 --> C5["SetDepartments — back-fill cache, 600s TTL"]
+        C4 --> C5["SetDepartments — back-fill cache, 600s TTL\n(singleflight-collapsed, 8 MiB body cap)"]
         C5 --> C3
         C3 --> C6{"any department id not active?"}
-        C6 -- yes --> C7["ErrDepartmentNotInCatalog, 422\nno write attempted"]
+        C6 -- "yes, list was cached" --> C9["refetch once from Catalog Service\n(refetch failure → cached verdict stands)"]
+        C9 --> C6b{"still rejected?"}
+        C6b -- yes --> C7
+        C6b -- no --> C8
+        C6 -- "yes, list was fresh" --> C7["ErrDepartmentNotInCatalog, 422\nno write attempted"]
         C6 -- no  --> C8["Proceed to reconcile write"]
     end
 
     subgraph write["Write / Invalidation Path  (any PUT — GM-2, GM-4, GM-6)"]
         W1(["Reconcile + commit inside\na single WithTenantTx"]) --> W2{"Committed?"}
         W2 -- no → rollback --> W3["No cache operation\ntransaction error returned"]
-        W2 -- yes --> W4["InvalidateMappings(tenantID)\nDEL gm:mappings:{tenant}:local\n(best-effort — failure logged, not fatal)"]
-        W4 --> W5["Return updated mapping set\nNext GM-1/GM-3/GM-6 read re-populates cache\n— GM-I1 is unaffected, it never used it"]
+        W2 -- yes --> W4["InvalidateMappings(tenantID)\nSET gm:mappings:{tenant}:local = __invalidated__, 15s TTL\n(detached ctx, 1s/attempt, one retry — final failure\nlogged + counted, not fatal)"]
+        W4 --> W5["Return updated mapping set\nReads within 15s go to Postgres uncached; after the fence\nexpires the next GM-1/GM-3/GM-6 read re-populates\n— GM-I1 is unaffected, it never used it"]
     end
 
     subgraph offboard["Tenant Offboarding Cascade"]
         O1(["TenantMembershipsPurged consumed"]) --> O2["DELETE from all 3 tables"]
-        O2 --> O3["InvalidateMappings(tenantID)\nsame DEL as the write path"]
+        O2 --> O3["InvalidateMappings(tenantID)\nsame fence as the write path"]
     end
 
     subgraph ttl["TTL Self-Healing"]
-        T1["Valkey unavailable, or DEL/SET fails"] --> T2["Stale/absent entry\nat worst serves data up to 120s or 600s old"]
+        T1["Valkey unavailable, or a fence/SET write fails"] --> T2["Stale/absent entry\nat worst serves data up to 120s or 600s old"]
         T2 --> T3["Next read past TTL re-populates\nfrom the source of truth"]
     end
 
-    note1["gm:departments is never invalidated by a write in this service —\nit expires on its own 600s TTL and is refreshed lazily on the next miss.\nOnly gm:mappings:{tenant}:local is explicitly DEL'd, because it is the\nonly region this service's own writes can make stale."]
+    note1["gm:departments is never invalidated by a write in this service —\nit expires on its own 600s TTL and is refreshed lazily on the next miss.\nOnly gm:mappings:{tenant}:local is explicitly invalidated (fenced), because it is the\nonly region this service's own writes can make stale."]
 
     note2["GM-D3: GM-I1 deliberately never touches gm:mappings:{tenant}:local.\nIt sits on the login/provisioning hot path, where a stale cache is a\ncorrectness risk, not just a latency one — so it always reads live."]
 ```
 
 > Source: [`docs/architecture/mermaid/cache-strategy.mmd`](docs/architecture/mermaid/cache-strategy.mmd)
 
-Valkey is advisory everywhere: every read path falls back to Postgres on a cache miss or a Valkey outage, and `/readyz` does not fail solely because Valkey is unreachable in the current build (see `handler_health.go`).
+Valkey is advisory everywhere: every read path falls back to Postgres on a cache miss or a Valkey outage, and `/readyz` never fails on Valkey or the Catalog Service — it reports them `"degraded"` (results cached 30s) and gates only on Postgres (see `handler_health.go`). Invalidation writes a 15s `__invalidated__` fence rather than a `DEL`, and back-fill is `SET NX`, so a reader holding a pre-write snapshot can't repopulate stale data over it; reads within those 15s go to Postgres. The write path's invalidation runs on `context.WithoutCancel` (1s per attempt, one retry), so a client disconnecting after commit no longer skips the fence; a final failure increments `group_mapping_cache_invalidation_failures_total`.
 
 ## Data model overview
 
-Database `group_mapping` on shared RDS PostgreSQL (PgBouncer-fronted, transaction pooling). **Four tables**, all defined in one consolidated migration (`internal/adapter/outbound/postgres/migrations/0001_init.up.sql`) — since this service has never been deployed, there is no incremental migration history with dead expand/contract steps to carry forward:
+Database `group_mapping` on shared RDS PostgreSQL (PgBouncer-fronted, transaction pooling). **Four tables**, defined in `internal/adapter/outbound/postgres/migrations/0001_init.up.sql` (the single pre-deploy migration), with case-insensitive natural keys (on the Go-computed `group_key` column):
 
 | Table | Natural key | RLS | Notes |
 |---|---|---|---|
-| `group_dept_role_mappings` | `(tenant_id, keycloak_group_name)` | `ENABLE`+`FORCE`, `REVOKE ALL FROM PUBLIC` | `role_code dept_role` (enum: `preparator`, `reviewer`, `approver`) |
-| `group_tenant_role_mappings` | `(tenant_id, keycloak_group_name)` | `ENABLE`+`FORCE`, `REVOKE ALL FROM PUBLIC` | `role_code tenant_role` (enum: `tenant_owner`, `tenant_admin`, `tender_admin`, `member`), plus `CONSTRAINT chk_gtrm_no_member CHECK (role_code <> 'member')` — the DB-level backstop behind `ErrInvalidRole` (see [Key invariants](#key-invariants)) |
-| `group_dept_mappings` | `(tenant_id, keycloak_group_name, department_id)` | `ENABLE`+`FORCE`, `REVOKE ALL FROM PUBLIC` | `department_id` validated against the Catalog Service (`gm:departments` cache), not a local FK — there is no local `departments` table to reference |
-| `processed_events` | `(event_id, consumer)` | none (RLS-exempt, not tenant-scoped) | Global idempotency ledger; 8-day retention, pruned hourly (`runProcessedEventsCleanup`, `cmd/group-mapping/main.go`) |
+| `group_dept_role_mappings` | `(tenant_id, group_key)` | `ENABLE`+`FORCE`, `REVOKE ALL FROM PUBLIC` | `role_code dept_role` (enum: `preparator`, `reviewer`, `approver`) |
+| `group_tenant_role_mappings` | `(tenant_id, group_key)` | `ENABLE`+`FORCE`, `REVOKE ALL FROM PUBLIC` | `role_code tenant_role` (enum: `tenant_owner`, `tenant_admin`, `tender_admin`, `member`), plus `CONSTRAINT chk_gtrm_no_member CHECK (role_code <> 'member')` — the DB-level backstop behind `ErrInvalidRole` (see [Key invariants](#key-invariants)) |
+| `group_dept_mappings` | `(tenant_id, group_key, department_id)` | `ENABLE`+`FORCE`, `REVOKE ALL FROM PUBLIC` | `department_id` validated against the Catalog Service (`gm:departments` cache), not a local FK — there is no local `departments` table to reference |
+| `processed_events` | `(event_id, consumer)` | none (RLS-exempt, not tenant-scoped) | Global idempotency ledger; 8-day retention, pruned at startup (after ≤1m jitter) and then hourly (`runProcessedEventsCleanup`, `cmd/group-mapping/main.go`) |
 
-Every mapping table carries `id`, `tenant_id`, `keycloak_group_name text NOT NULL CHECK (keycloak_group_name <> '')`, `created_at`, `updated_at`, and `record_version bigint NOT NULL DEFAULT 1 CHECK (record_version > 0)`, bumped by the shared `touch_row()` `BEFORE UPDATE ... FOR EACH ROW` trigger, guarded by `WHEN (OLD.* IS DISTINCT FROM NEW.*)` so a no-op reconcile write never spuriously advances the version (see [Reconcile write flow](#reconcile-write-flow) and [Concurrency](#concurrency)).
+Every mapping table carries `id`, `tenant_id`, `keycloak_group_name text NOT NULL CHECK (keycloak_group_name <> '')`, `group_key text NOT NULL CHECK (group_key <> '')`, `created_at`, `updated_at`, and `record_version bigint NOT NULL DEFAULT 1 CHECK (record_version > 0)`, bumped by the shared `touch_row()` `BEFORE UPDATE ... FOR EACH ROW` trigger, guarded by `WHEN (OLD.* IS DISTINCT FROM NEW.*)` so a no-op reconcile write never spuriously advances the version (see [Reconcile write flow](#reconcile-write-flow) and [Concurrency](#concurrency)).
 
 **Two Postgres roles** — one fewer than the three-role model some sibling services use, since this service has no equivalent of a `NOLOGIN BYPASSRLS` compliance-read role:
 
 | Role | Grants | Used by |
 |---|---|---|
-| `group_mapping_app` | `SELECT, INSERT, UPDATE, DELETE` on all four tables, `LOGIN NOBYPASSRLS` — created by the migration itself (`CREATE ROLE ... IF NOT EXISTS`) | The running server pod's `pgcommon.Pool` (`DATABASE_URL`) |
+| `group_mapping_app` | `SELECT, INSERT, UPDATE, DELETE` on all four tables, `NOSUPERUSER NOBYPASSRLS` — created by the migration itself if absent, `NOLOGIN` with **no password**; the login password is provisioned out of band (`ALTER ROLE group_mapping_app LOGIN PASSWORD ...`; docker-compose does it via `deploy/local/postgres-init/01-app-role.sql`, the testcontainers fixture via `ALTER ROLE`). The migration `RAISE`s if an existing role is `SUPERUSER` or `BYPASSRLS`, and the down migration never drops it | The running server pod's `pgcommon.Pool` (`DATABASE_URL`) |
 | *(externally-provisioned migration role)* | `BYPASSRLS`, DDL | `postgres.RunMigrations` (`MIGRATION_DATABASE_URL`) — deliberately **not** created by this migration itself, to avoid the chicken-and-egg problem of a migration creating the very role required to run it (unlike `group_mapping_app`, which the migration *is* privileged enough to create, since it needs no elevated grant) |
+
+The migration also runs `REVOKE CREATE ON SCHEMA public FROM PUBLIC` — the app role needs no DDL at all.
 
 Full table/enum/constraint catalogue is in [`.claude/database.md`](.claude/database.md).
 
@@ -461,9 +476,9 @@ sequenceDiagram
 
 > Source: [`docs/architecture/mermaid/rls-guc-flow.mmd`](docs/architecture/mermaid/rls-guc-flow.mmd)
 
-All three mapping tables have both `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` (`internal/adapter/outbound/postgres/migrations/0001_init.up.sql`). `FORCE` matters: without it, RLS is bypassed for the table owner, which would silently defeat the policy for any migration or admin tooling that connects as the owning role. The runtime role, `group_mapping_app`, is created `NOBYPASSRLS` in the same migration — it can never bypass RLS even by accident, and no future migration may widen that grant.
+All three mapping tables have both `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` (`internal/adapter/outbound/postgres/migrations/0001_init.up.sql`). `FORCE` matters: without it, RLS is bypassed for the table owner, which would silently defeat the policy for any migration or admin tooling that connects as the owning role. The runtime role, `group_mapping_app`, is created `NOBYPASSRLS` in the same migration — and the migration refuses to proceed against a pre-existing role that is `SUPERUSER` or `BYPASSRLS` — so it can never bypass RLS even by accident, and no future migration may widen that grant. `PG_BOUNCER_MODE=false` is rejected at startup, so the tenant GUC is always bound transaction-locally.
 
-`processed_events` (also `internal/adapter/outbound/postgres/migrations/0001_init.up.sql`) intentionally carries **no** RLS policy — it is not tenant-scoped data, it is a global idempotency ledger keyed by `event_id`, so `ProcessedEventsRepository` talks to the pool directly rather than through `WithTenantTx`.
+`processed_events` (also `internal/adapter/outbound/postgres/migrations/0001_init.up.sql`) intentionally carries **no** RLS policy — it is not tenant-scoped data, it is a global idempotency ledger keyed by `event_id`, so `ProcessedEventsRepository` uses `withPool` (a GUC-less transaction) rather than `WithTenantTx`.
 
 ## Observability stack
 
@@ -471,7 +486,7 @@ All three mapping tables have both `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LE
 graph LR
     subgraph request["Per-request middleware chain (router.go)"]
         obs_mw["gincommon.ObservabilityMiddlewares\n· panic recovery — defer recover(), log panic + stack, 500 JSON\n· request-id — read/generate X-Request-Id\n· OTel HTTP server span — extracts incoming traceparent\n· correlation response headers — X-Trace-Id / X-Request-Id\n· http_* Prometheus metrics\n· structured http_request log"]
-        reqctx["gincommon.ProtectedMiddlewares (GM-1..GM-6 only)\n· parse X-Tenant-Id / X-User-Id / X-Roles\n· store RequestContext in Gin context"]
+        reqctx["gincommon.ProtectedMiddlewares (GM-1..GM-6 only)\n· parse X-Tenant-Id / X-User-Id / X-Tenant-Roles\n· store RequestContext in Gin context"]
     end
 
     subgraph prom["Prometheus metrics  →  GET /metrics (separate port, METRICS_PORT)"]
@@ -479,9 +494,12 @@ graph LR
         p2["http_request_duration_seconds\n{method, route, status_class, error_class}\n(gincommon)"]
         p2b["http_request_timeout_total\n{method, route} — fires on gincommon.TimeoutMiddleware\n(router.go's requestTimeout, 15s)"]
         p3["group_mapping_writes_total\n{mapping_type, result}\nmapping_type ∈ {dept_role, tenant_role, dept}"]
-        p4["group_mapping_resolution_calls_total\n{result}  — GM-I1 calls"]
+        p4["group_mapping_resolution_calls_total\n{result}  — GM-I1 calls\n(client cancel → result=canceled, not error)"]
         p5["group_mapping_tenant_offboarding_cascade_total\n{result}  — offboarding consumer"]
-        p6["group_mapping_cache_hit_ratio\ngauge — hits / (hits+misses) since process start,\nfed by RecordCacheHit on every GM-I1 call"]
+        p6["group_mapping_cache_hit_ratio\ngauge — hits / (hits+misses) since process start,\nfed by RecordCacheHit on GM-1/3/6 + GM-4 lookups\n(not pre-initialized)"]
+        p7["group_mapping_cache_requests_total\n{key, result} — per-lookup counter\nthe cache-hit alert rates"]
+        p8["group_mapping_cache_invalidation_failures_total\npost-commit fence failed after its retry"]
+        p9["group_mapping_db_up\ngauge 1/0 — /readyz Postgres check (dbReadiness)"]
     end
 
     subgraph otel["OpenTelemetry Traces"]
@@ -500,7 +518,7 @@ graph LR
     end
 
     subgraph bg["Background goroutine (cmd/group-mapping/main.go)"]
-        cleanup["runProcessedEventsCleanup\n· DELETE FROM processed_events WHERE processed_at < now() - retention\n· runs hourly (ProcessedEventsCleanupInterval), 8-day retention\n· keeps the idempotency table from growing unbounded"]
+        cleanup["runProcessedEventsCleanup\n· DELETE FROM processed_events WHERE processed_at < now() - retention\n· first sweep at startup after ≤1m jitter, then hourly\n  (ProcessedEventsCleanupInterval), 8-day retention\n· keeps the idempotency table from growing unbounded"]
     end
 
     obs_mw --> ot1
@@ -517,17 +535,20 @@ graph LR
 
 ## Concurrency
 
-There is no per-row optimistic-locking `WHERE ... AND record_version = $n` anywhere in this codebase — reconcile writes never `UPDATE` an existing row (a row present in both `current` and `desired` is left untouched entirely). `record_version` exists purely as an audit column, bumped by the `touch_row()` trigger (`internal/adapter/outbound/postgres/migrations/0001_init.up.sql`) on any future `UPDATE` this service doesn't currently perform.
+There is no per-row optimistic-locking `WHERE ... AND record_version = $n` anywhere in this codebase. `record_version` exists purely as an audit column, bumped by the `touch_row()` trigger (`internal/adapter/outbound/postgres/migrations/0001_init.up.sql`) — today only by the dept-role/tenant-role repositories' retained-but-changed `role_code` `UPDATE` pass.
 
-The actual concurrency control is the `SELECT ... FOR UPDATE` row lock taken inside `ReplaceMappings`'s transaction (see [Reconcile write flow](#reconcile-write-flow)): two concurrent `PUT`s for the same tenant and mapping type serialize on that lock rather than racing to compute conflicting `{toInsert, toDelete}` sets against a stale `current` snapshot.
+The actual concurrency control is a transaction-scoped advisory lock, `pg_advisory_xact_lock(hashtextextended('<table>:<tenant>', 0))` (`lockTenantTable`, `tenanttx.go`), taken first in every `ReplaceMappings` and `DeleteTenantMappings` transaction, before the current-state read (see [Reconcile write flow](#reconcile-write-flow)). Two concurrent `PUT`s for the same tenant and mapping type serialize on it rather than racing to compute conflicting `{toInsert, toDelete}` sets. It replaced `SELECT ... FOR UPDATE`, which locks nothing on a tenant with no rows and, under READ COMMITTED, never shows a waiter rows a concurrent transaction inserted. Being transaction-scoped, it is safe under PgBouncer transaction pooling.
+
+Every transaction also sets `statement_timeout`/`lock_timeout` transaction-locally (`PG_STATEMENT_TIMEOUT`/`PG_LOCK_TIMEOUT`, defaults 5s/3s — honored with `DATABASE_URL` and behind PgBouncer). `PG_LOCK_TIMEOUT` must be non-zero and less than `PG_STATEMENT_TIMEOUT` (startup fails otherwise), so a lock wait gives up before the statement does. A reconcile-lock waiter that exceeds `lock_timeout` (`55P03` raised by `lockTenantTable` itself), a residual `23505` unique violation, or a deadlock/serialization failure (`40P01`/`40001`) that exhausted `RunInTxWithRetryOpts`' attempts surfaces as `409 mapping_conflict` — a retryable concurrent-write signal, not a 500. A `55P03` from any *other* lock wait (e.g. a read behind a migration's DDL lock) is a database-side stall: `503 db_unavailable`. Inserts and updates are each one statement over `unnest()`ed arrays, so the lock is held for a bounded number of round trips regardless of body size.
 
 ## Failure domains
 
 | Dependency | Failure mode | Effect |
 |---|---|---|
-| PostgreSQL | unreachable | `/readyz` returns 503; all reads/writes fail; RLS never bypassed even under connection errors |
-| Valkey | unreachable | GM-I1 resolution falls through to Postgres on every call (slower, still correct); GM-4 catalog validation falls through to a live Catalog Service call; writes proceed, cache invalidation is logged and swallowed |
-| Catalog Service | unreachable | GM-4 `PUT` fails closed with `ErrCatalogUnavailable` (503) if `gm:departments` is also cold — no write is applied without a validated department list |
+| PostgreSQL | unreachable | `/readyz` returns 503 (the only dependency that gates readiness) and `group_mapping_db_up` drops to 0; all reads/writes fail (`503 db_unavailable`, including a request that lands after shutdown closed the pool); RLS never bypassed even under connection errors |
+| PostgreSQL | pool saturated (every connection acquired) | `/readyz` reports ready without pinging while connections are still being acquired between probes (pinging through a full pool timed out on every pod at once under login load); a saturated pool making no progress — hung database, leaked connections — is pinged and fails |
+| Valkey | unreachable | `/readyz` reports `"degraded"` but stays 200; GM-1/3/6 reads fall through to Postgres (GM-I1 never uses the cache anyway); GM-4 catalog validation falls through to a live Catalog Service call; writes proceed, cache invalidation is logged and swallowed |
+| Catalog Service | unreachable | GM-4 `PUT` fails closed with `ErrCatalogUnavailable` (503, cause kept via `domain.WithCause`) if `gm:departments` is also cold — no write is applied without a validated department list. `/readyz` reports it `"degraded"` without failing, so GM-I1 and every other route keep serving; its check answers without I/O after a successful fetch within 10 minutes, otherwise refreshes, and treats any non-200 (incl. 401/403) as unhealthy |
 | SQS (`tenant-lifecycle-groupmap-q`) | consumer down or erroring | Messages redeliver (SQS visibility timeout) until `maxReceiveCount=5`, then move to the DLQ — `DeadLetterHandler` logs the 5th delivery first (`WithMaxReceiveCount(4)`); no data loss, cascade delay only |
 | Producer (Core) publishing Glue-encoded | `dataschema` set, `data` = base64 Glue wire format | The consumer's `GlueDecoder` (`events.WithConsumerCodec`) strips the header before `Handle` — no registry lookup, no AWS permission. Without it every such message would fail decode and land in the DLQ with the cascade never run |
 | This service, entirely down | — | No other service is blocked: nothing publishes to this service, and the only caller of GM-I1 (JIT resolution) is on a login-time path, not every request |
@@ -537,7 +558,9 @@ The actual concurrency control is the `SELECT ... FOR UPDATE` row lock taken ins
 - **Full-replacement, not merge.** A `PUT` body is the tenant's complete desired state for that mapping type. Omitting a row from the body deletes it.
 - **Idempotent PUT.** Submitting the same desired set twice produces zero writes the second time (`Reconcile` returns empty `{toInsert, toDelete}`).
 - **RLS is fail-closed, not fail-open.** A missing or unbound `app.tenant_id` GUC excludes every row on read and rejects every write — it can never accidentally return another tenant's data.
-- **`group_mapping_app` never has `BYPASSRLS`.** No migration may grant it, at any point.
+- **`group_mapping_app` never has `BYPASSRLS`.** No migration may grant it, at any point; `0001_init` refuses a pre-existing role that has it (or `SUPERUSER`).
+- **One case-folding authority.** `domain.GroupKey` computes every match key; nothing folds case in SQL.
+- **GM-I1 only on `INTERNAL_HTTP_PORT`.** The public listener never routes `/internal/*`.
 - **Zero events published.** This service has no outbox, no SNS producer, no Glue schema registration. If a future requirement needs it to publish, that is a new architectural component, not an extension of the existing consumer.
 - **Idempotent event consumption.** `processed_events` guarantees a redelivered `TenantMembershipsPurged` never re-runs a completed cascade; `MarkProcessed` only happens after `HandleTenantOffboarded` returns `nil`.
 - **`role_code = "member"` can never be assigned via a group mapping** (`ErrInvalidRole`) — membership itself is owned by a different service; this one only maps groups to non-member roles.
@@ -552,25 +575,27 @@ Two-stage `Dockerfile`: `golang:1.26.6-bookworm` builder (digest-pinned), runtim
 
 ### Helm chart
 
-`deploy/helm/group-mapping/` renders one `Deployment` and, deliberately, **no `CronJob` template** — this service's only periodic work (`processed_events` retention pruning) runs as an in-process goroutine on an hourly ticker inside the same pod, not a separately-scheduled job, since there's no separate binary for a CronJob to dispatch. HPA: `minReplicas: 2` / `maxReplicas: 10`, CPU 70% / memory 80%, plus an optional RPS-based scaling metric (`autoscaling.targetRPSPerReplica`, off by default — set > 0 and apply `deploy/monitoring/prometheus-adapter-rule.yaml` to enable it). PDB `minAvailable: 1`. `terminationGracePeriodSeconds: 80` — a 5 s `preStop` sleep (lets the pod drain from the Service's endpoint list before `SIGTERM`) plus the shutdown sequence in `main.go`: HTTP+metrics server `Shutdown` → SQS consumer `Stop()` → deferred Postgres pool `DrainAndClose` → Valkey client `Close()` → tracer/logger flush. NetworkPolicy restricts ingress to the gateway namespace (public `/api/v1` routes and the internal `/internal` route both arrive on the same "http" port) plus same-namespace callers, and `/metrics` to the monitoring namespace; egress is limited to Postgres, Valkey, the Catalog Service, AWS SQS (443, receive-only — no SNS, since this service publishes zero events), and the OTel collector.
+`deploy/helm/group-mapping/` renders one `Deployment` and, deliberately, **no `CronJob` template** — this service's only periodic work (`processed_events` retention pruning) runs as an in-process goroutine (a startup sweep, then an hourly ticker) inside the same pod, not a separately-scheduled job, since there's no separate binary for a CronJob to dispatch. HPA: `minReplicas: 2` / `maxReplicas: 10`, CPU 70% (memory scaling opt-in, default off — Go returns heap lazily, so memory does not track load), plus an optional RPS-based scaling metric (`autoscaling.targetRPSPerReplica`, off by default — set > 0 and apply `deploy/monitoring/prometheus-adapter-rule.yaml` to enable it). PDB `maxUnavailable: 1`. Preferred per-hostname anti-affinity plus zone/hostname topology spread (`ScheduleAnyway`); `image.digest` pins the image. `terminationGracePeriodSeconds: 80` — a 5 s `preStop` sleep (lets the pod drain from the Service's endpoint list before `SIGTERM`) plus the shutdown sequence in `main.go`: HTTP and internal servers `Shutdown` concurrently (`httpShutdownTimeout` 20s, longer than the 15s request timeout) → metrics server `Shutdown` → SQS consumer `Stop()` → deferred Postgres pool `DrainAndClose` → Valkey client `Close()` → tracer/logger flush. NetworkPolicy splits the ports: the gateway may reach only `service.httpPort` (public `/api/v1`), the explicit `networkPolicy.internalCallers` allowlist only `service.internalPort` (GM-I1) — the chart refuses to render with an empty list unless `allowNoInternalCallers=true` — and the monitoring namespace only `/metrics`; egress is per-dependency (`networkPolicy.egress.*.to` peers for Postgres, Valkey, the Catalog Service, AWS SQS on 443 — receive-only, no SNS — and the OTel collector; an empty `to` leaves that port open), with DNS limited to kube-dns. Because GM-I1 has its own port, L4 policy alone keeps internal callers off the header-trusting tenant-admin API. Istio `mesh.yaml` adds identity on top (`AuthorizationPolicy` by SPIFFE principal per port, `PeerAuthentication` STRICT); `strictProduction` requires both unless `mesh.acknowledgeNoMesh=true`, requires app credentials via `existingSecret`, and every ingress/HTTPRoute path must start with `/api/`. A public HTTPRoute requires `ingress.gateway.jwt.providers`, whose `claimToHeaders` set `x-user-id`/`x-tenant-id`/`x-tenant-roles` after Envoy strips client-supplied copies; rendering fails without one unless `allowUnauthenticated`.
 
 ### Migration safety
 
-Since this service has never been deployed, the schema is one consolidated `0001_init` migration rather than an incremental history with dead expand/contract steps to carry forward. Migrations are embedded in the binary and applied in-process at startup via `platform-pgcommon/pkg/migrate.Runner`, and — critically — **before** `pgcommon.NewPool` opens the app-role pool: the migration is what creates the `group_mapping_app` role from scratch, and `pgcommon.NewPool` eagerly `Ping()`s the pool it opens, so opening the app pool first would fail on every genuinely fresh database — a real startup-ordering bug this service hit once and fixed by moving the migration call ahead of `pgcommon.NewPool` (LLD revision 2.14). `MIGRATION_DATABASE_URL` (a direct, non-PgBouncer DSN) is required whenever `PG_BOUNCER_MODE=true`, because the migration runner's advisory lock is session-scoped and breaks under transaction pooling — concurrent pods starting during a rolling deploy simply serialize on that lock instead of racing.
+Migrations are embedded in the binary and applied via `platform-pgcommon/pkg/migrate.Runner`. Under Helm they run in a **pre-install/pre-upgrade hook Job** (`templates/migration-job.yaml`: same image, `MIGRATE_ONLY=true` — migrate, then exit; own hook ServiceAccount, Secret and NetworkPolicy), so a failed migration fails the release before any pod rolls, and the DDL-role `MIGRATION_DATABASE_URL` never lives in the long-running app pods (they get `RUN_MIGRATIONS=false`). Without the Job (`migration.enabled=false`, or local dev) the server migrates in-process at startup — **before** `pgcommon.NewPool` opens the app-role pool: the migration is what creates the `group_mapping_app` role (`NOLOGIN`, password set out of band) on a fresh database, and `pgcommon.NewPool` eagerly `Ping()`s the pool it opens, so opening the app pool first would fail on every genuinely fresh database (LLD revision 2.14). `MIGRATION_DATABASE_URL` must be a direct, non-PgBouncer DSN, because the runner's advisory lock is session-scoped and breaks under transaction pooling — concurrent runners serialize on that lock instead of racing. It is used verbatim: migrations never inherit the 5s request-path `PG_STATEMENT_TIMEOUT`.
+
+`0001_init` is the single pre-deploy migration, including the `group_key` columns and their case-insensitive unique indexes. The service has never been deployed, so schema changes are still folded into it; once a real environment exists, migrations become additive only.
 
 ## Testing strategy
 
 - **Unit** (beside production code, no Docker) — `internal/core/domain/reconcile_test.go` (the generic diff algorithm in isolation); `internal/core/service/{group_mapping_service,offboarding_service}_test.go` (fully mocked ports — validation branches, cache-hit/miss paths, GM-I1's cache-bypass invariant); `internal/adapter/inbound/http/*_test.go` (`router_test.go`, `security_test.go`, `input_validation_test.go`, `roles_test.go`, `method_allowed_test.go`, `health_infrastructure_test.go`, `resolution_test.go`, `contract_response_test.go`, `org_membership_contract_test.go`, `asyncapi_catalog_internal_test.go` — functional `fake*` mocks of every port); `internal/adapter/outbound/postgres/{dsn,tenanttx,otel_tracer,logger_adapter}_test.go` (pure-logic branches — DSN assembly, SQLSTATE classification, tracer wiring — that don't need a live database); `internal/adapter/inbound/consumer/offboarding_consumer_test.go`; `internal/observability/metrics_test.go`.
 
-- **RLS** (`test/rls/`, testcontainers-go, real Postgres, full migration suite) — `TestRLS_MissingTenantGUC_ReturnsZeroRows`, `TestRLS_CrossTenantRead_Denied`, `TestRLS_CrossTenantWrite_Denied`, `TestRLS_CrossTenantUpdate_Denied`, and the critical `TestRLS_NoGUCLeakageAcrossPooledConnection` — two transactions back-to-back on one pooled connection, the second with no GUC bound at all, proving the `NULLIF(current_setting(...), '')` fail-closed cast (see [RLS and GUC injection](#row-level-security-rls-and-guc-injection)) actually holds under PgBouncer-style connection reuse, not just in theory.
+- **RLS** (`test/rls/`, testcontainers-go, real Postgres, full migration suite) — `TestRLS_MissingTenantGUC_ReturnsZeroRows`, `TestRLS_CrossTenantRead_Denied`, `TestRLS_CrossTenantWrite_Denied`, `TestRLS_CrossTenantUpdate_Denied`, and the critical `TestRLS_NoGUCLeakageAcrossPooledConnection` — two transactions back-to-back on one pooled connection, the second with no GUC bound at all, proving the `NULLIF(current_setting(...), '')` fail-closed cast (see [RLS and GUC injection](#row-level-security-rls-and-guc-injection)) actually holds under PgBouncer-style connection reuse, not just in theory. `test/rls/repository_path_test.go` drives the real repositories through `withTenantTx` (not hand-written SQL) and covers the DELETE policy.
 
-- **Integration** (`test/integration/`, testcontainers, real Postgres + Valkey) — `TestCache_*` (round-trip and connection-error handling for both cache regions); `TestTrigger_*` (`record_version` behavior — new row starts at 1, a reconcile-retained row's version stays put, an identical write is a no-op, delete-and-reinsert gets a fresh version); `TestService_*` (`ReplaceDeptMappings` against a real Catalog Service double, real cache invalidation); `TestProcessedEventsRepository_*` (idempotency lifecycle, permission-denied paths, and sub-day-precision retention pruning against `processed_at`).
+- **Integration** (`test/integration/`, testcontainers, real Postgres + Valkey) — `TestCache_*` (round-trip and connection-error handling for both cache regions); `TestTrigger_*` (`record_version` behavior — new row starts at 1, a reconcile-retained row's version stays put, an identical write is a no-op, delete-and-reinsert gets a fresh version); `TestService_*` (`ReplaceDeptMappings` against a real Catalog Service double, real cache invalidation); `TestProcessedEventsRepository_*` (idempotency lifecycle, permission-denied paths, and sub-day-precision retention pruning against `processed_at`); `hardening_test.go` (concurrent first PUTs serialize on the advisory lock, the case-insensitive unique index, `23505`/reconcile-lock `55P03` → `mapping_conflict`, `lock_timeout` enforcement, the cache invalidation fence); `readiness_fixes_test.go` (closed pool → `503 db_unavailable`, non-ASCII case folding resolving across case, the migration refusing a `BYPASSRLS` app role). Unit additions: `cmd/group-mapping/config_test.go` (startup validation — booleans, `ENVIRONMENT`, ports, timeout ordering, `PG_BOUNCER_MODE`), `cmd/group-mapping/readiness_test.go` (`dbReadiness` — saturated pool reports ready without a ping, `group_mapping_db_up`) and `internal/adapter/inbound/http/request_hardening_test.go` (required `mappings`/`groups`, size caps, trimming, case-insensitive duplicates); catalogclient refetch and response-limit tests.
 
 - **E2E** (`test/e2e/`, `-tags=e2e`) — `TestE2E_ConfigureThenResolve_AlwaysReadsLive` and `TestE2E_ConfigureThenList_PopulatesAndHitsAdminCache` wire the real `httpadapter.NewRouter` (the same function `cmd/group-mapping/main.go` calls), so the e2e suite and production share one route table by construction rather than a hand-copied duplicate that could drift.
 
-- **Smoke** (CI only, `.github/scripts/smoke-tests.sh`) — a Docker-image gate, not a functional test: image size ≤ 200 MB plus a startup-gate check that the built image exits non-zero on missing required env vars (`loadConfig`'s fail-fast on `CATALOG_SERVICE_BASE_URL`/`SQS_QUEUE_URL`).
+- **Smoke** (CI only, `.github/scripts/smoke-tests.sh`) — a Docker-image gate, not a functional test: image size ≤ 200 MB plus a startup-gate check that the built image exits with exactly code 1 and prints the expected `loadConfig` messages on missing required env vars and on an invalid boolean/`ENVIRONMENT`.
 
-Coverage is measured over `./internal/...` via `make cover-func`/`make cover`, merging unit + integration + RLS profiles (`scripts/merge_coverage.py`). `.github/scripts/coverage-gate.sh` enforces `COVERAGE_THRESHOLD` (default 95%) — unlike a sibling service whose own gate sits unmet against its actual coverage, this service's merged coverage runs **above** the gate today (~97.7–97.8%), so `make test-ci` genuinely passes rather than needing an explicit downward pin to match reality.
+Coverage is measured over `./internal/...` via `make cover-func`/`make cover`, merging unit + integration + RLS profiles (`scripts/merge_coverage.py`). `.github/scripts/coverage-gate.sh` enforces `COVERAGE_THRESHOLD` (default 95%) — unlike a sibling service whose own gate sits unmet against its actual coverage, this service's merged coverage runs **above** the gate today (~95.2%), so `make test-ci` genuinely passes rather than needing an explicit downward pin to match reality.
 
 ## Event contract governance
 
@@ -581,13 +606,22 @@ Two sections a producing service's architecture doc would carry here — a **con
 | Threat | Mitigation |
 |---|---|
 | Cross-tenant data read/write via a bug that forgets a `WHERE tenant_id = ?` clause | PostgreSQL RLS with `FORCE ROW LEVEL SECURITY`, fail-closed GUC binding — the database enforces isolation independent of application code |
-| An authenticated `tenant_admin`/`owner` for tenant A reading or writing tenant B's mappings by naming tenant B in the `:id` path parameter | `requireOwnTenant` middleware (`router.go`) rejects with `403 forbidden` unless `rc.TenantID` (gateway-verified) equals `:id`, before RLS ever binds a GUC — RLS enforces whatever tenant id it's given, so this check has to happen first (LLD GM-D9, §5.2/§10.1/§10.4) |
+| An authenticated `tenant_admin`/`tenant_owner` for tenant A reading or writing tenant B's mappings by naming tenant B in the `:id` path parameter | `requireOwnTenant` middleware (`router.go`) rejects with `403 forbidden` unless `rc.TenantID` (gateway-verified) equals `:id`, before RLS ever binds a GUC — RLS enforces whatever tenant id it's given, so this check has to happen first (LLD GM-D9, §5.2/§10.1/§10.4) |
 | A pooled connection (PgBouncer) leaking one tenant's GUC into the next tenant's transaction | `SELECT set_config(..., true)` binds the GUC as transaction-local, not session-local; verified by `TestRLS_NoGUCLeakageAcrossPooledConnection` |
-| Privilege escalation via the runtime DB role | `group_mapping_app` created `NOBYPASSRLS`; PR checklist requires confirming no migration widens this |
+| Privilege escalation via the runtime DB role | `group_mapping_app` created `NOBYPASSRLS`, `NOLOGIN`, no checked-in password (provisioned out of band); the migration refuses an existing `SUPERUSER`/`BYPASSRLS` role and revokes `CREATE` on `public` from `PUBLIC`; production startup refuses the dev password; PR checklist requires confirming no migration widens this |
 | Escalating a group mapping to grant membership | `role_code = "member"` is rejected at the domain-validation layer, before any DB call |
+| A `tenant_admin` mapping a group it belongs to onto `tenant_owner` (or stripping an owner by omission) | Ownership rule: only a `tenant_owner` may add, change, or remove `tenant_owner` mappings; checked under the reconcile lock against the current rows → `403 role_assignment_forbidden` (`domain.CheckOwnerMappingsUnchanged`) |
+| A malformed or mis-addressed purge event deleting the wrong tenant | Exact `type` match required (empty type → error → DLQ), and a payload `tenant_id` that differs from the envelope's is rejected; malformed/DLQ'd purge messages page (`GroupMappingPurgeMessageMalformed` / `…DeadLettered`) |
 | Replayed/duplicated `TenantMembershipsPurged` delivery | `processed_events` idempotency ledger, checked before and recorded after the cascade |
-| Unauthenticated access to the internal JIT resolution endpoint | mTLS-only network path (no RBAC check in-process — the network boundary is the control) |
-| Exposure of the interactive docs surface (Swagger UI / AsyncAPI catalog) in production | Off by default (`DOCS_ENABLED`), optional bearer-token gate (`DOCS_AUTH_TOKEN`), CSP + `X-Frame-Options` + `X-Content-Type-Options` on every docs response |
+| Unauthenticated access to the internal JIT resolution endpoint | mTLS-only network path (no RBAC check in-process — the network boundary is the control): its own listener (`INTERNAL_HTTP_PORT`), NetworkPolicy `internalCallers` allowlist on that port only, Istio `AuthorizationPolicy` by principal (required under `strictProduction` unless `mesh.acknowledgeNoMesh`) |
+| An internal caller forging `x-tenant-roles: tenant_owner` against the tenant-admin API | GM-I1 no longer shares a port with `/api/v1`: internal callers are granted `INTERNAL_HTTP_PORT` only, which serves nothing but GM-I1 |
+| A config typo silently disabling production guards (`ENVIRONMENT=prod`, `MIGRATE_ONLY=1`, `VALKEY_TLS=True`) | `ENVIRONMENT` is a closed set and booleans are parsed with `strconv.ParseBool`; anything else fails startup |
+| A stale purge redriven after its dedup record expired wiping a re-onboarded tenant | Envelopes older than 8 days (the `processed_events` retention) are refused → DLQ for an operator decision |
+| **Accepted gap:** a `PUT` with a still-valid token after `TenantMembershipsPurged` recreating a purged tenant's rows | Not mitigated — there is no tombstone table, so a late admin write after the purge re-creates mappings for the offboarded tenant. Closing it needs a product decision on re-onboarding semantics (tombstone vs. allowing re-onboarding under the same id) |
+| Forged `x-tenant-id`/`x-user-id`/`x-tenant-roles` on a public route | Gateway JWT validation with `claimToHeaders` — Envoy strips client-supplied copies before setting them from the verified claim; the chart refuses an unauthenticated public route unless explicitly overridden |
+| Concurrent PUTs to the same tenant producing a merged or corrupt state | Per-tenant advisory lock; bounded wait (`lock_timeout` < `statement_timeout`) → `409 mapping_conflict` |
+| A non-owner altering an owner mapping by case-only rename | `CheckOwnerMappingsUnchanged` compares `tenant_owner` group names exactly (NFC-normalized), not by `GroupKey` |
+| Exposure of the interactive docs surface (Swagger UI / AsyncAPI catalog) in production | Off by default (`DOCS_ENABLED`); enabling it requires the bearer-token gate (`DOCS_AUTH_TOKEN`, constant-time compare — startup refuses otherwise), CSP + `X-Frame-Options` + `X-Content-Type-Options` on every docs response |
 
 ## Developer tools
 
