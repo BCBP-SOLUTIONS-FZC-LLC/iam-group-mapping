@@ -22,6 +22,8 @@ spec:
           averageUtilization: {{ .Values.autoscaling.targetCPUUtilizationPercentage }}
     {{- end }}
     {{- if .Values.autoscaling.targetMemoryUtilizationPercentage }}
+    # Opt-in (values.yaml default 0): Go retains heap up to GOMEMLIMIT, so
+    # memory utilization does not track load and blocks scale-in.
     - type: Resource
       resource:
         name: memory

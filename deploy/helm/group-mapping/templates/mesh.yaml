@@ -1,0 +1,106 @@
+{{- /*
+Istio L7 policy — optional (mesh.*, both default off; strictProduction
+requires both unless mesh.acknowledgeNoMesh; gatewayPrincipals is optional). GM-I1 is served on its own
+listener (service.internalPort) and NetworkPolicy already keeps the gateway
+off it, but NetworkPolicy cannot authenticate a caller; this is what turns
+GM-I1's "mTLS-only, callers enforced by the mesh" contract into an actual
+identity check. Requires Istio with security.istio.io/v1 CRDs (1.22+).
+*/ -}}
+{{- $m := .Values.mesh }}
+{{- if $m.authorizationPolicy.enabled }}
+{{- if not $m.authorizationPolicy.internalCallerPrincipals }}
+{{- fail "mesh.authorizationPolicy.enabled requires mesh.authorizationPolicy.internalCallerPrincipals (SPIFFE ids of the GM-I1 callers)." }}
+{{- end }}
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: {{ include "group-mapping.fullname" . }}
+  labels:
+    {{- include "group-mapping.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "group-mapping.selectorLabels" . | nindent 6 }}
+  # ALLOW: any request matching no rule below is denied (403 RBAC: access
+  # denied from the sidecar) — including the docs routes, unless added via
+  # mesh.authorizationPolicy.additionalRules.
+  action: ALLOW
+  rules:
+    # GM-I1 — internal JIT resolution, only on the internal listener and
+    # only from the named service identities (requires mTLS: principals
+    # only exist on mTLS traffic). The gateway principals get nothing here.
+    - from:
+        - source:
+            principals:
+              {{- toYaml $m.authorizationPolicy.internalCallerPrincipals | nindent 14 }}
+      to:
+        - operation:
+            ports: [{{ .Values.service.internalPort | quote }}]
+            paths: ["/internal/*"]
+    # GM-1..GM-6 — only on the public port. With gatewayPrincipals set,
+    # only from the gateway proxy's mTLS identity (the gateway must then be
+    # mesh-injected and the http port must see mTLS). Empty (the default):
+    # from any source — Envoy Gateway is usually NOT mesh-injected, so its
+    # plaintext requests carry no principal; /api/* then relies on the
+    # gateway's JWT validation + the NetworkPolicy gateway-namespace rule.
+    # Either way the internal port is untouched by this rule.
+    {{- if $m.authorizationPolicy.gatewayPrincipals }}
+    - from:
+        - source:
+            principals:
+              {{- toYaml $m.authorizationPolicy.gatewayPrincipals | nindent 14 }}
+      to:
+    {{- else }}
+    - to:
+    {{- end }}
+        - operation:
+            ports: [{{ .Values.service.httpPort | quote }}]
+            paths: ["/api/*"]
+    # Health probes — no "from": kubelet probes carry no principal (Istio's
+    # probe rewrite forwards them from the sidecar agent in plaintext).
+    # Both are unauthenticated, dependency-status-only endpoints.
+    - to:
+        - operation:
+            ports: [{{ .Values.service.httpPort | quote }}]
+            methods: ["GET"]
+            paths: ["/healthz", "/readyz"]
+    # Metrics port — any source here; restricted to the monitoring
+    # namespace by the NetworkPolicy, and exempted from STRICT mTLS below.
+    - to:
+        - operation:
+            ports: [{{ .Values.service.metricsPort | quote }}]
+    {{- with $m.authorizationPolicy.additionalRules }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- if $m.peerAuthentication.enabled }}
+---
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: {{ include "group-mapping.fullname" . }}
+  labels:
+    {{- include "group-mapping.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "group-mapping.selectorLabels" . | nindent 6 }}
+  mtls:
+    mode: {{ $m.peerAuthentication.mode }}
+  # Port-level modes (container port numbers, not Service ports):
+  #   internal port — ALWAYS STRICT, whatever mode says: GM-I1's caller
+  #                   principals only exist on mTLS traffic.
+  #   http port     — mesh.peerAuthentication.httpPortMode (PERMISSIVE by
+  #                   default: a non-injected Envoy Gateway sends plaintext;
+  #                   /api/* is authenticated by the gateway's JWT filter).
+  #   metrics port  — PERMISSIVE: a Prometheus outside the mesh scrapes in
+  #                   plaintext.
+  # Probes on the http port stay covered by Istio's probe rewrite.
+  portLevelMtls:
+    {{ .Values.service.internalPort }}:
+      mode: STRICT
+    {{ .Values.service.httpPort }}:
+      mode: {{ $m.peerAuthentication.httpPortMode | default "PERMISSIVE" }}
+    {{ .Values.service.metricsPort }}:
+      mode: PERMISSIVE
+{{- end }}

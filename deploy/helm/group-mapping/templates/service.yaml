@@ -11,6 +11,14 @@ spec:
       targetPort: http
       protocol: TCP
       name: http
+    # GM-I1 internal listener. "http-" prefix + appProtocol so Istio treats
+    # it as HTTP — an AuthorizationPolicy path rule on a port Istio sees as
+    # plain TCP would never match, denying every GM-I1 call.
+    - port: {{ .Values.service.internalPort }}
+      targetPort: internal
+      protocol: TCP
+      appProtocol: http
+      name: http-internal
     - port: {{ .Values.service.metricsPort }}
       targetPort: metrics
       protocol: TCP

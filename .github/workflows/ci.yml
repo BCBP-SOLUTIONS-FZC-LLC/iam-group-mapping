@@ -5,30 +5,34 @@
 #   validate-test ──────┐
 #   build-image ────────┤──► trivy ──────┐
 #                       │   smoke ───────┤──► pr-summary (PR events only)
-#                       └────────────────┤──► push       (push events only, needs quality too)
-#   validate-quality ───────────────────┘
+#                       └────────────────┤──► push       (push events only, needs quality too;
+#                                        │     push by digest → Trivy that digest → tag)
+#   validate-quality ───────────────────┤
+#   validate-chart ─────────────────────┘
 #
 # build-image lints the Dockerfile (Hadolint + .dockerignore check) as its
 # first steps, before the expensive build — a lint failure never starts the
 # build, and there's no separate lint-dockerfile job to pay a job-minute for.
 # validate-test runs the race+coverage gate and gates trivy/smoke (correctness).
 # validate-quality gates push/release only (style + lint).
+# validate-chart gates push/release only (helm lint/template, kubeconform,
+# promtool, deploy/monitoring drift, chart fail() guards).
 # pr-summary posts a status table on pull_request events (skipped if upstream jobs fail).
 #
-# paths-ignore skips this entire (expensive) pipeline for commits that only
-# touch Markdown docs or the mermaid diagrams — those can't affect
-# test/build outcomes. A commit that touches both docs and code still runs
-# normally (paths-ignore only skips when EVERY changed file matches).
+# The workflow always runs, so the required check below ("CI OK") is
+# always reported — a workflow-level paths filter left a docs-only PR
+# "Expected — waiting" forever on branch protection. The `changes` job skips
+# the expensive jobs for commits that only touch Markdown docs or the
+# mermaid diagrams — EXCEPT docs/runbooks.md, which the chart gate validates
+# (every alert's runbook_url anchor must exist). Require only "CI OK".
 #
 name: CI
 
 "on":
   push:
     branches: [main, master]
-    paths-ignore: ['**.md', 'docs/architecture/**']
   pull_request:
     branches: [main, master]
-    paths-ignore: ['**.md', 'docs/architecture/**']
   workflow_dispatch:
 
 permissions:
@@ -45,16 +49,68 @@ env:
   BUILDKIT_PROGRESS: plain
 
 jobs:
+  # ── decides whether anything but docs changed ─────────────────────────────
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+      - name: Classify changed files
+        id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          base=""
+          case "$EVENT" in
+            pull_request) base="$PR_BASE" ;;
+            push) base="$PUSH_BEFORE" ;;
+          esac
+          # Manual runs, new branches (all-zero before) or an unknown base: run everything.
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "code=true" >> "$GITHUB_OUTPUT"; echo "No usable base — running the full pipeline."; exit 0
+          fi
+          code=false
+          while IFS= read -r f; do
+            case "$f" in
+              docs/runbooks.md) code=true ;;
+              docs/architecture/*|*.md) ;;
+              *) code=true ;;
+            esac
+          done < <(git diff --name-only "$base" HEAD)
+          echo "code=${code}" >> "$GITHUB_OUTPUT"
+          echo "code-affecting changes: ${code}"
+
   # ── runs in parallel with validate-quality + build-image ─────────────────
   validate-test:
     name: Validate / Test
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/validate-test.yml
     secrets: inherit
 
   # ── runs in parallel with validate-test + build-image ────────────────────
   validate-quality:
     name: Validate / Quality
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/validate-quality.yml
+    secrets: inherit
+
+  # ── runs in parallel with validate-test + validate-quality ───────────────
+  validate-chart:
+    name: Validate / Chart
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    uses: ./.github/workflows/validate-chart.yml
     secrets: inherit
 
   # ── runs in parallel with validate-test + validate-quality ───────────────
@@ -62,6 +118,8 @@ jobs:
   # the expensive build ever starts, no separate job/job-minute needed.
   build-image:
     name: Build image (cache)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -69,12 +127,12 @@ jobs:
       packages: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.0
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
 
       - name: Hadolint
-        uses: hadolint/hadolint-action@v3.3.0
+        uses: hadolint/hadolint-action@2332a7b74a6de0dda2e2221d575162eba76ba5e5 # v3.3.0
         with:
           dockerfile: Dockerfile
 
@@ -86,23 +144,26 @@ jobs:
         id: cache
         env:
           REGISTRY_REF: ${{ env.IMAGE_NAME }}:buildcache
-          CAN_PUSH: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          # Only main-branch pushes write the shared registry cache that main's
+          # trivy/smoke images read — a PR (even same-repo) must not be able
+          # to poison it.
+          CAN_PUSH: ${{ github.event_name == 'push' }}
         run: bash .github/scripts/docker-build-prep.sh
 
       # Log in so registry cache reads (and writes on non-fork runs) are authenticated.
       - name: Log in to GHCR
-        uses: docker/login-action@v4.4.0
+        uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4.4.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4.1.0
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
 
       # Build and write all layers to GHA + registry cache (no local load needed here).
       - name: Build image → cache
-        uses: docker/build-push-action@v7.3.0
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         with:
           context: .
           file: ./Dockerfile
@@ -134,16 +195,16 @@ jobs:
       actions: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.0
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4.1.0
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
 
       # Restore from GHA cache (all layers cached → near-instant rebuild).
       - name: Load image from cache
-        uses: docker/build-push-action@v7.3.0
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         with:
           context: .
           file: ./Dockerfile
@@ -157,7 +218,7 @@ jobs:
             go_private_token=${{ secrets.GO_PRIVATE_TOKEN }}
 
       - name: Cache Trivy DB
-        uses: actions/cache@v6.0.0
+        uses: actions/cache@2c8a9bd7457de244a408f35966fab2fb45fda9c8 # v6.0.0
         with:
           path: /tmp/trivy-cache
           key: trivy-db-${{ runner.os }}
@@ -166,7 +227,7 @@ jobs:
 
       # Table format: human-readable in CI logs; fails on CRITICAL/HIGH/UNKNOWN.
       - name: Trivy scan — CRITICAL / HIGH / UNKNOWN
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: group-mapping-ci-test
           format: table
@@ -177,7 +238,7 @@ jobs:
 
       # SARIF format: uploads to GitHub Security tab.
       - name: Trivy scan — SARIF upload
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: group-mapping-ci-test
           format: sarif
@@ -187,14 +248,14 @@ jobs:
           cache-dir: /tmp/trivy-cache
 
       - name: Upload SARIF to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@v4.37.0
+        uses: github/codeql-action/upload-sarif@99df26d4f13ea111d4ec1a7dddef6063f76b97e9 # v4.37.0
         continue-on-error: true
         with:
           sarif_file: trivy-results.sarif
 
       # CycloneDX SBOM — full component inventory for compliance / audit.
       - name: Trivy SBOM — CycloneDX
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: group-mapping-ci-test
           format: cyclonedx
@@ -203,7 +264,7 @@ jobs:
           cache-dir: /tmp/trivy-cache
 
       - name: Upload SBOM artifact
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: sbom-${{ github.sha }}
           path: sbom.cyclonedx.json
@@ -217,16 +278,16 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.0
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4.1.0
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
 
       # Restore from GHA cache (all layers cached → near-instant rebuild).
       - name: Load image from cache
-        uses: docker/build-push-action@v7.3.0
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         with:
           context: .
           file: ./Dockerfile
@@ -242,11 +303,32 @@ jobs:
       - name: Smoke tests
         run: bash .github/scripts/smoke-tests.sh
 
+  # ── the single required check: green when every job that ran passed ──────
+  ci-ok:
+    name: CI OK
+    runs-on: ubuntu-latest
+    needs: [changes, validate-test, validate-quality, validate-chart, build-image, trivy, smoke]
+    if: always()
+    timeout-minutes: 5
+    steps:
+      - name: Check job results
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          set -euo pipefail
+          echo "job results: ${RESULTS}"
+          for r in $RESULTS; do
+            case "$r" in
+              success|skipped) ;;
+              *) echo "::error::a CI job ended ${r}"; exit 1 ;;
+            esac
+          done
+
   # ── posts or updates a single comment on every PR push ───────────────────
   pr-summary:
     name: PR summary
     runs-on: ubuntu-latest
-    needs: [validate-test, validate-quality, build-image, trivy, smoke]
+    needs: [validate-test, validate-quality, validate-chart, build-image, trivy, smoke]
     if: github.event_name == 'pull_request'
     timeout-minutes: 5
     permissions:
@@ -254,12 +336,12 @@ jobs:
       pull-requests: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.0
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
 
       - name: Post or update summary comment
-        uses: actions/github-script@v7.1.0
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           COVERAGE_THRESHOLD: '95'
@@ -272,21 +354,30 @@ jobs:
             await run(github, context, core, require, process)
 
   # ── push to GHCR on merge to main ────────────────────────────────────────
+  # The image that gets tagged is exactly the image that was scanned: the
+  # build is pushed by digest only (untagged), Trivy scans THAT digest from
+  # the registry, and only then are the branch/sha tags pointed at it with
+  # imagetools (a carbon copy of the same manifest + attestations). The
+  # earlier `trivy` job still gates PRs and this job, but it scans a
+  # separate local rebuild — this in-job scan is what vouches for the
+  # pushed artifact.
   push:
     name: Push image → GHCR
     runs-on: ubuntu-latest
-    needs: [validate-test, trivy, smoke, validate-quality]
+    needs: [validate-test, trivy, smoke, validate-quality, validate-chart]
     if: github.event_name == 'push'
     # amd64-only publish with provenance/SBOM attestations can exceed 10 minutes.
-    timeout-minutes: 25
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
       attestations: write
       id-token: write
+      security-events: write
+      actions: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.0
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
 
@@ -295,7 +386,7 @@ jobs:
         run: bash .github/scripts/set-source-date-epoch.sh
 
       - name: Log in to GHCR
-        uses: docker/login-action@v4.4.0
+        uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4.4.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -303,7 +394,7 @@ jobs:
 
       - name: Docker metadata
         id: meta
-        uses: docker/metadata-action@v6.1.0
+        uses: docker/metadata-action@80c7e94dd9b9319bd5eb7a0e0fe9291e23a2a2e9 # v6.1.0
         with:
           images: ${{ env.IMAGE_NAME }}
           tags: |
@@ -311,11 +402,12 @@ jobs:
             type=sha,prefix=sha-,format=short
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4.1.0
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
 
-      - name: Build and push
+      # Push by digest only — no tag exists until the scan below passes.
+      - name: Build and push (by digest, untagged)
         id: pushed
-        uses: docker/build-push-action@v7.3.0
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         with:
           context: .
           file: ./Dockerfile
@@ -323,10 +415,9 @@ jobs:
           # (no platforms: key there either, so it defaults to the runner's arch).
           platforms: linux/amd64
           pull: true
-          push: true
           provenance: true
           sbom: true
-          tags: ${{ steps.meta.outputs.tags }}
+          outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             BUILD_VERSION=${{ github.sha }}
@@ -340,8 +431,59 @@ jobs:
           secrets: |
             go_private_token=${{ secrets.GO_PRIVATE_TOKEN }}
 
+      - name: Cache Trivy DB
+        uses: actions/cache@2c8a9bd7457de244a408f35966fab2fb45fda9c8 # v6.0.0
+        with:
+          path: /tmp/trivy-cache
+          key: trivy-db-${{ runner.os }}
+          restore-keys: |
+            trivy-db-${{ runner.os }}-
+
+      # Same policy as the `trivy` job (CRITICAL/HIGH/UNKNOWN, fixed only),
+      # but against the pushed digest itself.
+      - name: Trivy scan pushed digest — CRITICAL / HIGH / UNKNOWN
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE_NAME }}@${{ steps.pushed.outputs.digest }}
+          format: sarif
+          output: trivy-pushed.sarif
+          exit-code: '1'
+          severity: CRITICAL,HIGH,UNKNOWN
+          ignore-unfixed: true
+          cache-dir: /tmp/trivy-cache
+
+      - name: Upload SARIF to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@99df26d4f13ea111d4ec1a7dddef6063f76b97e9 # v4.37.0
+        if: always()
+        continue-on-error: true
+        with:
+          sarif_file: trivy-pushed.sarif
+          category: trivy-pushed-image
+
+      # Scan passed — point the branch/sha tags at the scanned digest and
+      # verify each one resolves to it.
+      - name: Tag scanned digest
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST: ${{ steps.pushed.outputs.digest }}
+        run: |
+          set -euo pipefail
+          args=()
+          while IFS= read -r tag; do
+            if [ -n "$tag" ]; then args+=(-t "$tag"); fi
+          done <<< "$TAGS"
+          docker buildx imagetools create "${args[@]}" "${IMAGE_NAME}@${DIGEST}"
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            got=$(docker buildx imagetools inspect "$tag" --format '{{json .Manifest}}' | jq -r .digest)
+            if [ "$got" != "$DIGEST" ]; then
+              echo "::error::Tag ${tag} resolves to ${got}, expected scanned digest ${DIGEST}"
+              exit 1
+            fi
+          done <<< "$TAGS"
+
       - name: Install Cosign
-        uses: sigstore/cosign-installer@v4.1.2
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
 
       # Keyless signing via Sigstore OIDC — no long-lived key to rotate or leak.
       # Verifiable with: cosign verify --certificate-identity-regexp ACTOR \

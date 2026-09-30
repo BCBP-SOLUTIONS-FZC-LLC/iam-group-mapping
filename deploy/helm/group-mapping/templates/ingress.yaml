@@ -1,4 +1,6 @@
 {{- if and .Values.ingress.enabled (eq (.Values.ingress.type | default "Ingress") "Ingress") }}
+{{- include "group-mapping.validateIngressAuth" . }}
+{{- include "group-mapping.validateIngressPaths" . }}
 # SECURITY: /metrics is served on a separate port (9090) which classic
 # Ingress resources here never reference (only the "http" port/8080 is
 # routed) — but it is still reachable to any pod on the Service's ClusterIP.

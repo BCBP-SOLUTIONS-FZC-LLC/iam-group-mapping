@@ -1,0 +1,24 @@
+# CI-only values for `helm lint` / `helm template` (validate-chart.yml).
+# Supplies exactly what the chart's required/fail() guards demand so the
+# default topology renders; every credential is a non-functional
+# placeholder — nothing here is ever deployed.
+image:
+  tag: ci
+
+secretValues:
+  DATABASE_URL: "postgres://group_mapping_app:ci-placeholder@postgres.invalid:5432/group_mapping?sslmode=require"
+
+migration:
+  databaseURL: "postgres://group_mapping_migrator:ci-placeholder@postgres.invalid:5432/group_mapping?sslmode=require"
+
+env:
+  SQS_QUEUE_URL: "https://sqs.us-east-1.amazonaws.com/000000000000/tenant-lifecycle-groupmap-q"
+
+networkPolicy:
+  internalCallers:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: iam-org-membership
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: org-membership

@@ -5,10 +5,47 @@
 
 replicaCount: 2
 
+# strictProduction — extra render-time guards for the production path
+# (values-production.yaml sets it to true). When true the chart FAILS if:
+#   - networkPolicy is disabled, or any networkPolicy.egress.<dep>.to is
+#     empty (an empty "to" opens that port to every destination);
+#   - migration.enabled and migration.databaseURL is set, or
+#     migration.existingSecret is empty (the DDL-role DSN must come from a
+#     pre-provisioned Secret, never from Helm values / release history);
+#   - image.digest is empty (production must run the exact scanned+signed
+#     artifact, not a mutable tag);
+#   - existingSecret is empty, or any secretValues entry is non-empty (app
+#     credentials must come from a pre-provisioned, externally managed
+#     Secret — External Secrets Operator / Secrets Manager CSI — never from
+#     Helm values, which Helm keeps in release history);
+#   - GM-I1 is not mesh-protected: unless mesh.authorizationPolicy.enabled
+#     AND mesh.peerAuthentication.enabled (mode STRICT, non-empty
+#     internalCallerPrincipals), the render fails — or set
+#     mesh.acknowledgeNoMesh=true to accept L4-only (NetworkPolicy)
+#     protection explicitly (see mesh below). gatewayPrincipals and
+#     peerAuthentication.httpPortMode are NOT required: they govern only the
+#     public /api/* port, which the gateway's JWT filter authenticates.
+# Independently of this flag, the chart always fails when an ingress /
+# HTTPRoute path does not start with /api/ (only GM-1..GM-6 may be exposed).
+# Independently of this flag, the chart always fails when env.SQS_QUEUE_URL
+# or env.CATALOG_SERVICE_BASE_URL is empty, or when ANY value still contains
+# the placeholder token REPLACE_ME.
+strictProduction: false
+
+# priorityClassName for the app pods (empty = cluster default). GM-I1 sits on
+# every login path, so production sets a high-priority class to avoid being
+# preempted by batch workloads under node pressure.
+priorityClassName: ""
+
 image:
   repository: ghcr.io/bcbp-solutions-fzc-llc/iam-group-mapping
   pullPolicy: IfNotPresent
   tag: ""  # overridden by CI to the git SHA; falls back to Chart.appVersion
+  # digest — optional "sha256:..." image digest. When set, the image renders
+  # as repository@digest (tag is ignored), so the running pod is pinned to
+  # exactly the artifact CI scanned and cosign-signed. release.yml passes the
+  # pushed digest here; its "Verify deployed image digest" step relies on it.
+  digest: ""
 
 imagePullSecrets: []
 
@@ -21,24 +58,40 @@ serviceAccount:
   # Annotations added to the ServiceAccount — use for IRSA on EKS:
   #   eks.amazonaws.com/role-arn: arn:aws:iam::ACCOUNT_ID:role/group-mapping-jit-config
   # See deploy/iam/ for the reference IAM policy this role needs (SQS
-  # consume on tenant-lifecycle-groupmap-q only — no SNS, no S3, no KMS).
+  # consume on tenant-lifecycle-groupmap-q only — no SNS, no S3; kms:Decrypt
+  # only if the queue is SSE-KMS with a customer-managed key).
   annotations: {}
 
 service:
   type: ClusterIP
+  # Public API (GM-1..GM-6) + /healthz, /readyz. Must equal env.HTTP_PORT.
   httpPort: 8080
+  # Internal listener — serves ONLY GM-I1
+  # (POST /internal/tenants/:id/group-resolution); the main httpPort listener
+  # no longer serves /internal/* at all. Rendered as INTERNAL_HTTP_PORT on
+  # the container (do not also set it under env). NetworkPolicy admits only
+  # networkPolicy.internalCallers here, and only the gateway on httpPort.
+  internalPort: 8081
   metricsPort: 9090
 
-# HPA — CPU/memory always on; RPS-based scaling is optional (see hpa.yaml)
-# and requires prometheus-adapter configured with
+# HPA — CPU always on; RPS-based scaling is optional (see hpa.yaml) and
+# requires prometheus-adapter configured with
 # deploy/monitoring/prometheus-adapter-rule.yaml. Without it, HPA silently
-# falls back to CPU/memory only.
+# falls back to CPU only.
+#
+# Memory scaling is opt-in and OFF by default (0): the Go runtime holds on
+# to heap up to GOMEMLIMIT and returns it lazily, so memory utilization
+# does not track load — a memory target scales out and then never scales
+# back in. Set targetMemoryUtilizationPercentage > 0 only with a reason.
+#
+# minReplicas also sets the GroupMappingReplicasMissing alert threshold
+# (templates/prometheusrule.yaml).
 autoscaling:
   enabled: true
   minReplicas: 2
   maxReplicas: 10
   targetCPUUtilizationPercentage: 70
-  targetMemoryUtilizationPercentage: 80
+  targetMemoryUtilizationPercentage: 0  # opt-in; see above
   targetRPSPerReplica: 0  # set > 0 (e.g. 300) to enable RPS-based scaling
 
 resources:
@@ -49,6 +102,13 @@ resources:
     cpu: "1"
     memory: 512Mi
 
+# GOMEMLIMIT for the app container (Go runtime soft memory limit), rendered
+# only on the Deployment. Keep it at ~90% of resources.limits.memory so the GC
+# works harder before the kernel OOM-kills the pod: 460MiB for the 512Mi
+# limit above. KEEP IN SYNC when resources.limits.memory changes. Empty =
+# unset (the Go default: no soft limit).
+goMemLimit: "460MiB"
+
 # Non-secret env, rendered directly onto the container (see
 # templates/deployment.yaml) — mirrors .env.example. Anything with a
 # credential (DATABASE_URL, VALKEY_PASSWORD) lives in envFromSecret below.
@@ -57,11 +117,24 @@ env:
   APP_ENV: "production"
   APP_NAME: "group-mapping-jit-config"
   HTTP_PORT: "8080"
-  METRICS_PORT: "9090"
+  # METRICS_PORT is rendered from service.metricsPort (like
+  # INTERNAL_HTTP_PORT) — do not set it here; a different value fails the
+  # render.
 
   # Valkey address is not secret; the password (if any) is (see
   # envFromSecret). No auth token is ever embedded in this URL form.
   VALKEY_ADDR: "valkey.group-mapping.svc.cluster.local:6379"
+  # TLS to Valkey. "false" suits the in-cluster Valkey above; set "true" for
+  # ElastiCache with in-transit encryption enabled (its endpoint only
+  # accepts TLS — a plaintext client hangs until the dial timeout). The ACL
+  # user, if any, is VALKEY_USERNAME in envFromSecret.
+  VALKEY_TLS: "false"
+  # With ENVIRONMENT=production the app refuses to start without Valkey auth
+  # + TLS (cache poisoning of GM-4 validation / admin reads). This base
+  # default is the plaintext in-cluster Valkey above, so it opts out
+  # explicitly; values-production.yaml sets "false", and strictProduction
+  # rejects "true".
+  VALKEY_ALLOW_NO_AUTH: "true"
 
   # Catalog Service (GM-4 department validation).
   CATALOG_SERVICE_BASE_URL: "http://catalog-service.catalog.svc.cluster.local:8080"
@@ -74,11 +147,28 @@ env:
   # (false).
   PG_BOUNCER_MODE: "true"
 
-  # Server-side statement_timeout for DSNs assembled from PG_* parts.
-  # Ignored when DATABASE_URL is set (the production path); put
-  # statement_timeout in that URL's query string instead. Matching
-  # iam-org-membership / iam-realm-provisioner.
+  # Per-transaction statement_timeout / lock_timeout (Go durations), applied
+  # via SET LOCAL inside every transaction — honored whether the DSN comes
+  # from DATABASE_URL (the production path) or PG_* parts. lock_timeout
+  # bounds how long a PUT's SELECT ... FOR UPDATE waits behind a concurrent
+  # writer before failing instead of piling up connections.
   PG_STATEMENT_TIMEOUT: "5s"
+  PG_LOCK_TIMEOUT: "3s"
+
+  # Per-pod pgx pool size (pgcommon's own default is 10). Peak demand per
+  # pod: every GM-I1 login opens 3 concurrent transactions (the three
+  # mapping tables are loaded in parallel), the SQS consumer's 4 workers
+  # (CONSUMER_CONCURRENCY) each hold 1 connection while their cascade
+  # DELETEs run one after another, and GM-2/GM-4/GM-6 writes hold 1 each —
+  # 10 conns saturate at ~2 concurrent logins alongside a busy consumer.
+  # Behind PgBouncer this is the CLIENT side: autoscaling.maxReplicas x 20
+  # client connections are multiplexed onto default_pool_size server
+  # connections (PgBouncer default 20 per user/db pair), so raise
+  # default_pool_size (and check RDS max_connections) rather than this
+  # value if pods queue on PgBouncer; raise this only if pgxpool acquire
+  # waits show up in pgcommon's pool metrics while PgBouncer is idle.
+  PG_MAX_CONNS: "20"
+  PG_MIN_CONNS: "2"
 
   # AWS SQS — TenantMembershipsPurged consumer (receive-only; this service
   # publishes zero events, so there is no SNS topic to configure). The DLQ
@@ -99,25 +189,26 @@ env:
   # gincommon's exporter defaults to secure (TLS) outside APP_ENV=dev and
   # every export would fail the handshake.
   OTEL_EXPORTER_OTLP_INSECURE: "true"
-  # Preserves this service's previous always-sample behavior. gincommon's
-  # own default is 10% sampling in production (APP_ENV unset/non-dev) —
-  # deliberately not adopted here to avoid a silent observability
-  # regression as a side effect of this migration; revisit independently.
-  OTEL_TRACES_SAMPLER_RATIO: "1"
+  # 10% head sampling — matches gincommon's own production default. GM-I1
+  # is on every login/token-issuance path, so always-sample would export a
+  # span tree per login; raise per environment (e.g. "1" in staging) if
+  # needed.
+  OTEL_TRACES_SAMPLER_RATIO: "0.1"
 
-# Env vars whose value comes from a Kubernetes Secret. Keys must be present
-# in either .Values.existingSecret or .Values.secretValues.
+# Env vars whose value comes from a Kubernetes Secret. DATABASE_URL is the
+# only required key; every other key is rendered with secretKeyRef
+# optional: true, so an existingSecret without (say) VALKEY_PASSWORD still
+# starts. MIGRATION_DATABASE_URL is deliberately NOT here — the DDL-capable
+# DSN never reaches the long-running app pod; it lives in the separate
+# migration secret (see migration below).
 envFromSecret:
   - DATABASE_URL
-  # Migrations run in-process at startup (internal/adapter/outbound/postgres,
-  # via platform-pgcommon's migrate.Runner) against this DSN — a role with
-  # DDL privileges, distinct from (and more privileged than) DATABASE_URL's
-  # runtime app role. Falls back to DATABASE_URL/PG_* when unset, so this
-  # key is optional in .Values.secretValues but required in production.
-  - MIGRATION_DATABASE_URL
   - VALKEY_PASSWORD
+  # ElastiCache/Valkey ACL user (empty = the default user). Optional like
+  # VALKEY_PASSWORD — an existingSecret without it still starts.
+  - VALKEY_USERNAME
 
-# existingSecret — preferred for production.
+# existingSecret — REQUIRED under strictProduction (production).
 # Set to the name of a pre-existing Kubernetes Secret whose keys match
 # envFromSecret. When set, the chart will NOT create a Secret resource and
 # secretValues is ignored. Use with External Secrets Operator, AWS Secrets
@@ -126,10 +217,6 @@ envFromSecret:
 #
 # DATABASE_URL here MUST be the runtime app role (group_mapping_app), which
 # has no BYPASSRLS — never the migration/superuser role.
-# MIGRATION_DATABASE_URL MUST be a role with DDL privileges (see the CREATE
-# ROLE/GRANT block in internal/adapter/outbound/postgres/migrations/
-# 0001_init.up.sql) and MUST bypass PgBouncer — the migration runner's
-# advisory lock is session-scoped and breaks under transaction pooling.
 existingSecret: ""
 
 # rotationEpoch — used only when existingSecret is set. Bump this value to
@@ -137,38 +224,97 @@ existingSecret: ""
 #   helm upgrade ... --set rotationEpoch=$(date +%s)
 rotationEpoch: "0"
 
-# Secret values — used ONLY when existingSecret is empty.
-# Pass via --set or a Helm secrets plugin (never commit real values).
-# Warning: Helm stores these in the release history Secret (base64, not
-# encrypted). In production, always prefer existingSecret over this map.
+# Secret values — dev/CI only, used ONLY when existingSecret is empty.
+# Pass via a mode-600 values file or a Helm secrets plugin (never commit
+# real values). Warning: Helm stores these in the release history Secret
+# (base64, not encrypted). strictProduction rejects ANY non-empty entry —
+# production uses existingSecret.
 secretValues:
   DATABASE_URL: ""
-  MIGRATION_DATABASE_URL: ""
   VALKEY_PASSWORD: ""
+  VALKEY_USERNAME: ""
+
+# secretResourcePolicyKeep — when true, the chart-managed Secret carries
+# helm.sh/resource-policy: keep and survives `helm uninstall` (it then has
+# to be deleted by hand, and a reinstall adopts a stale copy). Off by
+# default: a chart-managed Secret is dev/CI-only, and production uses
+# existingSecret, whose lifecycle the chart never touches anyway.
+secretResourcePolicyKeep: false
+
+# Schema migrations — run as a Helm pre-install/pre-upgrade hook Job
+# (templates/migration-job.yaml): same image, MIGRATE_ONLY=true, exits once
+# the embedded migrations are applied. A failed migration fails the
+# install/upgrade BEFORE any app pod rolls, instead of crash-looping every
+# replica. When enabled, the app pods get RUN_MIGRATIONS=false.
+#
+# enabled: false falls back to in-process migrations at startup
+# (RUN_MIGRATIONS=true); the app pod then reads MIGRATION_DATABASE_URL from
+# migration.existingSecret if set (else the binary falls back to
+# DATABASE_URL, which only works if that role owns the schema).
+migration:
+  enabled: true
+  # existingSecret — preferred for production: a pre-provisioned Secret
+  # holding the DDL-role DSN under secretKey. Must already exist before
+  # `helm install` runs (the hook Job starts before any chart resource).
+  existingSecret: ""
+  secretKey: MIGRATION_DATABASE_URL
+  # databaseURL — dev/CI only, used when existingSecret is empty. Rendered
+  # into a hook Secret (weight -10, created before the Job, deleted once the
+  # hook succeeds) so it exists for a pre-install hook and does not linger.
+  # MUST be a role with DDL privileges (see the CREATE ROLE/GRANT block in
+  # internal/adapter/outbound/postgres/migrations/0001_init.up.sql) and MUST
+  # bypass PgBouncer — the migration runner's advisory lock is
+  # session-scoped and breaks under transaction pooling.
+  databaseURL: ""
+  # serviceAccountName — the hook Job cannot use the chart's own
+  # ServiceAccount on a first install (hooks run before it exists). Empty =
+  # a dedicated hook ServiceAccount "<fullname>-migrate" (no IRSA
+  # annotation: migrations need Postgres only, no AWS) when
+  # serviceAccount.create is true, else serviceAccount.name.
+  serviceAccountName: ""
+  backoffLimit: 1
+  # Hard ceiling for the whole Job (all attempts). Keep below helm's
+  # --timeout (release.yml uses 10m) so a hung migration fails the hook
+  # cleanly rather than the helm client timing out first.
+  activeDeadlineSeconds: 240
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
 
 # preStopSleepSeconds runs before SIGTERM (see templates/deployment.yaml's
 # lifecycle.preStop) so the pod stays in the Service's endpoint list a
 # little longer while its removal propagates, catching in-flight traffic
 # that would otherwise land on an already-terminating pod. Counts against
 # terminationGracePeriodSeconds below, not in addition to it.
+# Requires Kubernetes >= 1.30 (Chart.yaml kubeVersion): it renders as the
+# native lifecycle.preStop.sleep action (beta and on by default in 1.30, GA
+# in 1.32), because the distroless image has no sleep binary to exec.
 preStopSleepSeconds: 5
 
 # Worst-case graceful shutdown budget (cmd/group-mapping/main.go): the 5s
-# preStop sleep above, then 10s shared httpServer.Shutdown/
-# metricsServer.Shutdown context, then up to 30s for the SQS consumer's
-# in-flight-message drain (platform-events' default WithDrainTimeout), then
-# a 10s Postgres pool DrainAndClose and a 5s OTel tel.Shutdown as deferred
-# cleanup — ~60s worst case. 80s leaves a safety margin so Kubernetes never
-# SIGKILLs mid-drain (mirrors the sibling iam-org-membership service's own
-# 75s budget, adjusted up for the preStop sleep it doesn't have).
+# preStop sleep above, then the 20s shared http/internal/metrics
+# Shutdown context (httpShutdownTimeout), then up to 35s for the SQS
+# consumer's in-flight-message drain, then a 10s Postgres pool
+# DrainAndClose — ~70s worst case (plus a best-effort OTel flush). 80s
+# leaves a margin so Kubernetes never SIGKILLs mid-drain. With the mesh
+# enabled it must also EXCEED mesh.proxy.terminationDrainDuration (75s) —
+# the chart fails the render otherwise.
 terminationGracePeriodSeconds: 80
 
-# podDisruptionBudget — ensures at least 1 pod survives voluntary
-# disruptions (node drains, cluster upgrades). With minReplicas: 2 we keep
-# minAvailable=1 so a single node drain doesn't take the service to zero.
+# podDisruptionBudget — at most one pod voluntarily evicted at a time (node
+# drains, cluster upgrades). maxUnavailable scales with the HPA: at the
+# 2-replica floor it is equivalent to minAvailable: 1, but at 10 replicas it
+# still allows only one eviction at a time (minAvailable: 1 would allow 9).
+# Set minAvailable instead to use that form; the chart fails if
+# minAvailable >= autoscaling.minReplicas (it would block every drain).
 podDisruptionBudget:
   enabled: true
-  minAvailable: 1
+  maxUnavailable: 1
+  minAvailable: ""
 
 podAnnotations: {}
 podLabels: {}
@@ -190,6 +336,25 @@ securityContext:
 
 nodeSelector: {}
 tolerations: []
+
+# Scheduling spread. Anti-affinity is PREFERRED (soft) per hostname — a hard
+# rule makes a rollout or a node loss unschedulable whenever replicas >=
+# schedulable nodes. Zone and hostname spread use topologySpreadConstraints
+# with whenUnsatisfiable: ScheduleAnyway: the scheduler still spreads
+# replicas evenly under normal conditions, but a zone outage or a
+# capacity-starved zone degrades to "less spread" instead of Pending pods
+# (with minReplicas 2 and 3 AZs, DoNotSchedule would block scale-up and
+# rollouts during exactly the incident the spread is meant to survive).
+# matchLabelKeys: [pod-template-hash] computes skew per ReplicaSet, so a
+# rollout's new pods spread on their own instead of against the old ones.
+topologySpread:
+  enabled: true
+  zone:
+    maxSkew: 1
+    whenUnsatisfiable: ScheduleAnyway
+  hostname:
+    maxSkew: 1
+    whenUnsatisfiable: ScheduleAnyway
 
 # startupProbe covers a slow cold start (Postgres pool warmup, AWS SDK
 # config resolution) before liveness/readiness take over. failureThreshold *
@@ -221,15 +386,66 @@ readinessProbe:
   failureThreshold: 3
   timeoutSeconds: 3
 
-# NetworkPolicy — enabled by default. Restricts /api/v1 and /internal
-# traffic to the gateway namespace and same-namespace callers, and /metrics
-# to the monitoring namespace only. Egress permits Postgres/Valkey/Catalog
-# Service/AWS(443)/OTel via cluster DNS.
+# NetworkPolicy — enabled by default. Restricts the public http port (:8080)
+# to the gateway namespace, the internal GM-I1 port (:8081) to the explicit
+# internalCallers allowlist, and :9090/metrics to the monitoring namespace.
 networkPolicy:
   enabled: true
   ingressControllerNamespaceSelector:
     kubernetes.io/metadata.name: envoy-gateway-system
   ingressControllerPodSelector: {}
+  # internalCallers — NetworkPolicyPeer entries (podSelector and/or
+  # namespaceSelector, same shape as a NetworkPolicy "from" item) allowed to
+  # reach service.internalPort (:8081, GM-I1 only) — and nothing else; the
+  # gateway peers above reach only service.httpPort. Default: empty = no
+  # pod may call GM-I1. Example — iam-org-membership as a caller:
+  #   internalCallers:
+  #     - namespaceSelector:
+  #         matchLabels:
+  #           kubernetes.io/metadata.name: iam-org-membership
+  #       podSelector:
+  #         matchLabels:
+  #           app.kubernetes.io/name: org-membership
+  # L3/L4 only — the port split keeps callers off each other's routes, but
+  # identity (mTLS principals) is mesh.authorizationPolicy below.
+  internalCallers: []
+  # The chart refuses to render with an empty internalCallers — an empty
+  # list silently cuts GM-I1 off from its callers and breaks login-time
+  # group resolution. Set this only if nothing calls GM-I1 directly.
+  allowNoInternalCallers: false
+  # Egress peers per dependency. Each "to" is a list of NetworkPolicyPeer
+  # entries (ipBlock / namespaceSelector / podSelector). An EMPTY "to" keeps
+  # the previous behavior — that port is open to ANY destination — so set
+  # every one of these in production. Postgres (RDS) and SQS (VPC
+  # interface endpoint, or the regional public range via NAT) are outside
+  # the cluster and need ipBlock CIDRs; in-cluster peers take selectors.
+  egress:
+    dns:
+      # Cluster DNS only. Adjust for NodeLocal DNSCache (link-local
+      # 169.254.20.10 needs an ipBlock) or a non-standard kube-dns label.
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+    postgres:
+      port: 5432
+      to: []   # e.g. [{ipBlock: {cidr: 10.20.0.0/20}}]  (RDS/Proxy subnets)
+    valkey:
+      port: 6379
+      to: []   # e.g. [{podSelector: {matchLabels: {app.kubernetes.io/name: valkey}}}]
+    catalog:
+      port: 8080
+      to: []   # e.g. [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: catalog}}}]
+    otel:
+      port: 4317
+      to: []   # e.g. [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: observability}}}]
+    aws:
+      # SQS (+ STS for IRSA token exchange) over HTTPS.
+      port: 443
+      to: []   # e.g. [{ipBlock: {cidr: 10.20.64.0/24}}]  (VPC endpoint ENIs)
   metricsIngress:
     enabled: true
     namespaceSelector:
@@ -238,6 +454,110 @@ networkPolicy:
       app.kubernetes.io/name: prometheus
   additionalIngressRules: []
   additionalEgressRules: []
+
+# Istio service-mesh policies — both off by default (the chart must not
+# assume Istio is installed). Istio CRDs: security.istio.io/v1.
+mesh:
+  # enabled — the pods run an Istio sidecar (namespace or pod injection).
+  # Implied when authorizationPolicy or peerAuthentication is enabled. When
+  # set and networkPolicy.enabled, the app NetworkPolicy additionally allows
+  # egress to istiod on 15012 (xDS config + SDS certificate signing over
+  # mTLS — the only control-plane port a sidecar dials). Not opened, because
+  # sidecars never dial them: 15017 (istiod's webhook port, called by the API
+  # server), 15014 (istiod monitoring, scraped by Prometheus), 15010
+  # (legacy plaintext xDS). Sidecar-rewritten kubelet probes hit
+  # pilot-agent on the pod's own :15020/:15021 from the node, which
+  # NetworkPolicy implementations allow for host-originated traffic (add an
+  # additionalIngressRules entry if your CNI does not). Data-plane traffic
+  # needs nothing extra: NetworkPolicy sees the original destination ports
+  # (8080, 5432, ...), not Envoy's 15001/15006 redirect ports.
+  #
+  # When the mesh is enabled the chart labels the app pods for injection
+  # itself (sidecar.istio.io/inject: "true", or istio.io/rev when revision
+  # is set below), so a namespace that lost its injection label cannot
+  # silently produce proxy-less pods that the mesh policies never cover;
+  # release.yml's deploy-gate additionally asserts every Running pod has an
+  # istio-proxy container. The migration hook Job is always opted out
+  # (sidecar.istio.io/inject: "false") — a sidecar would keep it from ever
+  # completing.
+  enabled: false
+  # revision — Istio control-plane revision (revision-based / canary
+  # upgrades). Set, the pods get istio.io/rev: <revision> instead of
+  # sidecar.istio.io/inject: "true". Empty = the default injector.
+  revision: ""
+  # Sidecar lifecycle, rendered as the proxy.istio.io/config pod annotation.
+  proxy:
+    # Start Envoy before the app container, so the startup dials
+    # (Postgres, Valkey, SQS, Catalog) never race an unready proxy.
+    holdApplicationUntilProxyStarts: true
+    # How long Envoy keeps draining after SIGTERM. Must be >= the app's
+    # worst-case graceful shutdown (preStopSleepSeconds + 65s ≈ 70s, see
+    # terminationGracePeriodSeconds) and < terminationGracePeriodSeconds —
+    # both enforced at render time. Whole seconds, "<n>s" form only.
+    terminationDrainDuration: 75s
+    # Extra Istio ProxyConfig fields merged into the same annotation (the
+    # two fields above always win). Do not set proxy.istio.io/config in
+    # podAnnotations — the render fails.
+    extraConfig: {}
+  istiod:
+    port: 15012
+    namespaceSelector:
+      kubernetes.io/metadata.name: istio-system
+    podSelector:
+      app: istiod
+  authorizationPolicy:
+    # ALLOW policy: once it applies, anything not matched below is denied.
+    #   /internal/* on service.internalPort  only from internalCallerPrincipals
+    #   /api/*      on service.httpPort      only from gatewayPrincipals, or
+    #                                        from ANY source when it is empty
+    #   GET /healthz,/readyz from any source (kubelet probes arrive via
+    #                      Istio's probe rewrite / plaintext, with no
+    #                      principal — requiring one would fail every probe)
+    #   metrics port       from any source (Prometheus usually scrapes
+    #                      outside the mesh; NetworkPolicy restricts it)
+    # Docs routes (/, /docs, /swagger/*, /asyncapi*) are denied unless added
+    # through additionalRules.
+    enabled: false
+    # SPIFFE principals, "<trust-domain>/ns/<namespace>/sa/<serviceaccount>":
+    #   - cluster.local/ns/iam-org-membership/sa/org-membership
+    internalCallerPrincipals: []
+    # gatewayPrincipals — OPTIONAL. Envoy Gateway's data-plane pods are
+    # usually NOT mesh-injected, so their requests arrive in plaintext with
+    # no principal, and a principal rule would deny every /api/* call.
+    # Empty (default): /api/* is allowed from any source on the http port,
+    # relying on the gateway's JWT validation (ingress.gateway.jwt) and the
+    # NetworkPolicy gateway-namespace rule. Set it only when the gateway IS
+    # injected (then it sends mTLS and httpPortMode may be STRICT):
+    #   - cluster.local/ns/envoy-gateway-system/sa/envoy-default-gateway
+    gatewayPrincipals: []
+    additionalRules: []
+  peerAuthentication:
+    # STRICT mTLS on the pod (always on the internal port), the http port
+    # at httpPortMode below, and the metrics port left PERMISSIVE so a
+    # non-mesh Prometheus can still scrape. Requires Istio's default probe
+    # rewrite (sidecar.istio.io/rewriteAppHTTPProbers) — without it, the
+    # plaintext kubelet probes on :8080 fail under STRICT.
+    enabled: false
+    # Pod-wide default. The internal port (GM-I1) is ALWAYS rendered STRICT
+    # at port level regardless of this value; strictProduction requires
+    # STRICT here too.
+    mode: STRICT
+    # httpPortMode — mTLS mode of the public http port (/api/*, probes).
+    # PERMISSIVE (default) accepts the plaintext a non-injected Envoy
+    # Gateway sends; STRICT only when the gateway is mesh-injected (pair it
+    # with gatewayPrincipals). STRICT | PERMISSIVE.
+    httpPortMode: PERMISSIVE
+  # acknowledgeNoMesh — strictProduction escape hatch. GM-I1 performs NO
+  # authorization in-process: any caller that can reach service.internalPort
+  # can resolve any tenant's group mappings. strictProduction therefore
+  # refuses to render unless both mesh policies above are enabled (STRICT
+  # mTLS + principal-based AuthorizationPolicy). Setting this to true accepts
+  # L4-only protection (NetworkPolicy internalCallers on the internal port):
+  # any compromised or mislabelled pod matching those selectors — or any
+  # pod on a CNI that does not enforce NetworkPolicy — can then read every
+  # tenant's mappings, unauthenticated and in plaintext. Only for clusters
+  # without Istio, and only with a tracked exception.
+  acknowledgeNoMesh: false
 
 # ServiceMonitor — requires kube-prometheus-stack (monitoring.coreos.com/v1
 # CRD). Enable to have Prometheus auto-discover and scrape :9090/metrics.
@@ -253,6 +573,46 @@ serviceMonitor:
   additionalLabels: {}
   relabelings: []
   namespaceSelector: {}
+  # strictProduction fails on empty additionalLabels: with kube-prometheus-
+  # stack's usual `release: <name>` selectors, nothing is scraped and no
+  # alert loads — and the first release's health gate then uninstalls it.
+  # Set true only if your Prometheus selects ServiceMonitors/PrometheusRules
+  # without labels.
+  allowNoSelectorLabels: false
+
+# Alert tuning for templates/prometheusrule.yaml (and the flat copies in
+# deploy/monitoring/). The aws_sqs_* series come from a CloudWatch exporter
+# (prometheus/cloudwatch_exporter naming: aws_sqs_<metric>_<statistic>,
+# label queue_name) — not from this application. With YACE, or a different
+# statistic, adjust sqsMetricPrefix/queueLabel; set cloudwatchExporter to
+# false to drop both queue-depth alerts when no exporter exists.
+alerts:
+  # Base URL of the runbook every alert's runbook_url annotation links to;
+  # each alert appends "#<anchor>" matching its heading in docs/runbooks.md.
+  # Point this at a pinned tag or an internal mirror if main moves too fast.
+  runbookBaseURL: https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md
+  consumer:
+    cloudwatchExporter: true
+    queueLabel: queue_name
+    sourceQueueName: tenant-lifecycle-groupmap-q
+    dlqName: tenant-lifecycle-groupmap-q-dlq
+    # Oldest un-deleted message on the source queue. TenantMembershipsPurged
+    # redelivers on a failed cascade, so a message this old means the
+    # consumer is stuck/down, not merely retrying.
+    oldestMessageAgeSeconds: 900
+
+# Grafana dashboard ConfigMap (templates/grafana-dashboard.yaml). The JSON
+# is dashboards/group-mapping.json in this chart, kept identical to
+# deploy/monitoring/grafana-dashboard.json (validate-chart.sh diffs them).
+# The label below is what the kube-prometheus-stack Grafana sidecar watches
+# (grafana.sidecar.dashboards.label); set namespace to the sidecar's watched
+# namespace if it does not search all namespaces.
+grafanaDashboard:
+  enabled: false
+  namespace: ""
+  labels:
+    grafana_dashboard: "1"
+  annotations: {}
 
 # Ingress — disabled by default. This service is normally reached only by
 # other in-cluster services (the internal GM-I1 route) and a tenant-admin
@@ -277,6 +637,54 @@ ingress:
     namespace: ""         # optional — defaults to the release namespace
     sectionName: ""       # optional — target a specific listener (e.g. "https")
 
+    # JWT validation at the gateway (Envoy Gateway SecurityPolicy.jwt). The
+    # app trusts x-user-id / x-tenant-id / x-tenant-roles verbatim
+    # (gincommon.ProtectedMiddlewares), so exposing /api/v1 without a JWT
+    # filter would let any client forge them. The chart FAILS when
+    # ingress.enabled is true and no provider is configured, unless
+    # allowUnauthenticated is set.
+    #
+    # Header forgery: Envoy's jwt_authn filter sanitizes (removes) every
+    # claimToHeaders header name from the request for every configured
+    # provider, then sets it from the verified claim — so a client-supplied
+    # x-tenant-id never survives. A route-level RequestHeaderModifier
+    # "remove" is NOT used for this: route header mutations are applied by
+    # the router filter, after jwt_authn, and would strip the verified
+    # claim headers too. Every trusted header must therefore appear in
+    # claimToHeaders of EVERY provider. The roles claim must be a string
+    # (comma-separated) — map a string claim, not a JSON array.
+    jwt:
+      providers: []
+      #  - name: keycloak
+      #    issuer: https://keycloak.example.com/realms/bcbp
+      #    audiences: [group-mapping]
+      #    remoteJWKS:
+      #      uri: https://keycloak.example.com/realms/bcbp/protocol/openid-connect/certs
+      #    claimToHeaders:
+      #      - header: x-user-id
+      #        claim: sub
+      #      - header: x-tenant-id
+      #        claim: tenant_id
+      #      - header: x-tenant-roles
+      #        claim: tenant_roles
+    # Escape hatch: render the route without JWT validation (an external
+    # auth layer in front of the gateway MUST then strip and set the three
+    # trusted headers). Also required for type: Ingress, which this chart
+    # cannot attach a JWT filter to.
+    allowUnauthenticated: false
+
+  # When the /api/v1 route is NOT rendered by this chart (ingress.enabled:
+  # false) — a platform-owned HTTPRoute/Ingress — name who owns it. Under
+  # strictProduction one of the two is required, so a production deploy
+  # can never ship with the admin API silently unexposed, or exposed by a
+  # route nobody vouched for. The external route MUST satisfy the same
+  # contract as this chart's: JWT-validated, and x-user-id / x-tenant-id /
+  # x-tenant-roles stripped from the client request and set ONLY from the
+  # verified token (Envoy Gateway: claimToHeaders on every provider) —
+  # otherwise any client can forge x-tenant-roles: tenant_owner.
+  externallyManaged:
+    owner: ""   # e.g. "platform-gateway team — gateways/iam-routes.yaml"
+
   # Envoy Gateway SecurityPolicy — CORS and gateway-level rate limiting.
   # Requires gateway.envoyproxy.io/v1alpha1 CRD (Envoy Gateway v0.6+).
   securityPolicy:
@@ -288,17 +696,27 @@ ingress:
         - GET
         - PUT
         - OPTIONS
+      # x-user-id / x-tenant-id / x-tenant-roles are deliberately absent:
+      # browsers never send them — the gateway derives them from the JWT.
       allowHeaders:
         - Authorization
         - Content-Type
-        - X-Tenant-Id
-        - X-User-Id
-        - X-Tenant-Roles
-      maxAge: "86400"
+      maxAge: "86400s"   # Envoy Gateway Duration — a bare number is rejected
+    # Rendered as a BackendTrafficPolicy (Envoy Gateway carries rate limits
+    # there, not on SecurityPolicy). Global limits need Envoy Gateway's
+    # rate-limit service (Redis) enabled.
     rateLimit:
       enabled: false
-      requestsPerUnit: 1000
+      # Per-tenant budget: one bucket per distinct value of this header
+      # (x-tenant-id is set from the verified JWT). The in-process
+      # WRITE_CONCURRENCY limit protects the database pool either way; this
+      # keeps one tenant from exhausting the gateway budget for the others.
+      perHeader: x-tenant-id
+      requestsPerUnit: 50
       unit: Second          # Second | Minute | Hour
+      # strictProduction requires enabled: true (Envoy Gateway's global
+      # rate-limit service must be deployed) unless this is set.
+      acknowledgeDisabled: false
 
   # Classic Ingress (type: Ingress)
   className: ""

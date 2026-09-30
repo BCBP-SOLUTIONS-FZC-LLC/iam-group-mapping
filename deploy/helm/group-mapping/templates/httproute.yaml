@@ -1,14 +1,18 @@
 {{- if and .Values.ingress.enabled (eq (.Values.ingress.type | default "Ingress") "HTTPRoute") }}
+{{- include "group-mapping.validateIngressAuth" . }}
+{{- include "group-mapping.validateIngressPaths" . }}
 # Gateway API HTTPRoute — attach to an Envoy Gateway (or any Gateway API-
 # compatible controller) by setting ingress.gateway.name in values.yaml.
 #
 # TLS termination is configured on the Gateway listener, not here.
-# For CORS and gateway-level rate limiting, enable ingress.securityPolicy.
+# JWT validation (required — see ingress.gateway.jwt) is attached by the
+# SecurityPolicy in securitypolicy.yaml; CORS/rate limiting are optional
+# (ingress.securityPolicy).
 #
-# Only routes /api/v1 (GM-1..GM-6). The internal, mTLS-only GM-I1 route
-# (/internal/tenants/:id/group-resolution) is never exposed through this
-# HTTPRoute — it is reached only via the service mesh, never through this
-# Gateway.
+# Only routes /api/... (GM-1..GM-6) — validateIngressPaths fails the render
+# for any other prefix. The internal GM-I1 route
+# (/internal/tenants/:id/group-resolution) is served only on the separate
+# service.internalPort listener, which this HTTPRoute never references.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:

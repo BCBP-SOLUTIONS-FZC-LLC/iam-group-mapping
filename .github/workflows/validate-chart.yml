@@ -1,0 +1,81 @@
+# Reusable workflow — Helm chart gate.
+# helm lint · helm template (default + ingress/JWT/mesh values) ·
+# kubeconform -strict (incl. Envoy Gateway / Gateway API / Istio /
+# prometheus-operator CRDs) · promtool check rules · deploy/monitoring drift
+# check · fail() guard assertions. All logic lives in
+# .github/scripts/validate-chart.sh (runnable locally). Called by ci.yml and
+# release.yml; needs no Go toolchain or private-module access.
+name: Validate / Chart
+
+"on":
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Git ref to check out (leave empty to use the caller ref)'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  HELM_VERSION: v4.2.3
+  # Binaries below are fetched from the upstream GitHub release and checked
+  # against the SHA-256 published alongside it (kubeconform CHECKSUMS,
+  # prometheus sha256sums.txt) — bump version and checksum together.
+  KUBECONFORM_VERSION: v0.8.0
+  KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+  PROMETHEUS_VERSION: 3.15.0
+  PROMETHEUS_SHA256: 2a542df32eac02ee17b9d844fb2aa1de00dafa5476579ba8a3ba862e9d572ea0
+
+jobs:
+  chart:
+    name: chart
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+          token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
+
+      - name: Set up Helm
+        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Install kubeconform + promtool
+        run: |
+          set -euo pipefail
+          bin="${RUNNER_TEMP}/bin"
+          mkdir -p "$bin"
+          cd "$RUNNER_TEMP"
+
+          curl -sSfLo kubeconform.tar.gz \
+            "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          echo "${KUBECONFORM_SHA256}  kubeconform.tar.gz" | sha256sum -c -
+          tar -xzf kubeconform.tar.gz -C "$bin" kubeconform
+
+          prom="prometheus-${PROMETHEUS_VERSION}.linux-amd64"
+          curl -sSfLo prometheus.tar.gz \
+            "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/${prom}.tar.gz"
+          echo "${PROMETHEUS_SHA256}  prometheus.tar.gz" | sha256sum -c -
+          tar -xzf prometheus.tar.gz --strip-components=1 -C "$bin" "${prom}/promtool"
+
+          echo "$bin" >> "$GITHUB_PATH"
+
+      # check-monitoring-drift.py and the PrometheusRule unwrap need PyYAML;
+      # ubuntu-latest ships it as python3-yaml, installed here only if absent.
+      - name: Ensure PyYAML
+        run: python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y --no-install-recommends python3-yaml
+
+      - name: Lint, render, validate
+        env:
+          OUT: ${{ runner.temp }}/chart
+        run: |
+          mkdir -p "$OUT"
+          bash .github/scripts/validate-chart.sh

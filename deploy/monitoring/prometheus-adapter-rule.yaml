@@ -24,10 +24,17 @@ data:
       # Expose per-pod RPS as group_mapping_requests_per_second so the HPA
       # can use type: Pods / metric: group_mapping_requests_per_second (see
       # deploy/helm/group-mapping/templates/hpa.yaml, gated on
-      # autoscaling.targetRPSPerReplica > 0). Computed from the Prometheus
-      # counter group_mapping_requests_total scraped via the ServiceMonitor
+      # autoscaling.targetRPSPerReplica > 0). Computed from
+      # platform-gincommon v1.3.0's http_requests_total (this service has
+      # no group_mapping_requests_total) scraped via the ServiceMonitor
       # (serviceMonitor.enabled: true in Helm values).
-      - seriesQuery: 'group_mapping_requests_total{namespace!="",pod!=""}'
+      #
+      # http_requests_total is emitted by every gincommon service, so the
+      # series is scoped to this app by job (= the scraped Service's name,
+      # i.e. the release fullname — "group-mapping" for release.yml's
+      # release; adjust if your release name differs). Kubelet probe hits
+      # on /healthz and /readyz are excluded so an idle pod reads ~0 RPS.
+      - seriesQuery: 'http_requests_total{namespace!="",pod!="",job="group-mapping"}'
         resources:
           overrides:
             namespace:
@@ -35,6 +42,6 @@ data:
             pod:
               resource: pod
         name:
-          matches: "^(.*)_total$"
-          as: "${1}_per_second"
-        metricsQuery: 'sum(rate(<<.Series>>{<<.LabelMatchers>>}[2m])) by (<<.GroupBy>>)'
+          matches: "^http_requests_total$"
+          as: "group_mapping_requests_per_second"
+        metricsQuery: 'sum(rate(<<.Series>>{<<.LabelMatchers>>,route!~"/healthz|/readyz"}[2m])) by (<<.GroupBy>>)'

@@ -82,6 +82,8 @@ COPY --from=builder /out/group-mapping /group-mapping
 
 USER nonroot:nonroot
 
-EXPOSE 8080 9090
+# 8080 public API + probes, 8081 internal GM-I1 listener (INTERNAL_HTTP_PORT),
+# 9090 /metrics.
+EXPOSE 8080 8081 9090
 
 ENTRYPOINT ["/group-mapping"]

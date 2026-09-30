@@ -2,8 +2,22 @@
 # an IRSA role. This file is *illustrative*, not applied by the application.
 # Platform Terraform owns the authoritative version of this resource.
 
-# 1. Trust policy — the ServiceAccount `group-mapping-jit-config` in
-#    namespace `group-mapping` assumes this role via IRSA.
+# The namespace and ServiceAccount the pod runs as. The namespace MUST equal
+# the release workflow's K8S_NAMESPACE repo variable, and the name must match
+# serviceAccount.name in values-production.yaml — otherwise STS denies
+# AssumeRoleWithWebIdentity and the SQS consumer fails every receive.
+variable "group_mapping_namespace" {
+  type        = string
+  description = "Kubernetes namespace group-mapping is deployed to (= release.yml K8S_NAMESPACE)."
+}
+
+variable "group_mapping_service_account" {
+  type        = string
+  default     = "group-mapping-jit-config"
+  description = "ServiceAccount name (= serviceAccount.name in values-production.yaml)."
+}
+
+# 1. Trust policy — that ServiceAccount assumes this role via IRSA.
 data "aws_iam_policy_document" "group_mapping_jit_config_trust" {
   statement {
     actions = ["sts:AssumeRoleWithWebIdentity"]
@@ -14,7 +28,7 @@ data "aws_iam_policy_document" "group_mapping_jit_config_trust" {
     condition {
       test     = "StringEquals"
       variable = "${replace(aws_iam_openid_connect_provider.eks.url, "https://", "")}:sub"
-      values   = ["system:serviceaccount:group-mapping:group-mapping-jit-config"]
+      values   = ["system:serviceaccount:${var.group_mapping_namespace}:${var.group_mapping_service_account}"]
     }
     condition {
       test     = "StringEquals"
@@ -34,16 +48,34 @@ resource "aws_iam_role" "group_mapping_jit_config" {
 # One SQS inbound queue (+ its DLQ, referenced only via the redrive policy
 # below, not by any pod-level SQS action) — this matches the receive-only
 # consumer topology: group-mapping-jit-config publishes zero events, so
-# there is no SNS topic, and there is no Glue Schema Registry, S3, or KMS
-# usage anywhere in this service.
-resource "aws_iam_policy" "group_mapping_jit_config" {
-  name = "group-mapping-jit-config"
-  policy = templatefile("${path.module}/policy.json", {
-    tenant_lifecycle_groupmap_queue_arn = aws_sqs_queue.tenant_lifecycle_groupmap.arn
+# there is no SNS topic, and there is no Glue Schema Registry or S3 usage.
+# KMS: only when the queue is SSE-KMS with a customer-managed key (see
+# README "Queue encryption") — then kms:Decrypt on that key, via SQS only.
+variable "tenant_lifecycle_groupmap_queue_kms_key_arn" {
+  description = "CMK ARN of an SSE-KMS tenant-lifecycle-groupmap-q; null for SSE-SQS / unencrypted."
+  type        = string
+  default     = null
+}
 
-    aws_region     = data.aws_region.current.name
-    aws_account_id = data.aws_caller_identity.current.account_id
-  })
+data "aws_region" "current" {}
+
+data "aws_iam_policy_document" "group_mapping_jit_config" {
+  source_policy_documents = concat(
+    [templatefile("${path.module}/policy.json", {
+      tenant_lifecycle_groupmap_queue_arn = aws_sqs_queue.tenant_lifecycle_groupmap.arn
+    })],
+    var.tenant_lifecycle_groupmap_queue_kms_key_arn == null ? [] : [
+      templatefile("${path.module}/policy-kms.json", {
+        tenant_lifecycle_groupmap_queue_kms_key_arn = var.tenant_lifecycle_groupmap_queue_kms_key_arn
+        aws_region                                  = data.aws_region.current.name
+      })
+    ],
+  )
+}
+
+resource "aws_iam_policy" "group_mapping_jit_config" {
+  name   = "group-mapping-jit-config"
+  policy = data.aws_iam_policy_document.group_mapping_jit_config.json
 }
 
 resource "aws_iam_role_policy_attachment" "group_mapping_jit_config" {
@@ -52,10 +84,109 @@ resource "aws_iam_role_policy_attachment" "group_mapping_jit_config" {
 }
 
 # ─────────────────────────────────────────────────────────────────────────
-# The DLQ and its redrive policy (maxReceiveCount=5, 8-day retention) are
-# provisioned by platform Terraform alongside the source queue. The pod
+# Queue resource policy — WHO may send to / consume from the queue.
+#
+# The consumer trusts a well-formed TenantMembershipsPurged and deletes that
+# tenant's mappings, so the queue itself is the authentication boundary. An
+# SQS queue policy's Allow only ADDS access: without the explicit Denies
+# below, any principal in the account whose identity policy grants
+# sqs:SendMessage on "*" (a CI role, a developer, a compromised workload)
+# could forge a purge and wipe any tenant's group mappings — or Receive /
+# Delete / PurgeQueue away pending GDPR deletions.
+#
+#   - SendMessage: only sns.amazonaws.com delivering from Core's topic
+#     (aws:SourceArn). IAM principals never carry that SourceArn, so the
+#     Deny applies to all of them.
+#   - Receive/Delete/ChangeVisibility/PurgeQueue: only this service's IRSA
+#     role, plus optional break-glass roles (on-call inspection).
+#
+# The DLQ is not consumed automatically; its RedriveAllowPolicy should be
+# byQueue [source queue] only. A message redriven from it back to the source
+# still passes the consumer's validation and stale-purge guard.
+variable "tenant_lifecycle_topic_arn" {
+  description = "ARN of Core's tenant-lifecycle SNS topic that publishes TenantMembershipsPurged."
+  type        = string
+}
+
+variable "tenant_lifecycle_groupmap_queue_break_glass_role_arns" {
+  description = "IAM role ARNs (not session ARNs) allowed to receive/delete on the queue besides the service, e.g. an on-call admin role."
+  type        = list(string)
+  default     = []
+}
+
+resource "aws_sqs_queue_policy" "tenant_lifecycle_groupmap" {
+  queue_url = aws_sqs_queue.tenant_lifecycle_groupmap.id
+  policy = templatefile("${path.module}/queue-policy.json", {
+    tenant_lifecycle_groupmap_queue_arn = aws_sqs_queue.tenant_lifecycle_groupmap.arn
+    tenant_lifecycle_topic_arn          = var.tenant_lifecycle_topic_arn
+    consumer_principal_arns_json = jsonencode(concat(
+      [aws_iam_role.group_mapping_jit_config.arn],
+      var.tenant_lifecycle_groupmap_queue_break_glass_role_arns,
+    ))
+  })
+}
+
+# ─────────────────────────────────────────────────────────────────────────
+# The DLQ and its redrive policy (maxReceiveCount=5) are provisioned by
+# platform Terraform alongside the source queue. DLQ message_retention_seconds
+# MUST be >= the source queue's (8 days; prefer the 14-day max): a standard
+# queue's redriven message keeps its ORIGINAL enqueue timestamp, so a shorter
+# DLQ retention can expire an un-applied purge before anyone inspects it. The pod
 # role above intentionally has NO permissions on the DLQ — redelivery
 # routing there is handled entirely by SQS's own redrive policy, and manual
 # DLQ inspection/redrive is an operator action performed with a separate,
 # more privileged role, not the running service.
 # ─────────────────────────────────────────────────────────────────────────
+
+# ─────────────────────────────────────────────────────────────────────────
+# Reference queue wiring — the cross-system values this service depends on,
+# as code. If platform Terraform already owns these, check it matches:
+#   - maxReceiveCount = 5 (the consumer's WithMaxReceiveCount(4) fires its
+#     dead-letter handler on the 5th delivery, just before SQS redrives;
+#     any other value breaks GroupMappingPurgeMessageDeadLettered)
+#   - DLQ retention >= source retention (redrive keeps the original enqueue
+#     timestamp); source 8 days = the dedup / stale-purge window
+#   - RawMessageDelivery = true (the consumer decodes the envelope directly;
+#     an SNS JSON wrapper would be dropped as malformed)
+#   - RedriveAllowPolicy on the DLQ: only the source queue
+
+resource "aws_sqs_queue" "tenant_lifecycle_groupmap_dlq" {
+  name                      = "tenant-lifecycle-groupmap-q-dlq"
+  message_retention_seconds = 1209600 # 14 days (max)
+  sqs_managed_sse_enabled   = var.tenant_lifecycle_groupmap_queue_kms_key_arn == null ? true : null
+  kms_master_key_id         = var.tenant_lifecycle_groupmap_queue_kms_key_arn
+}
+
+resource "aws_sqs_queue" "tenant_lifecycle_groupmap" {
+  name                       = "tenant-lifecycle-groupmap-q"
+  message_retention_seconds  = 691200 # 8 days
+  visibility_timeout_seconds = 60
+  receive_wait_time_seconds  = 20
+  sqs_managed_sse_enabled    = var.tenant_lifecycle_groupmap_queue_kms_key_arn == null ? true : null
+  kms_master_key_id          = var.tenant_lifecycle_groupmap_queue_kms_key_arn
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.tenant_lifecycle_groupmap_dlq.arn
+    maxReceiveCount     = 5
+  })
+}
+
+resource "aws_sqs_queue_redrive_allow_policy" "tenant_lifecycle_groupmap_dlq" {
+  queue_url = aws_sqs_queue.tenant_lifecycle_groupmap_dlq.id
+  redrive_allow_policy = jsonencode({
+    redrivePermission = "byQueue"
+    sourceQueueArns   = [aws_sqs_queue.tenant_lifecycle_groupmap.arn]
+  })
+}
+
+resource "aws_sns_topic_subscription" "tenant_lifecycle_groupmap" {
+  topic_arn            = var.tenant_lifecycle_topic_arn
+  protocol             = "sqs"
+  endpoint             = aws_sqs_queue.tenant_lifecycle_groupmap.arn
+  raw_message_delivery = true
+  # No MessageBody filter policy: Core publishes the event Glue-encoded
+  # (consumer.GlueDecoder strips a binary header), so the body is not plain
+  # JSON and a body filter would silently drop every purge. Other types are
+  # acked as unknown (group_mapping_unknown_event_acknowledged_total); if
+  # Core sets a message attribute for the type, a MessageAttributes-scoped
+  # filter is safe.
+}

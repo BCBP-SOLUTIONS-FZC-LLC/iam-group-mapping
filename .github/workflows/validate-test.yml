@@ -22,7 +22,7 @@ permissions:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
   # 95% matches the sibling iam-org-membership service's convention (see
-  # .github/scripts/coverage-gate.sh) — actual merged coverage is 97.7%.
+  # .github/scripts/coverage-gate.sh) — actual merged coverage is ~96.0%.
   # Ratchet this up over time; never lower it to make a failing PR pass.
   COVERAGE_THRESHOLD: '95'
 
@@ -35,14 +35,14 @@ jobs:
       pct: ${{ steps.gate.outputs.pct }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.0
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
           token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
 
       - name: Set up Go
-        uses: actions/setup-go@v6.5.0
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
           cache-dependency-path: |
@@ -84,7 +84,7 @@ jobs:
         run: bash .github/scripts/coverage-gate.sh
 
       - name: Upload coverage report
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
           name: coverage-report-${{ github.sha }}
@@ -96,7 +96,7 @@ jobs:
       # .go-arch-lint.yml. Prevents adapter code from being imported by
       # internal/core/domain or internal/core/service.
       - name: Cache go-arch-lint binary
-        uses: actions/cache@v6.0.0
+        uses: actions/cache@2c8a9bd7457de244a408f35966fab2fb45fda9c8 # v6.0.0
         with:
           path: ~/go/bin
           key: go-arch-lint-${{ runner.os }}-v1.15.0

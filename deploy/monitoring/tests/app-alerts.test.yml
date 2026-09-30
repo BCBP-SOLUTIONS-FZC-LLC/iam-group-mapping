@@ -1,0 +1,84 @@
+# promtool unit tests for GroupMappingResolutionCanceledHigh and
+# GroupMappingCacheInvalidationFailures. Run by validate-chart.sh:
+#   promtool test rules deploy/monitoring/tests/*.test.yml
+rule_files:
+  - ../app-alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  # 10% of 1 call/s canceled (0.1/s of 1/s) for > 10m → warns.
+  - interval: 1m
+    input_series:
+      - series: 'group_mapping_resolution_calls_total{job="group-mapping", pod="a", result="success"}'
+        values: '0+54x30'
+      - series: 'group_mapping_resolution_calls_total{job="group-mapping", pod="a", result="canceled"}'
+        values: '0+6x30'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: GroupMappingResolutionCanceledHigh
+        exp_alerts: []   # pending: condition true from ~1m, for: 10m
+      - eval_time: 20m
+        alertname: GroupMappingResolutionCanceledHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, team: platform}
+            exp_annotations:
+              summary: GM-I1 callers are canceling more than 5% of group resolutions
+              description: "10% of GM-I1 group-resolution calls were canceled by the caller before completing, for 10 minutes. The caller's timeout is shorter than GM-I1's current latency — check GM-I1 p95 and Postgres latency, and the caller's timeout budget."
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingresolutioncanceledhigh"
+
+  # Below the 5% ratio (2%) → quiet.
+  - interval: 1m
+    input_series:
+      - series: 'group_mapping_resolution_calls_total{job="group-mapping", pod="a", result="success"}'
+        values: '0+59x30'
+      - series: 'group_mapping_resolution_calls_total{job="group-mapping", pod="a", result="canceled"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: GroupMappingResolutionCanceledHigh
+        exp_alerts: []
+
+  # Traffic floor: 50% canceled, but only 0.05 calls/s in total → quiet.
+  - interval: 1m
+    input_series:
+      - series: 'group_mapping_resolution_calls_total{job="group-mapping", pod="a", result="success"}'
+        values: '0+1.5x30'
+      - series: 'group_mapping_resolution_calls_total{job="group-mapping", pod="a", result="canceled"}'
+        values: '0+1.5x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: GroupMappingResolutionCanceledHigh
+        exp_alerts: []
+
+  # No GM-I1 traffic at all (denominator 0) → quiet, never NaN-fires.
+  - interval: 1m
+    input_series:
+      - series: 'group_mapping_resolution_calls_total{job="group-mapping", pod="a", result="success"}'
+        values: '5x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: GroupMappingResolutionCanceledHigh
+        exp_alerts: []
+
+  # GroupMappingCacheInvalidationFailures: any increase in 15m warns; it
+  # clears once the 15m window no longer covers the failure.
+  - interval: 1m
+    input_series:
+      - series: 'group_mapping_cache_invalidation_failures_total{job="group-mapping", pod="a"}'
+        values: '0 0 0 0 0 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: GroupMappingCacheInvalidationFailures
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: GroupMappingCacheInvalidationFailures
+        exp_alerts:
+          - exp_labels: {severity: warning, team: platform}
+            exp_annotations:
+              summary: group-mapping cache invalidations are failing
+              description: "2 post-commit gm:mappings invalidation(s) failed in the last 15 minutes — admin reads for the affected tenants may be stale for up to 120s. Usually Valkey is unreachable or timing out."
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingcacheinvalidationfailures"
+      - eval_time: 30m
+        alertname: GroupMappingCacheInvalidationFailures
+        exp_alerts: []

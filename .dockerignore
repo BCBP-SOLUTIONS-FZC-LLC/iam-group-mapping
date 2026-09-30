@@ -4,6 +4,8 @@
 .vscode
 
 bin/
+# `go build ./cmd/group-mapping` from the repo root drops the binary here.
+/group-mapping
 .coverage/
 *.out
 coverage.*

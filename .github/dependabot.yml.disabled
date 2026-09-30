@@ -1,3 +1,13 @@
+# ─────────────────────────────────────────────────────────────────────────
+# DISABLED — GitHub only reads .github/dependabot.yml, so this file is inert.
+# Why: disabled platform-wide to match iam-org-membership (commit 608fd45).
+# Until re-enabled, dependency bumps (Go modules, the pinned GitHub Actions
+# SHAs, Docker base-image digests via `make pin-base-images`) are manual, and
+# CVEs are caught by govulncheck (validate-quality) and the release Trivy
+# scan. To enable: `git mv .github/dependabot.yml.disabled
+# .github/dependabot.yml` and make sure the GO_PRIVATE_TOKEN Dependabot
+# secret exists (the registries block below needs it). Details at the bottom.
+# ─────────────────────────────────────────────────────────────────────────
 version: 2
 
 # Grants Dependabot access to the private github.com/BCBP-SOLUTIONS-FZC-LLC/*

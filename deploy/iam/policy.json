@@ -7,21 +7,11 @@
       "Action": [
         "sqs:ReceiveMessage",
         "sqs:DeleteMessage",
-        "sqs:GetQueueAttributes",
         "sqs:ChangeMessageVisibility"
       ],
       "Resource": [
         "${tenant_lifecycle_groupmap_queue_arn}"
       ]
-    },
-    {
-      "Sid": "CloudWatchLogs",
-      "Effect": "Allow",
-      "Action": [
-        "logs:CreateLogStream",
-        "logs:PutLogEvents"
-      ],
-      "Resource": "arn:aws:logs:${aws_region}:${aws_account_id}:log-group:/aws/eks/*:*"
     }
   ]
 }

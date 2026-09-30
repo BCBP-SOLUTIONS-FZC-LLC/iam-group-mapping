@@ -1,3 +1,18 @@
+{{- include "group-mapping.validateValues" . }}
+{{- $mesh := include "group-mapping.meshEnabled" . }}
+{{- if $mesh }}
+{{- range $k := list "sidecar.istio.io/inject" "istio.io/rev" }}
+{{- if hasKey $.Values.podLabels $k }}
+{{- fail (printf "podLabels.%s must not be set while the mesh is enabled — the chart renders sidecar injection itself (set mesh.revision for istio.io/rev)." $k) }}
+{{- end }}
+{{- end }}
+{{- if hasKey .Values.podAnnotations "proxy.istio.io/config" }}
+{{- fail "podAnnotations[\"proxy.istio.io/config\"] must not be set while the mesh is enabled — the chart renders it from mesh.proxy (add extra ProxyConfig fields under mesh.proxy.extraConfig)." }}
+{{- end }}
+{{- end }}
+{{- if and .Values.migration.enabled (has "MIGRATION_DATABASE_URL" .Values.envFromSecret) }}
+{{- fail "envFromSecret must not contain MIGRATION_DATABASE_URL while migration.enabled is true — the DDL-role DSN belongs only to the migration hook Job (migration.existingSecret / migration.databaseURL)." }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -14,12 +29,15 @@ spec:
   strategy:
     type: RollingUpdate
     rollingUpdate:
-      # maxSurge: 0 keeps rollout node-count neutral. With hard pod
-      # anti-affinity below, a surge pod cannot be scheduled when every node
-      # already holds a replica — the rollout would stall indefinitely. Use
-      # maxUnavailable: 1 instead.
-      maxSurge: 0
-      maxUnavailable: 1
+      # Surge-first: bring new pods up (and Ready) before taking old ones
+      # down, so capacity never dips below the replica count during a
+      # rollout. 25% (rounded up — at least one pod) rather than a fixed 1,
+      # so a 12-replica rollout finishes well inside release.yml's 10m helm
+      # --timeout instead of cycling one pod at a time. Safe now that
+      # anti-affinity is preferred rather than required — a surge pod can
+      # always be scheduled.
+      maxSurge: 25%
+      maxUnavailable: 0
   template:
     metadata:
       labels:
@@ -27,9 +45,30 @@ spec:
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
+        {{- if $mesh }}
+        # Sidecar injection is requested on the pod itself, so the mesh
+        # policies (STRICT mTLS, principal-based AuthorizationPolicy) never
+        # apply to a pod that silently came up without a proxy because the
+        # namespace was not labelled. mesh.revision selects a revisioned
+        # control plane (istio.io/rev) instead of the default injector.
+        {{- if .Values.mesh.revision }}
+        istio.io/rev: {{ .Values.mesh.revision | quote }}
+        {{- else }}
+        sidecar.istio.io/inject: "true"
+        {{- end }}
+        {{- end }}
       annotations:
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- if $mesh }}
+        # Sidecar lifecycle (mesh.proxy): hold the app until Envoy is ready
+        # (else the startup Postgres/SQS/Valkey dials race the proxy and
+        # fail), and keep Envoy draining for the app's whole worst-case
+        # graceful shutdown (see terminationGracePeriodSeconds) so in-flight
+        # GM-I1 responses and the SQS drain's final DeleteMessage calls are
+        # not cut off by a proxy that exited first.
+        proxy.istio.io/config: {{ include "group-mapping.proxyConfig" . | quote }}
         {{- end }}
         {{- if .Values.existingSecret }}
         # When using an external secret (ESO / CSI), bump rotationEpoch to
@@ -47,29 +86,43 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "group-mapping.serviceAccountName" . }}
+      {{- with .Values.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
         - name: {{ .Chart.Name }}
-          image: "{{ .Values.image.repository }}:{{ include "group-mapping.imageTag" . }}"
+          image: {{ include "group-mapping.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           lifecycle:
             preStop:
-              exec:
-                # Kubernetes removes a terminating pod from the Service's
-                # endpoint list asynchronously with sending SIGTERM — this
-                # sleep buys that propagation time before the app's own
-                # graceful-shutdown sequence (cmd/group-mapping/main.go)
-                # starts, so in-flight traffic has a much smaller window to
-                # land on a pod that's already draining. Runs before
-                # SIGTERM and counts against terminationGracePeriodSeconds.
-                command: ["sleep", {{ .Values.preStopSleepSeconds | default 5 | quote }}]
+              # Kubernetes removes a terminating pod from the Service's
+              # endpoint list asynchronously with sending SIGTERM — this
+              # sleep buys that propagation time before the app's own
+              # graceful-shutdown sequence (cmd/group-mapping/main.go)
+              # starts, so in-flight traffic has a much smaller window to
+              # land on a pod that's already draining. Runs before SIGTERM
+              # and counts against terminationGracePeriodSeconds.
+              #
+              # The native sleep action (PodLifecycleSleepAction, beta/on
+              # by default in 1.30, GA in 1.32) is performed by the kubelet
+              # — an exec ["sleep", ...] hook cannot work here: the runtime
+              # image is distroless static, with no shell and no sleep
+              # binary, so the exec hook failed and SIGTERM arrived at once.
+              sleep:
+                seconds: {{ .Values.preStopSleepSeconds | default 5 | int }}
           ports:
             - name: http
               containerPort: {{ .Values.service.httpPort }}
+              protocol: TCP
+            # GM-I1 only (POST /internal/tenants/:id/group-resolution) — the
+            # http listener above does not serve /internal/* at all.
+            - name: internal
+              containerPort: {{ .Values.service.internalPort }}
               protocol: TCP
             - name: metrics
               containerPort: {{ .Values.service.metricsPort }}
@@ -79,6 +132,36 @@ spec:
             - name: {{ $key }}
               value: {{ $val | quote }}
             {{- end }}
+            # Rendered from service.internalPort so the listener, the
+            # containerPort, the Service and both network policies agree.
+            - name: INTERNAL_HTTP_PORT
+              value: {{ .Values.service.internalPort | quote }}
+            {{- if not (hasKey .Values.env "METRICS_PORT") }}
+            # Rendered from service.metricsPort (unless env.METRICS_PORT is
+            # set to the same value — validateValues rejects any other), so
+            # the listener, containerPort, ServiceMonitor, NetworkPolicy and
+            # the PeerAuthentication metrics exemption agree.
+            - name: METRICS_PORT
+              value: {{ .Values.service.metricsPort | quote }}
+            {{- end }}
+            # Schema migrations run in the pre-install/pre-upgrade hook Job
+            # (migration-job.yaml) when migration.enabled — the app pod then
+            # never needs, or receives, the DDL-capable DSN.
+            {{- with .Values.goMemLimit }}
+            # ~90% of resources.limits.memory (values.yaml goMemLimit) —
+            # keep in sync with the memory limit.
+            - name: GOMEMLIMIT
+              value: {{ . | quote }}
+            {{- end }}
+            - name: RUN_MIGRATIONS
+              value: {{ ternary "false" "true" .Values.migration.enabled | quote }}
+            {{- if and (not .Values.migration.enabled) .Values.migration.existingSecret }}
+            - name: MIGRATION_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.migration.existingSecret }}
+                  key: {{ .Values.migration.secretKey }}
+            {{- end }}
             {{- $secretName := include "group-mapping.secretName" . }}
             {{- range .Values.envFromSecret }}
             - name: {{ . }}
@@ -86,6 +169,10 @@ spec:
                 secretKeyRef:
                   name: {{ $secretName }}
                   key: {{ . }}
+                  {{- if ne . "DATABASE_URL" }}
+                  # Optional: an existingSecret without this key still starts.
+                  optional: true
+                  {{- end }}
             {{- end }}
           startupProbe:
             {{- toYaml .Values.startupProbe | nindent 12 }}
@@ -110,12 +197,35 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       affinity:
-        # Hard anti-affinity: require pods to land on different nodes.
-        # preferred (soft) anti-affinity allows all replicas on one node — a
-        # single node failure would take the service to zero despite the PDB.
+        # Soft anti-affinity: prefer different nodes. A hard (required) rule
+        # leaves pods Pending whenever replicas >= schedulable nodes (HPA
+        # scale-up, surge during rollout, a node lost) — spread is enforced
+        # by the topologySpreadConstraints below instead, which degrade
+        # gracefully (see values.yaml topologySpread).
         podAntiAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            - labelSelector:
-                matchLabels:
-                  {{- include "group-mapping.selectorLabels" . | nindent 18 }}
-              topologyKey: kubernetes.io/hostname
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    {{- include "group-mapping.selectorLabels" . | nindent 20 }}
+                topologyKey: kubernetes.io/hostname
+      {{- if .Values.topologySpread.enabled }}
+      topologySpreadConstraints:
+        - maxSkew: {{ .Values.topologySpread.zone.maxSkew }}
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: {{ .Values.topologySpread.zone.whenUnsatisfiable }}
+          labelSelector:
+            matchLabels:
+              {{- include "group-mapping.selectorLabels" . | nindent 14 }}
+          matchLabelKeys:
+            - pod-template-hash
+        - maxSkew: {{ .Values.topologySpread.hostname.maxSkew }}
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: {{ .Values.topologySpread.hostname.whenUnsatisfiable }}
+          labelSelector:
+            matchLabels:
+              {{- include "group-mapping.selectorLabels" . | nindent 14 }}
+          matchLabelKeys:
+            - pod-template-hash
+      {{- end }}

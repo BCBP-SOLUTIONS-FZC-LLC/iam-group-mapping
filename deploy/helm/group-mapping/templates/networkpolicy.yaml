@@ -1,4 +1,7 @@
 {{- if .Values.networkPolicy.enabled }}
+{{- if and (not .Values.networkPolicy.internalCallers) (not .Values.networkPolicy.allowNoInternalCallers) }}
+{{- fail "networkPolicy.internalCallers is empty: GM-I1 (login-time group resolution) would be unreachable for its callers (e.g. iam-org-membership). List the caller pods, or set networkPolicy.allowNoInternalCallers=true if nothing calls GM-I1 directly." }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -14,9 +17,9 @@ spec:
     - Egress
 
   ingress:
-    # Allow API traffic from the ingress controller / gateway namespace —
-    # both the public GM-1..GM-6 routes and the internal, mTLS-only GM-I1
-    # route are served on the same "http" port.
+    # Public API (GM-1..GM-6) from the ingress controller / gateway
+    # namespace — the "http" port ONLY. The gateway can never reach the
+    # internal GM-I1 listener below.
     - from:
         - namespaceSelector:
             matchLabels:
@@ -30,17 +33,23 @@ spec:
         - port: {{ .Values.service.httpPort }}
           protocol: TCP
 
-    # Allow internal service-to-service traffic within the same namespace,
-    # for callers of the internal GM-I1 group-resolution route.
+    # GM-I1 callers (networkPolicy.internalCallers, e.g. iam-org-membership)
+    # — the "internal" port ONLY, which serves nothing but
+    # /internal/tenants/:id/group-resolution. They cannot reach the public
+    # API port, and no other pod (not even one in this namespace) reaches
+    # the internal port. L4 only: caller identity is
+    # mesh.authorizationPolicy's job.
+    {{- with .Values.networkPolicy.internalCallers }}
     - from:
-        - podSelector: {}
+        {{- toYaml . | nindent 8 }}
       ports:
-        - port: {{ .Values.service.httpPort }}
+        - port: {{ $.Values.service.internalPort }}
           protocol: TCP
+    {{- end }}
 
     # Allow Prometheus to scrape :9090/metrics — restricted to the
     # monitoring namespace. Metrics live on a SEPARATE port from the API,
-    # so this rule (unlike the two above) does not grant any API access.
+    # so this rule (unlike the ones above) does not grant any API access.
     {{- if .Values.networkPolicy.metricsIngress.enabled }}
     - from:
         - namespaceSelector:
@@ -59,41 +68,91 @@ spec:
     {{- end }}
 
   egress:
-    # Allow DNS resolution (required for all outbound connections, including
-    # cluster-DNS lookups of Postgres/Valkey/the Catalog Service).
+    # Each dependency rule below is port-scoped; its "to" peers come from
+    # networkPolicy.egress.<dep>.to. An EMPTY "to" leaves that port open to
+    # any destination (the chart's previous behavior) — set every one of
+    # them in production (values.yaml has examples).
+    {{- $eg := .Values.networkPolicy.egress }}
+
+    # DNS resolution (required for all outbound connections, including
+    # cluster-DNS lookups of Postgres/Valkey/the Catalog Service) — kube-dns
+    # only by default.
     - ports:
         - port: 53
           protocol: UDP
         - port: 53
           protocol: TCP
+      {{- with $eg.dns.to }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
 
-    # Allow HTTPS to AWS regional endpoints (SQS only — this service
-    # publishes zero events, so no SNS; no Glue, no S3, no KMS).
+    # HTTPS to AWS regional endpoints (SQS, plus STS for the IRSA token
+    # exchange — this service publishes zero events, so no SNS; no Glue,
+    # no S3, no KMS).
     - ports:
-        - port: 443
+        - port: {{ $eg.aws.port }}
           protocol: TCP
+      {{- with $eg.aws.to }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
 
-    # Allow PostgreSQL connections. Container-internal port 5432.
+    # PostgreSQL (RDS / RDS Proxy / PgBouncer).
     - ports:
-        - port: 5432
+        - port: {{ $eg.postgres.port }}
           protocol: TCP
+      {{- with $eg.postgres.to }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
 
-    # Allow Valkey (Redis-protocol) connections.
+    # Valkey (Redis-protocol).
     - ports:
-        - port: 6379
+        - port: {{ $eg.valkey.port }}
           protocol: TCP
+      {{- with $eg.valkey.to }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
 
-    # Allow HTTP to the Catalog Service (GM-4 department validation) via
-    # cluster DNS.
+    # HTTP to the Catalog Service (GM-4 department validation).
     - ports:
-        - port: 8080
+        - port: {{ $eg.catalog.port }}
           protocol: TCP
+      {{- with $eg.catalog.to }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
 
-    # Allow OTel OTLP/gRPC to the collector (platform-gincommon's InitTracing
+    # OTel OTLP/gRPC to the collector (platform-gincommon's InitTracing
     # uses otlptracegrpc; note this is 4317, not the HTTP default of 4318).
     - ports:
-        - port: 4317
+        - port: {{ $eg.otel.port }}
           protocol: TCP
+      {{- with $eg.otel.to }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+
+    {{- if include "group-mapping.meshEnabled" . }}
+    # Istio sidecar → istiod: xDS config and SDS workload-certificate
+    # signing, both over mTLS on 15012 — without it the sidecar never gets
+    # config or a certificate and the pod never becomes Ready. 15017/15014/
+    # 15010 are deliberately not opened (see values.yaml mesh.enabled).
+    - ports:
+        - port: {{ .Values.mesh.istiod.port }}
+          protocol: TCP
+      to:
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml .Values.mesh.istiod.namespaceSelector | nindent 14 }}
+          {{- with .Values.mesh.istiod.podSelector }}
+          podSelector:
+            matchLabels:
+              {{- toYaml . | nindent 14 }}
+          {{- end }}
+    {{- end }}
 
     {{- with .Values.networkPolicy.additionalEgressRules }}
     {{- toYaml . | nindent 4 }}

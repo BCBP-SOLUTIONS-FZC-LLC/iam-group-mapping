@@ -1,0 +1,38 @@
+# Alertmanager routing + inhibition for group-mapping alerts — an EXAMPLE to
+# merge into the platform Alertmanager config (this chart does not own it).
+#
+# Severity contract (every rule in templates/prometheusrule.yaml uses one):
+#   page    — wake someone (PagerDuty/Opsgenie). The only pageable severity.
+#   warning — chat channel, business hours.
+#   ticket  — backlog issue; no notification urgency.
+# Rules used to mix `critical` and `page`; a route keyed on either one left
+# the other half of the pages silent. Only `page` pages now.
+route:
+  routes:
+    - matchers: ['service="group-mapping-jit-config"', 'severity="page"']
+      receiver: platform-pager
+      continue: false
+    - matchers: ['service="group-mapping-jit-config"', 'severity="warning"']
+      receiver: platform-chat
+    - matchers: ['service="group-mapping-jit-config"', 'severity="ticket"']
+      receiver: platform-tickets
+
+# One failure, one page. GroupMappingNotReady is already suppressed in its
+# own expression while GroupMappingDatabaseDown's or GroupMappingDown's
+# condition holds; these cover the remaining successive-stage pairs.
+inhibit_rules:
+  # A poison purge first fails its cascade, then — 5 deliveries later — is
+  # dead-lettered. The cascade page already carries the incident.
+  - source_matchers: ['alertname="GroupMappingOffboardingCascadeFailing"']
+    target_matchers: ['alertname="GroupMappingPurgeMessageDeadLettered"']
+    equal: [namespace]
+  # A database outage also burns the write-error SLO and trips the critical
+  # error-rate alert: the root cause pages, the symptoms don't.
+  - source_matchers: ['alertname="GroupMappingDatabaseDown"']
+    target_matchers: ['alertname=~"GroupMappingCriticalErrorRate|GroupMappingSLO2_WriteErrorRateFastBurn|GroupMappingSLO1_GMI1LatencyFastBurn"']
+    equal: [namespace]
+  # Nothing is scraped (crash loop / scrape outage): every rate-based page
+  # is undefined anyway.
+  - source_matchers: ['alertname="GroupMappingDown"']
+    target_matchers: ['alertname=~"GroupMappingCriticalErrorRate|GroupMappingCriticalLatency|GroupMappingSLO.*FastBurn"']
+    equal: [namespace]

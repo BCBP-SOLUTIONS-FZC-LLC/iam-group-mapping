@@ -1,0 +1,211 @@
+# promtool unit tests for the availability alerts (no-ready-replicas incl.
+# the kube-state-metrics blind-spot arm, database-down, replica floor). Run by validate-chart.sh:
+#   promtool test rules deploy/monitoring/tests/*.test.yml
+rule_files:
+  - ../app-alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  # GroupMappingNotReady: 0 available replicas for > 2m pages; the other
+  # availability alerts are driven by up{} / group_mapping_db_up, which are
+  # healthy here.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{job="kube-state-metrics", namespace="group-mapping", deployment="group-mapping"}'
+        values: '3 3 0 0 0 0 0'
+      - series: 'kube_deployment_spec_replicas{job="kube-state-metrics", namespace="group-mapping", deployment="group-mapping"}'
+        values: '3x6'
+      - series: 'up{job="group-mapping", pod="a"}'
+        values: '1x6'
+      - series: 'up{job="group-mapping", pod="b"}'
+        values: '1x6'
+      - series: 'up{job="group-mapping", pod="c"}'
+        values: '1x6'
+      - series: 'group_mapping_db_up{job="group-mapping", pod="a"}'
+        values: '1x6'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: GroupMappingNotReady
+        exp_alerts: []   # pending, not yet 2m
+      - eval_time: 5m
+        alertname: GroupMappingNotReady
+        exp_alerts:
+          - exp_labels: {severity: page, team: platform, service: group-mapping-jit-config}
+            exp_annotations:
+              summary: group-mapping has no ready replicas
+              description: "Deployment group-mapping has had 0 available (Ready) replicas for 2 minutes — the Service has no endpoints and every GM-I1 login-time resolution and admin request is failing. (Also fires when kube-state-metrics exports no series for the Deployment while the app is scraped — check ksm is up and scraped with honorLabels: true, see the runbook.)"
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingnotready"
+      - eval_time: 5m
+        alertname: GroupMappingDatabaseDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: GroupMappingReplicasMissing
+        exp_alerts: []
+
+  # One available replica is enough to keep GroupMappingNotReady quiet.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{job="kube-state-metrics", namespace="group-mapping", deployment="group-mapping"}'
+        values: '1x10'
+      - series: 'kube_deployment_spec_replicas{job="kube-state-metrics", namespace="group-mapping", deployment="group-mapping"}'
+        values: '3x10'
+      - series: 'up{job="group-mapping", pod="a"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GroupMappingNotReady
+        exp_alerts: []
+
+  # Blind-spot guard: the app is scraped but kube-state-metrics exports no
+  # series for its Deployment (ksm down / not scraped; under the chart's
+  # namespaced selector also ksm scraped without honorLabels, so namespace
+  # became exported_namespace) → GroupMappingNotReady fires.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_spec_replicas{job="kube-state-metrics", namespace="other", deployment="other"}'
+        values: '3x6'
+      - series: 'up{job="group-mapping", pod="a"}'
+        values: '1x6'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: GroupMappingNotReady
+        exp_alerts: []   # pending
+      - eval_time: 4m
+        alertname: GroupMappingNotReady
+        exp_alerts:
+          - exp_labels: {severity: page, team: platform, service: group-mapping-jit-config}
+            exp_annotations:
+              summary: group-mapping has no ready replicas
+              description: "Deployment group-mapping has had 0 available (Ready) replicas for 2 minutes — the Service has no endpoints and every GM-I1 login-time resolution and admin request is failing. (Also fires when kube-state-metrics exports no series for the Deployment while the app is scraped — check ksm is up and scraped with honorLabels: true, see the runbook.)"
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingnotready"
+  # …but with neither the app nor ksm series present (nothing deployed),
+  # it stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="other", pod="x"}'
+        values: '1x6'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: GroupMappingNotReady
+        exp_alerts: []
+
+  # GroupMappingDatabaseDown: every (scraped) pod reports db_up=0 → pages
+  # after 3m; one pod still reaching Postgres keeps it quiet.
+  - interval: 1m
+    input_series:
+      - series: 'group_mapping_db_up{job="group-mapping", pod="a"}'
+        values: '1 0 0 0 0 0 0 0'
+      - series: 'group_mapping_db_up{job="group-mapping", pod="b"}'
+        values: '1 0 0 0 0 0 0 0'
+      - series: 'up{job="group-mapping", pod="a"}'
+        values: '1x8'
+      - series: 'up{job="group-mapping", pod="b"}'
+        values: '1x8'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: GroupMappingDatabaseDown
+        exp_alerts:
+          - exp_labels: {severity: page, team: platform, service: group-mapping-jit-config}
+            exp_annotations:
+              summary: group-mapping cannot reach Postgres
+              description: "No group-mapping pod has passed its Postgres readiness ping for 3 minutes (group_mapping_db_up is 0 on every pod that reports it). Readiness gates on Postgres, so pods drop out of the Service and GM-I1 fails on every login."
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingdatabasedown"
+  - interval: 1m
+    input_series:
+      - series: 'group_mapping_db_up{job="group-mapping", pod="a"}'
+        values: '0x8'
+      - series: 'group_mapping_db_up{job="group-mapping", pod="b"}'
+        values: '1x8'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: GroupMappingDatabaseDown
+        exp_alerts: []
+
+  # No absent() arm any more: pods scraped healthy but not (yet) exporting
+  # the gauge are not a database outage.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="group-mapping", pod="a"}'
+        values: '1x8'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: GroupMappingDatabaseDown
+        exp_alerts: []
+
+  # A stale db_up=0 with no healthy scrape (the fleet is down —
+  # GroupMappingDown's job) does not also page as a database outage.
+  - interval: 1m
+    input_series:
+      - series: 'group_mapping_db_up{job="group-mapping", pod="a"}'
+        values: '0x8'
+      - series: 'up{job="group-mapping", pod="a"}'
+        values: '0x8'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: GroupMappingDatabaseDown
+        exp_alerts: []
+
+  # GroupMappingReplicasMissing: threshold is production's minReplicas (3) —
+  # 2 healthy pods warn, 3 do not.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="group-mapping", pod="a"}'
+        values: '1x8'
+      - series: 'up{job="group-mapping", pod="b"}'
+        values: '1x8'
+      - series: 'group_mapping_db_up{job="group-mapping", pod="a"}'
+        values: '1x8'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: GroupMappingReplicasMissing
+        exp_alerts:
+          - exp_labels: {severity: warning, team: platform}
+            exp_annotations:
+              summary: group-mapping running below minimum replica count
+              description: "Fewer than 3 replicas are healthy (the configured minimum); a further disruption will block node drains. Current healthy count: 2."
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingreplicasmissing"
+  - interval: 1m
+    input_series:
+      - series: 'up{job="group-mapping", pod="a"}'
+        values: '1x8'
+      - series: 'up{job="group-mapping", pod="b"}'
+        values: '1x8'
+      - series: 'up{job="group-mapping", pod="c"}'
+        values: '1x8'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: GroupMappingReplicasMissing
+        exp_alerts: []
+
+  # De-duplication: every pod unready because Postgres is down pages once,
+  # as GroupMappingDatabaseDown — GroupMappingNotReady stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{job="kube-state-metrics", namespace="group-mapping", deployment="group-mapping"}'
+        values: '0x10'
+      - series: 'kube_deployment_spec_replicas{job="kube-state-metrics", namespace="group-mapping", deployment="group-mapping"}'
+        values: '3x10'
+      - series: 'up{job="group-mapping", pod="a"}'
+        values: '1x10'
+      - series: 'group_mapping_db_up{job="group-mapping", pod="a"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: GroupMappingNotReady
+        exp_alerts: []
+
+  # De-duplication: no pod scraped at all (crash loop) pages once, as
+  # GroupMappingDown — GroupMappingNotReady stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{job="kube-state-metrics", namespace="group-mapping", deployment="group-mapping"}'
+        values: '0x10'
+      - series: 'kube_deployment_spec_replicas{job="kube-state-metrics", namespace="group-mapping", deployment="group-mapping"}'
+        values: '3x10'
+      - series: 'up{job="group-mapping", pod="a"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: GroupMappingNotReady
+        exp_alerts: []
