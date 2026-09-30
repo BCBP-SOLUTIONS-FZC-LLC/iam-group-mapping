@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
@@ -32,7 +31,7 @@ func (r *GroupResolutionRepository) ResolveGroups(ctx context.Context, tenantID 
 	if len(keys) == 0 {
 		return result, nil
 	}
-	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgcommon.Tx) error {
 		// Reset on every attempt: withTenantTx may retry the callback.
 		result = domain.NewGroupResolution()
 		var err error

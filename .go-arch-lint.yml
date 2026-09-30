@@ -82,10 +82,10 @@ deps:
       - port
       - observability
 
-  # observability: the ONLY package that touches OpenTelemetry / Prometheus /
-  # log-slog-zap (golangci depguard enforces it) — a facade over what
-  # platform-gincommon installs (logger, TracerProvider, propagator, metrics
-  # registerer). port: the Logger interface its slog-style wrapper adapts.
+  # observability: thin forwarding layer over platform-gincommon's logging,
+  # tracing and metrics APIs (no OpenTelemetry / Prometheus / slog / Zap —
+  # golangci depguard bans them in all production code). port: the Logger
+  # interface its slog-style wrapper adapts.
   observability:
     anyVendorDeps: true
     mayDependOn:

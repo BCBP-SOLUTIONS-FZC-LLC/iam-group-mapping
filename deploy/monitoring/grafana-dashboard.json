@@ -895,7 +895,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(group_mapping_processed_events_duplicates_total{job=\"$job\", namespace=\"$namespace\"}[1h]))",
+          "expr": "sum(increase(events_inbox_duplicates_total{job=\"$job\", namespace=\"$namespace\", consumer=\"offboarding_consumer\"}[1h]))",
           "legendFormat": "duplicates skipped",
           "datasource": {
             "type": "prometheus",

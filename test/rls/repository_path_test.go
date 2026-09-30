@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	pgdomain "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/domain"
 	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
@@ -92,7 +91,7 @@ func TestRLS_DeletePolicy_CannotReachOtherTenant(t *testing.T) {
 	victim := rows[0].ID
 
 	var deleted int64
-	err = pgcommon.RunInTx(pgcommon.WithGUCSet(ctx, pgdomain.GUCSet{TenantID: tenantA.String()}), pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+	err = pgcommon.RunInTx(pgcommon.WithGUCSet(ctx, pgdomain.GUCSet{TenantID: tenantA.String()}), pool, pgcommon.TxOptions{}, func(ctx context.Context, tx pgcommon.Tx) error {
 		tag, execErr := tx.Exec(ctx, `DELETE FROM group_dept_mappings WHERE id = $1`, victim)
 		deleted = tag.RowsAffected()
 		return execErr

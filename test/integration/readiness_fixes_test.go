@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 
@@ -84,12 +83,14 @@ func TestMigration_RefusesBypassRLSAppRole(t *testing.T) {
 	}
 
 	// CREATE DATABASE cannot run inside a transaction block, so these go
-	// over a plain connection rather than testutil.Exec's RunInTx.
-	conn, err := pgx.Connect(ctx, pg.AdminDSN)
+	// through pgcommon's Pool.WithConn (a pooled connection, no transaction)
+	// rather than testutil.Exec's RunInTx.
+	adminPool, err := pgcommon.NewPool(ctx, pgcommon.Config{DSN: pg.AdminDSN, MaxConns: 1, MinConns: 1})
 	if err != nil {
-		t.Fatalf("connect: %v", err)
+		t.Fatalf("admin pool: %v", err)
 	}
-	defer func() { _ = conn.Close(ctx) }()
+	defer adminPool.Close()
+	conn := connExecer{adminPool}
 	for _, stmt := range []string{`CREATE DATABASE fresh`, `ALTER ROLE group_mapping_app BYPASSRLS`} {
 		if _, execErr := conn.Exec(ctx, stmt); execErr != nil {
 			t.Fatalf("%s: %v", stmt, execErr)
@@ -119,11 +120,12 @@ func TestMigration_RefusesBypassRLSAppRole(t *testing.T) {
 		t.Fatalf("app pool: %v", err)
 	}
 	defer appPool.Close()
-	freshConn, err := pgx.Connect(ctx, freshAdmin)
+	freshPool, err := pgcommon.NewPool(ctx, pgcommon.Config{DSN: freshAdmin, MaxConns: 1, MinConns: 1})
 	if err != nil {
 		t.Fatalf("connect fresh: %v", err)
 	}
-	defer func() { _ = freshConn.Close(ctx) }()
+	defer freshPool.Close()
+	freshConn := connExecer{freshPool}
 	exec := func(stmt string) {
 		t.Helper()
 		if _, execErr := freshConn.Exec(ctx, stmt); execErr != nil {
@@ -207,4 +209,15 @@ func TestReplace_ResyncsStaleGroupKey(t *testing.T) {
 	if err != nil || len(res.DeptRoleMappings) != 1 {
 		t.Fatalf("expected ops to resolve after resync, got %+v err=%v", res.DeptRoleMappings, err)
 	}
+}
+
+// connExecer runs one statement on a pooled connection outside any
+// transaction (pgcommon.Pool.WithConn), for DDL like CREATE DATABASE.
+type connExecer struct{ pool *pgcommon.Pool }
+
+func (c connExecer) Exec(ctx context.Context, sql string) (struct{}, error) {
+	return struct{}{}, c.pool.WithConn(ctx, func(ctx context.Context, conn *pgcommon.Conn) error {
+		_, err := conn.Exec(ctx, sql)
+		return err
+	})
 }

@@ -42,8 +42,8 @@ func Options(concurrency int, logger port.Logger) []events.ConsumerOption {
 		// WithConsumerCodec strips the Glue header iam-org-membership adds
 		// when its registry is configured — without it, platform-events
 		// fails to decode every such TenantMembershipsPurged before Handle
-		// ever runs (see GlueDecoder).
-		events.WithConsumerCodec(GlueDecoder{}),
+		// ever runs (events.GlueDecodeCodec, platform-events).
+		events.WithConsumerCodec(events.GlueDecodeCodec{}),
 	}
 }
 

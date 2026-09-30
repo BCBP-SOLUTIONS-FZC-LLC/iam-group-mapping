@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 
 	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/inbox"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
 	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
@@ -48,11 +49,10 @@ const tenantMembershipsPurgedEventType = "TenantMembershipsPurged"
 // the envelope's own TenantID (mirrors iam-org-membership's
 // MembershipEventConsumer handling of the same event type).
 type OffboardingConsumer struct {
-	service     port.TenantOffboardingService
-	idempotency port.IdempotencyStore
-	metrics     *observability.Metrics
-	logger      observability.SlogStyleLogger
-	tracer      observability.Tracer
+	service port.TenantOffboardingService
+	metrics *observability.Metrics
+	logger  observability.SlogStyleLogger
+	tracer  observability.Tracer
 
 	// staleOverrides are event ids an operator has confirmed may be applied
 	// despite being older than maxEventAge (see AllowStaleEvents).
@@ -74,17 +74,15 @@ func (c *OffboardingConsumer) AllowStaleEvents(ids []uuid.UUID) {
 // tests; production always passes the process-wide collectors.
 func NewOffboardingConsumer(
 	service port.TenantOffboardingService,
-	idempotency port.IdempotencyStore,
 	metrics *observability.Metrics,
 	logger port.Logger,
 	tracer observability.Tracer,
 ) *OffboardingConsumer {
 	return &OffboardingConsumer{
-		service:     service,
-		idempotency: idempotency,
-		metrics:     metrics,
-		logger:      observability.NewSlogStyleLogger(logger),
-		tracer:      tracer,
+		service: service,
+		metrics: metrics,
+		logger:  observability.NewSlogStyleLogger(logger),
+		tracer:  tracer,
 	}
 }
 
@@ -94,13 +92,27 @@ func NewOffboardingConsumer(
 // message retention): past it the dedup record may be gone.
 const maxEventAge = 8 * 24 * time.Hour
 
-// Handle implements events.Handler.
+// ConsumerName is this consumer's name in platform-events' inbox ledger
+// (processed_events.consumer) and its metrics.
+const ConsumerName = "offboarding_consumer"
+
+// WithDedup returns Handle wrapped by platform-events' inbox: a redelivered
+// envelope ID already recorded in processed_events is acknowledged without
+// running Handle (events_inbox_duplicates_total), and an ID is recorded only
+// after Handle returns nil — so a crash mid-cascade reprocesses on
+// redelivery, which is safe because the cascade is idempotent. This is how
+// cmd/group-mapping wires the SQS consumer; Handle itself does no dedup.
+func (c *OffboardingConsumer) WithDedup(ledger inbox.Ledger) events.Handler {
+	return inbox.Handler(ledger, c.Handle)
+}
+
+// Handle implements events.Handler (wrapped by WithDedup in production).
 //
-// Idempotency is checked before doing any work and recorded only after the
-// cascade fully succeeds (see port.IdempotencyStore's doc comment for why
-// that ordering matters). Returning a non-nil error leaves the message on
-// the queue for redelivery by platform-events' Consumer; since the cascade
-// is itself idempotent, redelivery after a partial failure is always safe.
+// Returning a non-nil error leaves the message on the queue for redelivery
+// by platform-events' Consumer (and is not recorded by the inbox); since
+// the cascade is itself idempotent, redelivery after a partial failure is
+// always safe. Returning nil — including for an unknown event type —
+// lets the inbox record the ID, so a redelivery is acknowledged cheaply.
 func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[json.RawMessage]) error {
 	ctx, span := c.tracer.Start(ctx, "OffboardingConsumer.Handle")
 	defer span.End()
@@ -114,7 +126,15 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 		return fmt.Errorf("offboardingconsumer: envelope %q has no type", env.ID)
 	}
 	if env.Type != tenantMembershipsPurgedEventType {
-		return ackUnknown(ctx, c.idempotency, c.metrics, c.logger, env)
+		// Forward-compat (org-membership / realm-provisioner pattern): an
+		// event type with no wired handler is logged, counted and acked; the
+		// inbox records its ID so a redelivery cannot storm the consumer.
+		if c.metrics != nil {
+			c.metrics.RecordUnknownEventAcknowledged(ConsumerName, env.Type)
+		}
+		c.logger.InfoContext(ctx, "unknown event type — silently acknowledging",
+			"event_type", env.Type, "event_id", env.ID, "consumer", ConsumerName)
+		return nil
 	}
 
 	eventID, err := uuid.Parse(env.ID)
@@ -128,22 +148,12 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 	if payloadErr := checkPayloadTenant(env.Payload, tenantID); payloadErr != nil {
 		return fmt.Errorf("offboardingconsumer: envelope %s: %w", env.ID, payloadErr)
 	}
-	processed, err := skipDuplicate(ctx, c.idempotency, c.metrics, eventID)
-	if err != nil {
-		return fmt.Errorf("offboardingconsumer: check idempotency for event %s: %w", eventID, err)
-	}
-	if processed {
-		c.logger.InfoContext(ctx, "duplicate TenantMembershipsPurged delivery, skipping cascade",
-			observability.LogFieldTenantID, tenantID.String(), "event_id", eventID.String())
-		return nil
-	}
-
 	// A purge older than the processed_events retention can no longer be
 	// reliably deduplicated, so a DLQ redrive or very late redelivery would
 	// re-run the cascade — possibly against a tenant re-onboarded under the
-	// same id since, wiping its live configuration. Refuse it (checked after
-	// the dedup probe, so a late duplicate of an already-applied purge is
-	// still acked quietly): the error sends it to the DLQ, paging
+	// same id since, wiping its live configuration. Refuse it (the inbox
+	// wrapper checks dedup first, so a late duplicate of an already-applied
+	// purge is still acked quietly): the error sends it to the DLQ, paging
 	// GroupMappingPurgeMessageDeadLettered. A redrive keeps the original
 	// timestamp, so an operator who has confirmed the purge still applies
 	// lets that exact event through with STALE_PURGE_OVERRIDE_EVENT_IDS
@@ -159,10 +169,6 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 
 	if err := c.service.HandleTenantOffboarded(ctx, tenantID); err != nil {
 		return fmt.Errorf("offboardingconsumer: handle tenant offboarded for tenant %s: %w", tenantID, err)
-	}
-
-	if err := c.idempotency.MarkProcessed(ctx, eventID); err != nil {
-		return fmt.Errorf("offboardingconsumer: mark event %s processed: %w", eventID, err)
 	}
 
 	c.logger.InfoContext(ctx, "TenantMembershipsPurged cascade complete",

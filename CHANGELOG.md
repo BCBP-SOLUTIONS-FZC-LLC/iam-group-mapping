@@ -125,16 +125,40 @@ everything to date lives here under `[Unreleased]`.
 - `preStop` lifecycle hook in the Helm `deployment.yaml`.
 
 ### Changed
-- Logs, metrics and traces go through platform-gincommon only:
-  `internal/observability` is the single facade over what gincommon installs
-  (logger, TracerProvider/propagator, metrics registerer), and golangci
-  `depguard` fails CI on any other direct OpenTelemetry / Prometheus /
-  `log/slog` / Zap import. `SlogStyleLogger` moved from `port` to
-  `observability` and falls back to a gincommon logger instead of
-  `log/slog`; `main()`'s fatal exit logs through gincommon; `/metrics` serves
-  gincommon's registry; the pgcommon tracer is `observability.NewPgTracer`
-  (`postgres/otel_tracer.go` removed). Outbound adapters may now import
-  `observability` (arch-lint).
+- Events, dedup and (future) outbox go through platform-events only
+  (requires platform-events v1.5.0): processed-message dedup is
+  platform-events' inbox — `inbox.ApplySchema` owns `processed_events`
+  (applied before `0001_init`, which now only grants on it),
+  `OffboardingConsumer.WithDedup(inbox.Store)` wraps the handler, and
+  `inbox.Store.Prune` runs the retention sweep; Glue decoding is
+  `events.GlueDecodeCodec`. Removed the service's own
+  `ProcessedEventsRepository`, `port.IdempotencyStore`, `dedup.go` and
+  `GlueDecoder`; the duplicate metric is now
+  `events_inbox_duplicates_total{consumer="offboarding_consumer"}` (was
+  `group_mapping_processed_events_duplicates_total`; Grafana panels
+  updated). golangci `depguard` bans the AWS SQS/SNS/EventBridge SDKs.
+- Every database connection, configuration and operation goes through
+  platform-pgcommon (requires platform-pgcommon v1.4.0): repositories use
+  `pgcommon.Tx`/`Rows`/`TxOptions`; errors are classified with pgcommon's
+  `Is*` helpers (incl. new `IsQueryCanceled`, `IsLockNotAvailable`,
+  `IsOperatorIntervention`, `IsSystemError`, `IsPoolClosed`); statement/lock
+  timeouts are pgcommon's per-transaction `Config.StatementTimeout` /
+  `LockTimeout` (the service's own `SetTxTimeouts`/`applyTxTimeouts` removed);
+  DSNs come from `pgcommon.ConfigFromEnv` / `MigrationDSNFromEnv`
+  (`postgres/dsn.go` removed); the migration preflight opens a pgcommon pool
+  instead of a raw pgx connection. golangci `depguard` bans
+  `github.com/jackc/*` in all production code.
+- Logs, metrics and traces go through platform-gincommon only (requires
+  platform-gincommon v1.4.0): business metrics are built with gincommon's
+  constructors and served by `gincommon.MetricsHandler()`; tracers, span
+  errors, trace IDs, outbound propagation and the pgcommon `db.query` hook
+  are gincommon's (`NewTracer`, `RecordSpanError`, `SpanTraceID`,
+  `InjectTraceContext`, `NewSpanTracer`); unwired/fatal-exit logging uses
+  gincommon's `logger.Default()`. golangci `depguard` bans OpenTelemetry /
+  Prometheus / `log/slog` / Zap / `log` in all production code
+  (`internal/observability` included — it only forwards to gincommon).
+  `SlogStyleLogger` moved from `port` to `observability`;
+  `postgres/otel_tracer.go` removed.
 - `group_mapping_writes_total{result}` distinguishes `rejected` (4xx) from
   `error` (5xx); the write SLO counts server-side errors only, with
   multi-window burn rates (1h/5m, 6h/30m) and a minimum-traffic floor.

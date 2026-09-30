@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
+	// Driver-error FIXTURES only (constructing the errors wrapConnErr
+	// classifies) — no database access; depguard allows exactly these two in
+	// _test.go files.
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/puddle/v2"
 
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
 )
 
@@ -67,8 +70,8 @@ func TestWrapConnErr_OtherConstraintPgErrorPassesThrough(t *testing.T) {
 }
 
 func TestWrapConnErr_PgxNoRowsPassesThrough(t *testing.T) {
-	got := wrapConnErr(pgx.ErrNoRows)
-	if !errors.Is(got, pgx.ErrNoRows) {
+	got := wrapConnErr(pgcommon.ErrNoRows)
+	if !errors.Is(got, pgcommon.ErrNoRows) {
 		t.Fatalf("wrapConnErr(ErrNoRows) = %v, want ErrNoRows", got)
 	}
 }

@@ -13,7 +13,7 @@ sequenceDiagram
 
     SQS ->>+ PE: TenantMembershipsPurged{id, type, tenant_id, time, data}
     opt dataschema set (Core published through its Glue codec)
-        PE ->> PE: GlueDecoder.Decode — strip 18-byte header, no registry lookup<br/>(without WithConsumerCodec this decode fails and Handle never runs)
+        PE ->> PE: GlueDecodeCodec.Decode — strip 18-byte header, no registry lookup<br/>(without WithConsumerCodec this decode fails and Handle never runs)
     end
     alt ApproximateReceiveCount > 4 (5th and last delivery)
         PE ->> PE: DeadLetterHandler — log "exhausted retries", return error (never acks)

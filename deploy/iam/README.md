@@ -103,7 +103,7 @@ a pending GDPR deletion, before anyone inspects it.
 - **No Glue Schema Registry.** There is no schema governance step here —
   `api/asyncapi.yaml` documents the one consumed event by hand. A
   Glue-encoded inbound message needs no `glue:*` permission either: the
-  consumer's `GlueDecoder` strips the self-describing wire-format header
+  consumer's `GlueDecodeCodec` strips the self-describing wire-format header
   locally, with no registry lookup.
 - **No S3.** Never read, written, or listed.
 - **No CloudWatch Logs.** The application never calls the CloudWatch Logs

@@ -74,6 +74,10 @@ func runTestMain(m *testing.M) int {
 		DSN:           pg.AppDSN,
 		GUCProvider:   pgcommon.GUCSetFromContext,
 		PGBouncerMode: true,
+		// The production defaults (cmd/group-mapping finalizePgConfig),
+		// applied per transaction by pgcommon.
+		StatementTimeout: 5 * time.Second,
+		LockTimeout:      3 * time.Second,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "connect app pool:", err)

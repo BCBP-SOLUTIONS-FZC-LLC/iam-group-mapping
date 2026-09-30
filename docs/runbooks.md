@@ -580,7 +580,7 @@ not need the CloudWatch exporter.
 **Likely causes:** a persistent cascade failure (see
 [GroupMappingOffboardingCascadeFailing](#groupmappingoffboardingcascadefailing)),
 the producer changing its Glue wire format or schema so that the in-repo
-`GlueDecoder` rejects it, or a purge **older than 8 days** that the consumer
+`GlueDecodeCodec` rejects it, or a purge **older than 8 days** that the consumer
 refused on purpose (see
 [Stale TenantMembershipsPurged refused](#stale-tenantmembershipspurged-refused)).
 A plain redrive does not fix the last one.

@@ -18,7 +18,7 @@ Metric sources (names/labels verified against the pinned modules):
     success | error | malformed (body not a JSON envelope — DELETED, never
     DLQ'd) | dlq_success | dlq_error (DeadLetterHandler outcome);
     events_codec_decode_total{queue, event_type, status=success|error}
-    (GlueDecoder failure — left visible, redelivered, then SQS-redriven).
+    (events.GlueDecodeCodec failure — left visible, redelivered, then SQS-redriven).
   internal/observability — group_mapping_* business metrics.
 
 Every alert's runbook_url is alerts.runbookBaseURL + "#<lower-cased alert

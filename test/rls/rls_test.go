@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 	"github.com/bcbp/group-mapping-jit-config/test/testutil"
@@ -27,13 +26,13 @@ func seedDeptMapping(ctx context.Context, t *testing.T, tenantID uuid.UUID, grou
 	return id
 }
 
-func withAppTx(ctx context.Context, pool *pgcommon.Pool, fn func(pgx.Tx) error) error {
-	return pool.WithTx(ctx, pgx.TxOptions{}, func(_ context.Context, tx pgx.Tx) error {
+func withAppTx(ctx context.Context, pool *pgcommon.Pool, fn func(pgcommon.Tx) error) error {
+	return pool.WithTx(ctx, pgcommon.TxOptions{}, func(_ context.Context, tx pgcommon.Tx) error {
 		return fn(tx)
 	})
 }
 
-func countIDs(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID) (int, error) {
+func countIDs(ctx context.Context, tx pgcommon.Tx, tenantID uuid.UUID) (int, error) {
 	rows, err := tx.Query(ctx, `SELECT id FROM group_dept_mappings WHERE tenant_id = $1`, tenantID)
 	if err != nil {
 		return 0, err
@@ -56,7 +55,7 @@ func TestRLS_MissingTenantGUC_ReturnsZeroRows(t *testing.T) {
 	tenantID := uuid.New()
 	seedDeptMapping(ctx, t, tenantID, "eng", uuid.New())
 
-	err := withAppTx(ctx, pool, func(tx pgx.Tx) error {
+	err := withAppTx(ctx, pool, func(tx pgcommon.Tx) error {
 		// Deliberately do NOT bind app.tenant_id for this transaction.
 		count, err := countIDs(ctx, tx, tenantID)
 		if err != nil {
@@ -81,7 +80,7 @@ func TestRLS_CrossTenantRead_Denied(t *testing.T) {
 	tenantB := uuid.New()
 	seedDeptMapping(ctx, t, tenantA, "eng", uuid.New())
 
-	err := withAppTx(ctx, pool, func(tx pgx.Tx) error {
+	err := withAppTx(ctx, pool, func(tx pgcommon.Tx) error {
 		if _, bindErr := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, tenantB.String()); bindErr != nil {
 			t.Fatalf("bind guc: %v", bindErr)
 		}
@@ -107,7 +106,7 @@ func TestRLS_CrossTenantWrite_Denied(t *testing.T) {
 	tenantA := uuid.New()
 	tenantB := uuid.New()
 
-	err := withAppTx(ctx, pool, func(tx pgx.Tx) error {
+	err := withAppTx(ctx, pool, func(tx pgcommon.Tx) error {
 		if _, bindErr := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, tenantB.String()); bindErr != nil {
 			t.Fatalf("bind guc: %v", bindErr)
 		}
@@ -134,7 +133,7 @@ func TestRLS_CrossTenantUpdate_Denied(t *testing.T) {
 	id := seedDeptMapping(ctx, t, tenantA, "eng", originalDept)
 
 	updateRejected := false
-	err := withAppTx(ctx, pool, func(tx pgx.Tx) error {
+	err := withAppTx(ctx, pool, func(tx pgcommon.Tx) error {
 		if _, bindErr := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, tenantB.String()); bindErr != nil {
 			t.Fatalf("bind guc: %v", bindErr)
 		}
@@ -176,7 +175,7 @@ func TestRLS_NoGUCLeakageAcrossPooledConnection(t *testing.T) {
 	pool := newAppPool(ctx, t) // MaxConns=1 forces connection reuse below.
 	tenantA := uuid.New()
 
-	err := withAppTx(ctx, pool, func(tx pgx.Tx) error {
+	err := withAppTx(ctx, pool, func(tx pgcommon.Tx) error {
 		if _, bindErr := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, tenantA.String()); bindErr != nil {
 			t.Fatalf("bind guc in tx1: %v", bindErr)
 		}
@@ -194,7 +193,7 @@ func TestRLS_NoGUCLeakageAcrossPooledConnection(t *testing.T) {
 	}
 
 	// tx2 is a brand-new transaction that never calls set_config itself.
-	err = withAppTx(ctx, pool, func(tx pgx.Tx) error {
+	err = withAppTx(ctx, pool, func(tx pgcommon.Tx) error {
 		// Postgres registers a session-level placeholder for a custom GUC the
 		// first time it's ever referenced; once that has happened on this
 		// connection, an un-bound transaction observes '' rather than a true

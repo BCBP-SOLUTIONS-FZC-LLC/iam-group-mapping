@@ -24,18 +24,14 @@ var (
 	fallback     port.Logger
 )
 
-// FallbackLogger returns a gincommon logger for code paths that have no
-// injected port.Logger. It is built once, for ENVIRONMENT (default
-// "production", matching config.go). If gincommon cannot build one, log
+// FallbackLogger returns gincommon's process-wide default logger
+// (pkg/logger.Default: built once for APP_ENV / ENVIRONMENT) for code paths
+// that have no injected port.Logger. If gincommon cannot build one, log
 // lines are dropped rather than written through a second logging stack.
 func FallbackLogger() port.Logger {
 	fallbackOnce.Do(func() {
-		env := os.Getenv("ENVIRONMENT")
-		if env == "" {
-			env = "production"
-		}
-		l, err := gincommonlogger.NewLogger(env)
-		if err != nil {
+		l, err := gincommonlogger.Default()
+		if err != nil || l == nil {
 			fallback = nopLogger{}
 			return
 		}

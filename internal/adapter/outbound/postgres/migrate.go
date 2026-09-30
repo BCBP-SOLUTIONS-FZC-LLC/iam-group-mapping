@@ -6,12 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/inbox"
 	pgmigrate "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/migrate"
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
 )
@@ -38,6 +39,16 @@ var migrationsFS embed.FS
 func RunMigrations(ctx context.Context, dsn string, log ...port.Logger) error {
 	if err := preflightAppRole(ctx, dsn); err != nil {
 		return err
+	}
+	// platform-events' inbox schema (processed_events) first: 0001_init
+	// grants the app role on it. It has its own tracking table
+	// (inbox_migrations), so it never collides with pgcommon_migrations.
+	inboxRunner := &pgmigrate.Runner{DSN: dsn}
+	if len(log) > 0 && log[0] != nil {
+		inboxRunner.Logger = NewLoggerAdapter(log[0])
+	}
+	if err := inbox.ApplySchema(ctx, inboxRunner); err != nil {
+		return fmt.Errorf("postgres: apply platform-events inbox schema: %w", err)
 	}
 	// fs.Sub on an embedded FS with a known directory path is infallible;
 	// an error here would be a build-time programming mistake.
@@ -67,35 +78,53 @@ func preflightAppRole(ctx context.Context, dsn string) error {
 	// TCP timeout before the runner even starts.
 	ctx, cancel := context.WithTimeout(ctx, preflightTimeout)
 	defer cancel()
-	cfg, err := pgx.ParseConfig(dsn)
-	if err != nil {
-		return fmt.Errorf("postgres: migration preflight: parse DSN: %w", err)
-	}
-	// golang-migrate's own x-* DSN options (x-migrations-table, …) are
-	// stripped by the runner, but pgx would send them to the server as
-	// run-time parameters, which rejects them.
-	for k := range cfg.RuntimeParams {
-		if strings.HasPrefix(k, "x-") {
-			delete(cfg.RuntimeParams, k)
-		}
-	}
-	conn, err := pgx.ConnectConfig(ctx, cfg)
+	// A one-connection pgcommon pool (direct to Postgres, like the migration
+	// runner itself) — every connection this service opens goes through
+	// pgcommon.
+	pool, err := pgcommon.NewPool(ctx, pgcommon.Config{DSN: stripMigrateParams(dsn), MaxConns: 1, MinConns: 1})
 	if err != nil {
 		return fmt.Errorf("postgres: migration preflight connect: %w", err)
 	}
-	defer func() { _ = conn.Close(ctx) }() //nolint:errcheck // best-effort close of a one-shot connection
+	defer pool.Close()
 	var unsafe bool
-	if err := conn.QueryRow(ctx, `
-		SELECT COALESCE((
-			SELECT bool_or(r.rolsuper OR r.rolbypassrls)
-			FROM pg_roles app, pg_roles r
-			WHERE app.rolname = 'group_mapping_app'
-			  AND pg_has_role(app.oid, r.oid, 'MEMBER')
-		), false)`).Scan(&unsafe); err != nil {
+	if err := pgcommon.RunInTx(ctx, pool, pgcommon.TxOptions{}, func(ctx context.Context, tx pgcommon.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT COALESCE((
+				SELECT bool_or(r.rolsuper OR r.rolbypassrls)
+				FROM pg_roles app, pg_roles r
+				WHERE app.rolname = 'group_mapping_app'
+				  AND pg_has_role(app.oid, r.oid, 'MEMBER')
+			), false)`).Scan(&unsafe)
+	}); err != nil {
 		return fmt.Errorf("postgres: migration preflight: %w", err)
 	}
 	if unsafe {
 		return ErrUnsafeAppRole
 	}
 	return nil
+}
+
+// stripMigrateParams removes golang-migrate's own x-* options
+// (x-migrations-table, …) from a URL-form DSN: the migration runner strips
+// them itself, but a pgcommon pool would send them to the server as
+// run-time parameters, which it rejects. A keyword/value DSN is returned
+// unchanged.
+func stripMigrateParams(dsn string) string {
+	u, err := url.Parse(dsn)
+	if err != nil || u.Scheme == "" {
+		return dsn
+	}
+	q := u.Query()
+	changed := false
+	for k := range q {
+		if strings.HasPrefix(k, "x-") {
+			q.Del(k)
+			changed = true
+		}
+	}
+	if !changed {
+		return dsn
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
 }

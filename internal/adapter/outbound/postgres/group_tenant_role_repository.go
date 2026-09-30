@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
@@ -29,7 +28,7 @@ const selectTenantRoleMappingsSQL = `
 SELECT id, tenant_id, keycloak_group_name, role_code, record_version, created_at, updated_at
 FROM group_tenant_role_mappings`
 
-func scanTenantRoleMapping(rows pgx.Rows) (domain.GroupTenantRoleMapping, error) {
+func scanTenantRoleMapping(rows pgcommon.Rows) (domain.GroupTenantRoleMapping, error) {
 	var m domain.GroupTenantRoleMapping
 	var roleCode string
 	if err := rows.Scan(&m.ID, &m.TenantID, &m.KeycloakGroupName, &roleCode, &m.RecordVersion, &m.CreatedAt, &m.UpdatedAt); err != nil {
@@ -39,7 +38,7 @@ func scanTenantRoleMapping(rows pgx.Rows) (domain.GroupTenantRoleMapping, error)
 	return m, nil
 }
 
-func collectTenantRoleMappings(rows pgx.Rows) ([]domain.GroupTenantRoleMapping, error) {
+func collectTenantRoleMappings(rows pgcommon.Rows) ([]domain.GroupTenantRoleMapping, error) {
 	result := []domain.GroupTenantRoleMapping{}
 	for rows.Next() {
 		m, err := scanTenantRoleMapping(rows)
@@ -60,7 +59,7 @@ func tenantRoleKey(m domain.GroupTenantRoleMapping) string {
 // GetMappings implements GM-6.
 func (r *GroupTenantRoleRepository) GetMappings(ctx context.Context, tenantID uuid.UUID) ([]domain.GroupTenantRoleMapping, error) {
 	var result []domain.GroupTenantRoleMapping
-	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgcommon.Tx) error {
 		rows, err := tx.Query(ctx, selectTenantRoleMappingsSQL+` WHERE tenant_id = $1 ORDER BY keycloak_group_name`, tenantID)
 		if err != nil {
 			return fmt.Errorf("query group_tenant_role_mappings: %w", err)
@@ -77,7 +76,7 @@ func (r *GroupTenantRoleRepository) GetMappings(ctx context.Context, tenantID uu
 // GroupResolutionRepository for the single-transaction form GM-I1 uses.
 func (r *GroupTenantRoleRepository) ResolveGroups(ctx context.Context, tenantID uuid.UUID, groupNames []string) ([]domain.GroupTenantRoleMapping, error) {
 	var result []domain.GroupTenantRoleMapping
-	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgcommon.Tx) error {
 		var err error
 		result, err = resolveTenantRoleMappings(ctx, tx, tenantID, groupKeys(groupNames))
 		return err
@@ -85,7 +84,7 @@ func (r *GroupTenantRoleRepository) ResolveGroups(ctx context.Context, tenantID 
 	return result, err
 }
 
-func resolveTenantRoleMappings(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, keys []string) ([]domain.GroupTenantRoleMapping, error) {
+func resolveTenantRoleMappings(ctx context.Context, tx pgcommon.Tx, tenantID uuid.UUID, keys []string) ([]domain.GroupTenantRoleMapping, error) {
 	rows, err := tx.Query(ctx, selectTenantRoleMappingsSQL+`
 		WHERE tenant_id = $1 AND group_key = ANY($2::text[])
 		ORDER BY keycloak_group_name`, tenantID, keys)
@@ -103,7 +102,7 @@ func resolveTenantRoleMappings(ctx context.Context, tx pgx.Tx, tenantID uuid.UUI
 func (r *GroupTenantRoleRepository) ReplaceMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupTenantRoleMapping, guards ...func(current []domain.GroupTenantRoleMapping) error) ([]domain.GroupTenantRoleMapping, domain.ReconcileSummary, error) {
 	var result []domain.GroupTenantRoleMapping
 	var summary domain.ReconcileSummary
-	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgcommon.Tx) error {
 		summary = domain.ReconcileSummary{}
 		if err := lockTenantTable(ctx, tx, "group_tenant_role_mappings", tenantID); err != nil {
 			return err
@@ -226,7 +225,7 @@ func (r *GroupTenantRoleRepository) ReplaceMappings(ctx context.Context, tenantI
 // group_tenant_role_mappings.
 func (r *GroupTenantRoleRepository) DeleteTenantMappings(ctx context.Context, tenantID uuid.UUID) (int64, error) {
 	var deleted int64
-	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgcommon.Tx) error {
 		if err := lockTenantTable(ctx, tx, "group_tenant_role_mappings", tenantID); err != nil {
 			return err
 		}

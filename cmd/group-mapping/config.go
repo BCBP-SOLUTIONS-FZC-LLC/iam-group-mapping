@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 )
 
 // devAppRolePassword is the dev-only group_mapping_app password the local
@@ -87,13 +89,6 @@ type config struct {
 	// sets it to false when the Job is enabled.
 	MigrateOnly   bool
 	RunMigrations bool
-
-	// StatementTimeout / LockTimeout (PG_STATEMENT_TIMEOUT / PG_LOCK_TIMEOUT)
-	// are applied per transaction via SET LOCAL semantics (see
-	// postgres.SetTxTimeouts), so they hold behind PgBouncer and whether or
-	// not DATABASE_URL is set.
-	StatementTimeout time.Duration
-	LockTimeout      time.Duration
 }
 
 // validEnvironments is the closed set ENVIRONMENT may take. Anything else
@@ -162,19 +157,6 @@ func loadConfig() (config, error) {
 		errs = append(errs, err)
 	} else if cfg.ConsumerConcurrency < 1 || cfg.ConsumerConcurrency > maxConsumerConcurrency {
 		errs = append(errs, fmt.Errorf("CONSUMER_CONCURRENCY must be between 1 and %d, got %d", maxConsumerConcurrency, cfg.ConsumerConcurrency))
-	}
-	stmtErr, lockErr := error(nil), error(nil)
-	if cfg.StatementTimeout, stmtErr = getEnvDuration("PG_STATEMENT_TIMEOUT", 5*time.Second); stmtErr != nil {
-		errs = append(errs, stmtErr)
-	}
-	if cfg.LockTimeout, lockErr = getEnvDuration("PG_LOCK_TIMEOUT", 3*time.Second); lockErr != nil {
-		errs = append(errs, lockErr)
-	}
-	// A lock wait must give up (55P03 → 409 mapping_conflict) before the
-	// statement does (57014 → 503 request_timeout); with lock_timeout 0 or
-	// >= statement_timeout every contended PUT would surface as a timeout.
-	if stmtErr == nil && lockErr == nil && cfg.StatementTimeout > 0 && (cfg.LockTimeout == 0 || cfg.LockTimeout >= cfg.StatementTimeout) {
-		errs = append(errs, fmt.Errorf("PG_LOCK_TIMEOUT (%s) must be non-zero and less than PG_STATEMENT_TIMEOUT (%s)", cfg.LockTimeout, cfg.StatementTimeout))
 	}
 
 	// The migrate-only Job needs nothing but the migration DSN.
@@ -258,17 +240,43 @@ func getEnvInt(key string, fallback int) (int, error) {
 	return v, nil
 }
 
-// getEnvDuration parses key as a Go duration (e.g. "5s", "500ms"). A
-// malformed value is an error, not a silent fallback — a typo'd timeout
-// should stop startup, not quietly run with a different one.
-func getEnvDuration(key string, fallback time.Duration) (time.Duration, error) {
-	raw := os.Getenv(key)
-	if raw == "" {
-		return fallback, nil
+// Service defaults for the per-transaction timeouts pgcommon applies
+// (pgcommon.Config.StatementTimeout / LockTimeout), used when
+// PG_STATEMENT_TIMEOUT / PG_LOCK_TIMEOUT are unset.
+const (
+	defaultStatementTimeout = 5 * time.Second
+	defaultLockTimeout      = 3 * time.Second
+)
+
+// finalizePgConfig applies this service's rules on top of pgcommon's own
+// env parsing (pgcommon.ConfigFromEnv): every database setting is read and
+// applied by pgcommon; this only
+//   - fails startup on a malformed PG_STATEMENT_TIMEOUT / PG_LOCK_TIMEOUT
+//     (pgcommon warns and falls back to 0 — a typo'd timeout must stop
+//     startup, not silently disable the timeout),
+//   - defaults them to 5s / 3s when unset, and
+//   - requires lock_timeout < statement_timeout: a lock wait must give up
+//     (55P03 → 409 mapping_conflict) before the statement does (57014 →
+//     503 request_timeout), or every contended PUT surfaces as a timeout.
+//
+// PG_BOUNCER_MODE=false is already refused by loadConfig; pgCfg.PGBouncerMode
+// is forced on here.
+func finalizePgConfig(pgCfg *pgcommon.Config, warnings []pgcommon.ConfigWarning) error {
+	var errs []error
+	for _, w := range warnings {
+		if w.Key == "PG_STATEMENT_TIMEOUT" || w.Key == "PG_LOCK_TIMEOUT" {
+			errs = append(errs, fmt.Errorf("%s must be a non-negative Go duration (e.g. 5s): %s", w.Key, w.Reason))
+		}
 	}
-	v, err := time.ParseDuration(raw)
-	if err != nil || v < 0 {
-		return 0, fmt.Errorf("%s must be a non-negative Go duration, got %q", key, raw)
+	if os.Getenv("PG_STATEMENT_TIMEOUT") == "" {
+		pgCfg.StatementTimeout = defaultStatementTimeout
 	}
-	return v, nil
+	if os.Getenv("PG_LOCK_TIMEOUT") == "" {
+		pgCfg.LockTimeout = defaultLockTimeout
+	}
+	if len(errs) == 0 && pgCfg.StatementTimeout > 0 && (pgCfg.LockTimeout <= 0 || pgCfg.LockTimeout >= pgCfg.StatementTimeout) {
+		errs = append(errs, fmt.Errorf("PG_LOCK_TIMEOUT (%s) must be non-zero and less than PG_STATEMENT_TIMEOUT (%s)", pgCfg.LockTimeout, pgCfg.StatementTimeout))
+	}
+	pgCfg.PGBouncerMode = true
+	return errors.Join(errs...)
 }

@@ -175,31 +175,12 @@ CREATE POLICY tenant_isolation ON group_dept_mappings
     USING      (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
 
--- processed_events is the idempotency ledger for the TenantOffboarded
--- consumer. It is not tenant-facing through any API and is not subject to
--- Row-Level Security: event_id is a globally unique identifier minted by
--- the upstream producer, and the only reader/writer is the consumer
--- adapter itself.
---
--- Composite PRIMARY KEY (event_id, consumer) so a second consumer type
--- ever added on this queue in the future dedups independently rather than
--- colliding on a shared event_id-only key. event_id is `uuid`, not `text`:
--- this service's event ids are always genuine UUIDs (validated via
--- uuid.Parse before ever reaching this store — see
--- offboarding_consumer.go). No event_type or expires_at column: retention
--- is enforced by batched-delete pruning against processed_at at cleanup
--- time (8 days, see ProcessedEventsRepository.CleanupExpired), not a
--- precomputed per-row expiry.
-CREATE TABLE processed_events (
-    event_id     uuid        NOT NULL,
-    consumer     text        NOT NULL,
-    processed_at timestamptz NOT NULL DEFAULT now(),
-
-    CONSTRAINT processed_events_pkey PRIMARY KEY (event_id, consumer)
-);
-
--- Backs the retention cleanup sweep (8-day retention per the LLD).
-CREATE INDEX idx_processed_events_processed_at ON processed_events (processed_at);
+-- processed_events — the SQS consumer's idempotency ledger — is owned by
+-- platform-events' inbox (pkg/inbox): its schema is applied by
+-- inbox.ApplySchema (own inbox_migrations tracking table) BEFORE this
+-- migration runs (postgres.RunMigrations), so the grants below can name it.
+-- It is not subject to Row-Level Security: event ids are global, and the
+-- only reader/writer is the consumer.
 
 -- The runtime application role. It must NEVER be granted BYPASSRLS: every
 -- statement it issues against the three mapping tables is subject to the

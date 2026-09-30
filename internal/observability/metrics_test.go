@@ -28,7 +28,6 @@ func TestNewMetricsOn_Success(t *testing.T) {
 	m.RecordResolutionCall(ctx, "success")
 	m.RecordOffboardingCascade(ctx, "success")
 	m.RecordUnknownEventAcknowledged("offboarding_consumer", "SomethingElse")
-	m.RecordProcessedEventsDuplicate("offboarding_consumer")
 	m.RecordCacheHit(CacheKeyMappings, true)
 }
 
@@ -51,7 +50,7 @@ func TestNewMetricsOn_CarriesGincommonConstLabels(t *testing.T) {
 		ServiceName:  "group-mapping-jit-config",
 		BuildVersion: "test",
 	})
-	if len(gincommonLabels()) == 0 {
+	if len(gincommon.MetricsConstLabels()) == 0 {
 		t.Fatal("expected gincommon {service, version} const labels after ObservabilityMiddlewares")
 	}
 	if _, err := NewMetricsOn(prometheus.NewRegistry()); err != nil {
@@ -84,7 +83,6 @@ func TestNewMetricsOn_NilSafeRecord(_ *testing.T) {
 	m.RecordResolutionCall(context.Background(), "success")
 	m.RecordOffboardingCascade(context.Background(), "success")
 	m.RecordUnknownEventAcknowledged("offboarding_consumer", "SomethingElse")
-	m.RecordProcessedEventsDuplicate("offboarding_consumer")
 	m.RecordCacheHit(CacheKeyMappings, true)
 
 	empty := &Metrics{}
@@ -92,7 +90,6 @@ func TestNewMetricsOn_NilSafeRecord(_ *testing.T) {
 	empty.RecordResolutionCall(context.Background(), "success")
 	empty.RecordOffboardingCascade(context.Background(), "success")
 	empty.RecordUnknownEventAcknowledged("offboarding_consumer", "SomethingElse")
-	empty.RecordProcessedEventsDuplicate("offboarding_consumer")
 	empty.RecordCacheHit(CacheKeyMappings, true)
 }
 

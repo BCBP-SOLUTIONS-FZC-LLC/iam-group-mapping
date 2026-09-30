@@ -6,7 +6,6 @@
 ```go
 pgCfg, pgWarnings := pgcommon.ConfigFromEnv()  // DATABASE_URL/PG_* — one DSN/pool-sizing implementation
 // ... log pgWarnings ...
-pgCfg.DSN = postgres.DSNFromEnv()
 pgCfg.GUCProvider = pgcommon.GUCSetFromContext
 pgCfg.PGBouncerMode = true  // forced; library default is false — loadConfig rejects PG_BOUNCER_MODE=false
 pgCfg.Logger = postgres.NewLoggerAdapter(logger)  // pgcommon v1.2.0+ domain.Logger — see below
@@ -126,11 +125,11 @@ case-insensitive unique indexes above) are still folded into `0001_init`
 rather than added as new files. Once a real environment exists, migrations
 become additive only.
 
-`MigrationDSNFromEnv()` (`internal/adapter/outbound/postgres/dsn.go`) reads
+`pgcommon.MigrationDSNFromEnv()` reads
 `MIGRATION_DATABASE_URL` — a role with DDL privileges, distinct from (and
 more privileged than) `DATABASE_URL`'s runtime `group_mapping_app` role —
 returned verbatim, falling back to the pgcommon-assembled DSN
-(`DATABASE_URL`/`PG_*`) **without** `ApplyStatementTimeout` when unset — a
+(`DATABASE_URL`/`PG_*`) when unset. DSNs carry no timeout option. Timeouts are pgcommon's per-transaction `Config.StatementTimeout`/`LockTimeout`, and the migration runner's own connection never gets them, so a
 migration never inherits the 5s request-path `PG_STATEMENT_TIMEOUT`, which
 would fail an index build or backfill on a populated table mid-way and leave
 the schema dirty. It MUST bypass PgBouncer: the advisory lock is
@@ -157,7 +156,7 @@ func withTenantTx(ctx context.Context, pool *pgcommon.Pool, tenantID uuid.UUID, 
     return wrapConnErr(pgcommon.RunInTxWithRetryOpts(ctx, pool, pgx.TxOptions{}, writeRetryOpts, fn))
 }
 ```
-(Simplified — the real callback first runs `applyTxTimeouts`: `SELECT set_config('statement_timeout', $1, true), set_config('lock_timeout', $2, true)` from `PG_STATEMENT_TIMEOUT`/`PG_LOCK_TIMEOUT`, defaults 5s/3s, set once via `postgres.SetTxTimeouts` in `main.go`. `withPool` applies the same. Transaction-local, so they hold behind PgBouncer and with `DATABASE_URL` alike; the DSN-level `ApplyStatementTimeout` on a `PG_*`-assembled DSN is only a connection-level fallback.)
+(pgcommon's `RunInTx` itself applies `statement_timeout`/`lock_timeout` transaction-locally from `pgcommon.Config.StatementTimeout`/`LockTimeout` — `PG_STATEMENT_TIMEOUT`/`PG_LOCK_TIMEOUT`, service defaults 5s/3s — before the callback runs.)
 
 With `PGBouncerMode: true`, `pgcommon.RunInTxWithRetryOpts` issues `SELECT set_config('app.tenant_id', $1, true)` (transaction-local) right after `BEGIN`, then retries a deadlock (`40P01`) or serialization failure (`40001`) with exponential backoff + jitter (`writeRetryOpts`: 3 attempts, 10ms initial wait, 500ms max, ×2 multiplier, 25% jitter) before giving up. A closed pool surfaces as `puddle.ErrClosedPool` (`RunInTx` begins on the underlying pgxpool, bypassing pgcommon's own closed flag), which `wrapConnErr` maps to `db_unavailable`. `wrapConnErr` classifies whatever error comes out: a `*domain.Error` returned by the callback passes straight through (this is how `lockTenantTable`'s own `55P03` → `mapping_conflict` (`409`) survives); `23505 unique_violation`, or a `40P01`/`40001` that exhausted the retries (sustained contention), becomes `mapping_conflict` (`409`); `query_canceled` (57014 — the per-transaction `statement_timeout` firing) or an expired request deadline becomes `request_timeout` (`503`); a connectivity/resource SQLSTATE (class 08/53 via pgcommon's `IsConnectionException`/`IsInsufficientResources`, class 57/58 via a local check on `*pgconn.PgError.Code`, excluding `query_canceled`), any **other** `55P03 lock_not_available` (a lock wait other than the reconcile lock — e.g. a read behind a migration's `ACCESS EXCLUSIVE` lock, a database-side stall), or `puddle.ErrClosedPool` becomes `domain.ErrDBUnavailable` (`503 db_unavailable`); anything else passes through unchanged, never defaulted to `db_unavailable`.
 
@@ -186,7 +185,7 @@ All three mapping repositories (`group_dept_role_repository.go`, `group_tenant_r
 
 `ResolveGroups(ctx, tenantID, names)` (all three repos) — `WHERE tenant_id = $1 AND group_key = ANY($2::text[])` with the names mapped through `domain.GroupKey`. GM-I1 itself goes through `GroupResolutionRepository.ResolveGroups` (`group_resolution_repository.go`, `port.GroupResolver`), which runs the same three lookups as three statements inside **one** `withTenantTx` — one pooled connection per login instead of three.
 
-`processed_events_repository.go` deliberately does **not** use `withTenantTx` — this table isn't tenant-scoped/RLS-protected, so it uses `withPool` (a plain transaction with the same per-transaction timeouts, but no GUC ever bound). `IsProcessed`/`MarkProcessed`/`CleanupExpired` are its three methods (see `api-and-events.md`'s Events section for the exact SQL).
+platform-events `pkg/inbox` deliberately does **not** use `withTenantTx` — this table isn't tenant-scoped/RLS-protected, so it uses `withPool` (a plain transaction with the same per-transaction timeouts, but no GUC ever bound). `IsProcessed`/`MarkProcessed`/`inbox.Store.Prune` are its three methods (see `api-and-events.md`'s Events section for the exact SQL).
 
 **No SQL-side `MERGE`/upsert** — every reconcile diff is computed in Go (`domain.Reconcile`) with bulk `DELETE ... = ANY(...)` for removals and one `unnest()`-batched `UPDATE` and `INSERT` each for the rest.
 

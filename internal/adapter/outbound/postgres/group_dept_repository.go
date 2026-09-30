@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
@@ -29,7 +28,7 @@ const selectDeptMappingsSQL = `
 SELECT id, tenant_id, keycloak_group_name, department_id, record_version, created_at, updated_at
 FROM group_dept_mappings`
 
-func scanDeptMapping(rows pgx.Rows) (domain.GroupDeptMapping, error) {
+func scanDeptMapping(rows pgcommon.Rows) (domain.GroupDeptMapping, error) {
 	var m domain.GroupDeptMapping
 	if err := rows.Scan(&m.ID, &m.TenantID, &m.KeycloakGroupName, &m.DepartmentID, &m.RecordVersion, &m.CreatedAt, &m.UpdatedAt); err != nil {
 		return domain.GroupDeptMapping{}, err
@@ -37,7 +36,7 @@ func scanDeptMapping(rows pgx.Rows) (domain.GroupDeptMapping, error) {
 	return m, nil
 }
 
-func collectDeptMappings(rows pgx.Rows) ([]domain.GroupDeptMapping, error) {
+func collectDeptMappings(rows pgcommon.Rows) ([]domain.GroupDeptMapping, error) {
 	result := []domain.GroupDeptMapping{}
 	for rows.Next() {
 		m, err := scanDeptMapping(rows)
@@ -59,7 +58,7 @@ func deptKey(m domain.GroupDeptMapping) string {
 // GetMappings implements GM-3.
 func (r *GroupDeptRepository) GetMappings(ctx context.Context, tenantID uuid.UUID) ([]domain.GroupDeptMapping, error) {
 	var result []domain.GroupDeptMapping
-	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgcommon.Tx) error {
 		rows, err := tx.Query(ctx, selectDeptMappingsSQL+` WHERE tenant_id = $1 ORDER BY keycloak_group_name`, tenantID)
 		if err != nil {
 			return fmt.Errorf("query group_dept_mappings: %w", err)
@@ -76,7 +75,7 @@ func (r *GroupDeptRepository) GetMappings(ctx context.Context, tenantID uuid.UUI
 // GroupResolutionRepository for the single-transaction form GM-I1 uses.
 func (r *GroupDeptRepository) ResolveGroups(ctx context.Context, tenantID uuid.UUID, groupNames []string) ([]domain.GroupDeptMapping, error) {
 	var result []domain.GroupDeptMapping
-	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgcommon.Tx) error {
 		var err error
 		result, err = resolveDeptMappings(ctx, tx, tenantID, groupKeys(groupNames))
 		return err
@@ -84,7 +83,7 @@ func (r *GroupDeptRepository) ResolveGroups(ctx context.Context, tenantID uuid.U
 	return result, err
 }
 
-func resolveDeptMappings(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, keys []string) ([]domain.GroupDeptMapping, error) {
+func resolveDeptMappings(ctx context.Context, tx pgcommon.Tx, tenantID uuid.UUID, keys []string) ([]domain.GroupDeptMapping, error) {
 	rows, err := tx.Query(ctx, selectDeptMappingsSQL+`
 		WHERE tenant_id = $1 AND group_key = ANY($2::text[])
 		ORDER BY keycloak_group_name`, tenantID, keys)
@@ -102,7 +101,7 @@ func resolveDeptMappings(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, key
 func (r *GroupDeptRepository) ReplaceMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupDeptMapping) ([]domain.GroupDeptMapping, domain.ReconcileSummary, error) {
 	var result []domain.GroupDeptMapping
 	var summary domain.ReconcileSummary
-	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgcommon.Tx) error {
 		summary = domain.ReconcileSummary{}
 		if err := lockTenantTable(ctx, tx, "group_dept_mappings", tenantID); err != nil {
 			return err
@@ -210,7 +209,7 @@ func (r *GroupDeptRepository) ReplaceMappings(ctx context.Context, tenantID uuid
 // group_dept_mappings.
 func (r *GroupDeptRepository) DeleteTenantMappings(ctx context.Context, tenantID uuid.UUID) (int64, error) {
 	var deleted int64
-	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgcommon.Tx) error {
 		if err := lockTenantTable(ctx, tx, "group_dept_mappings", tenantID); err != nil {
 			return err
 		}

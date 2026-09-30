@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 )
 
 // setBaseEnv sets the minimum environment loadConfig needs to succeed.
@@ -20,7 +22,7 @@ func TestLoadConfig_Defaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.ConsumerConcurrency != 4 || cfg.StatementTimeout != 5*time.Second || cfg.LockTimeout != 3*time.Second {
+	if cfg.ConsumerConcurrency != 4 {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 	if !cfg.RunMigrations || cfg.MigrateOnly {
@@ -35,10 +37,6 @@ func TestLoadConfig_RejectsInvalidValues(t *testing.T) {
 		"non-numeric concurrency":   {"CONSUMER_CONCURRENCY": "four"},
 		"zero concurrency":          {"CONSUMER_CONCURRENCY": "0"},
 		"excessive concurrency":     {"CONSUMER_CONCURRENCY": "65"},
-		"malformed statement limit": {"PG_STATEMENT_TIMEOUT": "5"},
-		"negative lock timeout":     {"PG_LOCK_TIMEOUT": "-1s"},
-		"zero lock timeout":         {"PG_LOCK_TIMEOUT": "0s"},
-		"lock timeout >= statement": {"PG_LOCK_TIMEOUT": "5s", "PG_STATEMENT_TIMEOUT": "5s"},
 		"unknown environment":       {"ENVIRONMENT": "prod"},
 		"non-boolean MIGRATE_ONLY":  {"MIGRATE_ONLY": "yes"},
 		"non-boolean VALKEY_TLS":    {"VALKEY_TLS": "enabled"},
@@ -161,5 +159,47 @@ func TestLoadConfig_MigrateOneEnablesMigrateOnly(t *testing.T) {
 	}
 	if !cfg.MigrateOnly {
 		t.Fatal("expected MIGRATE_ONLY=1 to enable migrate-only mode")
+	}
+}
+
+// Timeouts are parsed by pgcommon.ConfigFromEnv and applied by pgcommon's
+// RunInTx; finalizePgConfig only adds the service's defaults and rules.
+func TestFinalizePgConfig(t *testing.T) {
+	load := func(t *testing.T, env map[string]string) (pgcommon.Config, error) {
+		t.Helper()
+		t.Setenv("DATABASE_URL", "postgres://app:pw@db:5432/group_mapping?sslmode=disable")
+		t.Setenv("PG_STATEMENT_TIMEOUT", "")
+		t.Setenv("PG_LOCK_TIMEOUT", "")
+		for k, v := range env {
+			t.Setenv(k, v)
+		}
+		cfg, warnings := pgcommon.ConfigFromEnv()
+		err := finalizePgConfig(&cfg, warnings)
+		return cfg, err
+	}
+
+	t.Run("defaults", func(t *testing.T) {
+		cfg, err := load(t, nil)
+		if err != nil || cfg.StatementTimeout != 5*time.Second || cfg.LockTimeout != 3*time.Second || !cfg.PGBouncerMode {
+			t.Fatalf("cfg=%+v err=%v", cfg, err)
+		}
+	})
+	t.Run("explicit", func(t *testing.T) {
+		cfg, err := load(t, map[string]string{"PG_STATEMENT_TIMEOUT": "10s", "PG_LOCK_TIMEOUT": "2s"})
+		if err != nil || cfg.StatementTimeout != 10*time.Second || cfg.LockTimeout != 2*time.Second {
+			t.Fatalf("cfg=%+v err=%v", cfg, err)
+		}
+	})
+	for name, env := range map[string]map[string]string{
+		"malformed statement timeout": {"PG_STATEMENT_TIMEOUT": "5"},
+		"negative lock timeout":       {"PG_LOCK_TIMEOUT": "-1s"},
+		"zero lock timeout":           {"PG_LOCK_TIMEOUT": "0s"},
+		"lock timeout >= statement":   {"PG_LOCK_TIMEOUT": "5s", "PG_STATEMENT_TIMEOUT": "5s"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := load(t, env); err == nil {
+				t.Fatal("expected an error")
+			}
+		})
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/inbox"
 	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
 	gincommonlogger "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/logger"
 	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
@@ -79,7 +80,7 @@ func run() error {
 	// the embedded migrations with the DDL-privileged migration DSN, then
 	// exit, so that credential never lives in the long-running app pods.
 	if cfg.MigrateOnly {
-		if migErr := postgres.RunMigrations(baseCtx, postgres.MigrationDSNFromEnv(), logger); migErr != nil {
+		if migErr := postgres.RunMigrations(baseCtx, pgcommon.MigrationDSNFromEnv(), logger); migErr != nil {
 			return fmt.Errorf("run migrations: %w", migErr)
 		}
 		logger.Info("migrations applied, exiting (MIGRATE_ONLY=true)", nil)
@@ -110,23 +111,17 @@ func run() error {
 	// iam-org-membership's own wiring. Warnings describe invalid/insecure
 	// env values that were replaced by safe defaults.
 	pgCfg, pgWarnings := pgcommon.ConfigFromEnv()
+	if pgErr := finalizePgConfig(&pgCfg, pgWarnings); pgErr != nil {
+		return fmt.Errorf("postgres config: %w", pgErr)
+	}
 	for _, w := range pgWarnings {
 		logger.Warn("postgres config warning", map[string]any{"key": w.Key, "reason": w.Reason})
 	}
-	// DSNFromEnv (not a bare pgCfg.DSN) so DATABASE_URL is used verbatim,
-	// per DSNFromEnv's own contract. Statement/lock timeouts are enforced
-	// per transaction instead (postgres.SetTxTimeouts below), which holds
-	// with DATABASE_URL and behind PgBouncer alike.
-	pgCfg.DSN = postgres.DSNFromEnv()
 	pgCfg.GUCProvider = pgcommon.GUCSetFromContext
-	// PG_BOUNCER_MODE's library default is false; this service's RLS test
-	// suite (TestRLS_NoGUCLeakageAcrossPooledConnection) and its
-	// migrations' fail-closed design both depend on transaction-local GUC
-	// binding, so it is forced on. loadConfig rejects PG_BOUNCER_MODE=false
-	// outright: in that mode pgcommon binds app.tenant_id session-wide and
-	// never resets it, so a later un-scoped transaction on the same pooled
-	// connection would see the previous tenant's rows instead of none.
-	pgCfg.PGBouncerMode = true
+	// PGBouncerMode is forced on by finalizePgConfig (loadConfig refuses
+	// PG_BOUNCER_MODE=false): pgcommon then binds app.tenant_id
+	// transaction-locally on every RunInTx — the fail-closed invariant
+	// TestRLS_NoGUCLeakageAcrossPooledConnection depends on.
 	// pgcommon v1.2.0 retyped Config.Logger against a public domain.Logger
 	// (previously typed against an internal, externally-unimplementable
 	// interface) — slow-query warnings now route through the same
@@ -156,14 +151,10 @@ func run() error {
 	// RUN_MIGRATIONS=false skips this when a separate migration Job
 	// (MIGRATE_ONLY above, the Helm chart's pre-upgrade hook) owns it.
 	if cfg.RunMigrations {
-		if migErr := postgres.RunMigrations(baseCtx, postgres.MigrationDSNFromEnv(), logger); migErr != nil {
+		if migErr := postgres.RunMigrations(baseCtx, pgcommon.MigrationDSNFromEnv(), logger); migErr != nil {
 			return fmt.Errorf("run migrations: %w", migErr)
 		}
 	}
-
-	// Per-transaction statement_timeout / lock_timeout (SET LOCAL
-	// semantics), applied by every repository transaction.
-	postgres.SetTxTimeouts(cfg.StatementTimeout, cfg.LockTimeout)
 
 	pgPool, err := pgcommon.NewPool(baseCtx, pgCfg)
 	if err != nil {
@@ -208,7 +199,13 @@ func run() error {
 	tenantRoleRepo := postgres.NewGroupTenantRoleRepository(pgPool)
 	deptRepo := postgres.NewGroupDeptRepository(pgPool)
 	resolver := postgres.NewGroupResolutionRepository(pgPool)
-	processedEvents := postgres.NewProcessedEventsRepository(pgPool)
+	// platform-events' inbox: the processed_events dedup ledger for the SQS
+	// consumer (schema applied by postgres.RunMigrations via
+	// inbox.ApplySchema).
+	inboxStore, err := inbox.NewStore(pgPool, consumeradapter.ConsumerName)
+	if err != nil {
+		return fmt.Errorf("inbox store: %w", err)
+	}
 
 	groupMappingService := service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, resolver, cache, catalogClient, metrics, logger, tracer)
 	groupMappingService.SetWriteConcurrency(cfg.WriteConcurrency)
@@ -254,7 +251,7 @@ func run() error {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	offboardingConsumer := consumeradapter.NewOffboardingConsumer(offboardingService, processedEvents, metrics, logger, tracer)
+	offboardingConsumer := consumeradapter.NewOffboardingConsumer(offboardingService, metrics, logger, tracer)
 	if len(cfg.StalePurgeOverrideEventIDs) > 0 {
 		offboardingConsumer.AllowStaleEvents(cfg.StalePurgeOverrideEventIDs)
 		logger.Warn("stale-purge override active", map[string]any{"event_ids": fmt.Sprint(cfg.StalePurgeOverrideEventIDs)})
@@ -266,7 +263,7 @@ func run() error {
 		MaxMessages: 10,
 		WaitSeconds: 20,
 		Logger:      logger,
-	}, offboardingConsumer.Handle,
+	}, offboardingConsumer.WithDedup(inboxStore),
 		consumeradapter.Options(cfg.ConsumerConcurrency, logger)...,
 	)
 	if err != nil {
@@ -307,7 +304,7 @@ func run() error {
 	})
 
 	group.Go(func() error {
-		runProcessedEventsCleanup(gctx, processedEvents, cfg.ProcessedEventsCleanupInterval, logger)
+		runProcessedEventsCleanup(gctx, inboxStore, cfg.ProcessedEventsCleanupInterval, logger)
 		return nil
 	})
 
@@ -345,7 +342,7 @@ func run() error {
 // before it becomes eligible for cleanup (LLD EVENTS section: 8 days),
 // matching the SQS DLQ's own message retention so a dedup record never
 // expires while a redelivery could still plausibly arrive. Applied at
-// CleanupExpired time as a batched-delete cutoff against processed_at, not
+// inbox.Store.Prune time as a batched-delete cutoff against processed_at, not
 // stored as a per-row expires_at.
 const processedEventRetention = 8 * 24 * time.Hour
 
@@ -365,9 +362,9 @@ const cleanupStartupJitterMax = time.Minute
 // with only the ticker, a pod that never lived a full interval (frequent
 // deploys, autoscaler scale-in) never swept at all, and the table grew
 // without bound.
-func runProcessedEventsCleanup(ctx context.Context, repo *postgres.ProcessedEventsRepository, interval time.Duration, logger port.Logger) {
+func runProcessedEventsCleanup(ctx context.Context, store *inbox.Store, interval time.Duration, logger port.Logger) {
 	sweep := func() {
-		deleted, err := repo.CleanupExpired(ctx, processedEventRetention)
+		deleted, err := store.Prune(ctx, processedEventRetention, 0)
 		if err != nil {
 			if ctx.Err() == nil {
 				logger.Error("processed_events cleanup failed", map[string]any{"error": err.Error()})

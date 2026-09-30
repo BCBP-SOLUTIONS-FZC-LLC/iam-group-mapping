@@ -184,7 +184,7 @@ resource "aws_sns_topic_subscription" "tenant_lifecycle_groupmap" {
   endpoint             = aws_sqs_queue.tenant_lifecycle_groupmap.arn
   raw_message_delivery = true
   # No MessageBody filter policy: Core publishes the event Glue-encoded
-  # (consumer.GlueDecoder strips a binary header), so the body is not plain
+  # (events.GlueDecodeCodec strips a binary header), so the body is not plain
   # JSON and a body filter would silently drop every purge. Other types are
   # acked as unknown (group_mapping_unknown_event_acknowledged_total); if
   # Core sets a message attribute for the type, a MessageAttributes-scoped

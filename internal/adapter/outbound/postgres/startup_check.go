@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 )
 
@@ -65,7 +63,7 @@ func VerifyRuntime(ctx context.Context, pool *pgcommon.Pool) error {
 		isolationOK                     bool
 	}
 	var tables []tableState
-	err := withPool(ctx, pool, func(tx pgx.Tx) error {
+	err := withPool(ctx, pool, func(tx pgcommon.Tx) error {
 		if err := tx.QueryRow(ctx, `
 			SELECT EXISTS (
 				SELECT 1 FROM pg_roles r

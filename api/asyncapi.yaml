@@ -107,7 +107,7 @@ info:
     configured, `data` arrives as a base64 string of
     `[0x03][0x00][16-byte schema version UUID]` + JSON with `dataschema`
     set, and platform-events decodes it *before* `Handle` runs — so the
-    consumer carries `GlueDecoder` (`events.WithConsumerCodec`), which
+    consumer carries `GlueDecodeCodec` (`events.WithConsumerCodec`), which
     strips the self-describing header with no Glue client, registry, or
     AWS permission. Without it every such message would fail decode and
     end in the DLQ with the cascade never run. It
@@ -286,7 +286,7 @@ components:
         Glue wire format (`[0x03][0x00][16-byte schema version UUID]` +
         JSON, no compression) and `dataschema` carries that version UUID.
         This service has no Glue client dependency (§7.4): its consumer's
-        GlueDecoder (`events.WithConsumerCodec`) strips the header locally
+        GlueDecodeCodec (`events.WithConsumerCodec`) strips the header locally
         before offboarding_consumer.go sees the envelope.
 
   messages:
@@ -319,7 +319,7 @@ components:
         # own, version, or register this schema. There is no Glue Schema
         # Registry integration here (no platform-schemagov, no GlueCodec):
         # a Glue-framed data field is header-stripped by the consumer's
-        # registry-free GlueDecoder, and offboarding_consumer.go reads the
+        # registry-free GlueDecodeCodec, and offboarding_consumer.go reads the
         # real platform-events events.Envelope[T] shape.
         # This block exists only to make our dependency on the PRODUCER's
         # schema shape explicit, since we have no tooling that would
@@ -432,7 +432,7 @@ components:
           description: >-
             Producer's Glue schema version UUID, set when the producer uses
             its Glue codec — then `data` is base64 Glue wire format, which
-            this consumer's GlueDecoder strips before Handle.
+            this consumer's GlueDecodeCodec strips before Handle.
         data:
           description: >-
             The producer populates this with `{tenant_id, actor_id}` (Core's

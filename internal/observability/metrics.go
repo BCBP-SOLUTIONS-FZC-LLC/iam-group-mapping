@@ -10,9 +10,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
-
 	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
 )
 
@@ -32,15 +29,14 @@ const (
 // registered by gincommon.ObservabilityMiddlewares (see router.go). This
 // type only holds business-level instruments gincommon has no API for.
 type Metrics struct {
-	writesTotal        *prometheus.CounterVec
-	resolutionCalls    *prometheus.CounterVec
-	offboardingCascade *prometheus.CounterVec
-	cacheHitRatio      *prometheus.GaugeVec
-	cacheRequests      *prometheus.CounterVec
-	unknownEvents      *prometheus.CounterVec
-	processedDupes     *prometheus.CounterVec
-	invalidationFails  prometheus.Counter
-	dbUp               prometheus.Gauge
+	writesTotal        *gincommon.CounterVec
+	resolutionCalls    *gincommon.CounterVec
+	offboardingCascade *gincommon.CounterVec
+	cacheHitRatio      *gincommon.GaugeVec
+	cacheRequests      *gincommon.CounterVec
+	unknownEvents      *gincommon.CounterVec
+	invalidationFails  gincommon.Counter
+	dbUp               gincommon.Gauge
 
 	// Two cache regions this service owns (LLD §6/§11.2): gm:departments
 	// (GM-4 write-time validity checks) and gm:mappings:{tenant}:local
@@ -72,14 +68,6 @@ const (
 	CacheKeyMappings    = "gm:mappings"
 )
 
-func gincommonLabels() prometheus.Labels {
-	labels := gincommon.MetricsConstLabels()
-	if len(labels) == 0 {
-		return nil
-	}
-	return labels
-}
-
 var (
 	registerOnce sync.Once
 	live         *Metrics
@@ -100,75 +88,45 @@ func NewMetrics() (*Metrics, error) {
 // NewMetricsOn builds and registers every group_mapping_* instrument onto
 // an isolated registerer. Tests that must not pollute the process-wide
 // gincommon registry use this; the composition root calls NewMetrics().
-func NewMetricsOn(reg prometheus.Registerer) (*Metrics, error) {
+func NewMetricsOn(reg gincommon.Registerer) (*Metrics, error) {
 	return newMetrics(reg)
 }
 
-func newMetrics(reg prometheus.Registerer) (*Metrics, error) {
-	labels := gincommonLabels()
-	m := &Metrics{
-		writesTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name:        "group_mapping_writes_total",
-			Help:        "Total reconcile writes, by mapping type and result",
-			ConstLabels: labels,
-		}, []string{"mapping_type", "result"}),
-		resolutionCalls: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name:        "group_mapping_resolution_calls_total",
-			Help:        "Total JIT group-resolution calls (GM-I1), by result",
-			ConstLabels: labels,
-		}, []string{"result"}),
-		offboardingCascade: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name:        "group_mapping_tenant_offboarding_cascade_total",
-			Help:        "Total tenant offboarding cascade deletions, by result",
-			ConstLabels: labels,
-		}, []string{"result"}),
-		cacheHitRatio: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name:        "group_mapping_cache_hit_ratio",
-			Help:        "Ratio of cache hits to total lookups since process start, by key (gm:departments, gm:mappings)",
-			ConstLabels: labels,
-		}, []string{"key"}),
-		cacheRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name:        "group_mapping_cache_requests_total",
-			Help:        "Cache lookups by key (gm:departments, gm:mappings) and result (hit, miss) — rate() this for a windowed hit ratio with a traffic guard",
-			ConstLabels: labels,
-		}, []string{"key", "result"}),
-		unknownEvents: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name:        "group_mapping_unknown_event_acknowledged_total",
-			Help:        "Inbound events silently acknowledged because no handler is wired for the type — sustained nonzero rate means a producer added a new type",
-			ConstLabels: labels,
-		}, []string{"consumer", "event_type"}),
-		processedDupes: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name:        "group_mapping_processed_events_duplicates_total",
-			Help:        "SQS redeliveries filtered by processed_events composite PK",
-			ConstLabels: labels,
-		}, []string{"consumer"}),
-		invalidationFails: prometheus.NewCounter(prometheus.CounterOpts{
-			Name:        "group_mapping_cache_invalidation_failures_total",
-			Help:        "Post-commit gm:mappings invalidations that failed after retry — admin reads for that tenant may be stale for up to the 120s TTL",
-			ConstLabels: labels,
-		}),
-		dbUp: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name:        "group_mapping_db_up",
-			Help:        "1 if the last readiness check reached Postgres (or found the pool busy), 0 if it failed",
-			ConstLabels: labels,
-		}),
-	}
-
-	collectors := []prometheus.Collector{
-		m.writesTotal,
-		m.resolutionCalls,
-		m.offboardingCascade,
-		m.cacheHitRatio,
-		m.cacheRequests,
-		m.unknownEvents,
-		m.processedDupes,
-		m.invalidationFails,
-		m.dbUp,
-	}
-	for _, c := range collectors {
-		if err := reg.Register(c); err != nil {
-			return nil, err
+func newMetrics(reg gincommon.Registerer) (*Metrics, error) {
+	// Every collector is built and registered by platform-gincommon, with
+	// its {service, version} const labels — this service never constructs
+	// a Prometheus collector itself.
+	m := &Metrics{}
+	var err error
+	counterVec := func(dst **gincommon.CounterVec, name, help string, labels ...string) {
+		if err == nil {
+			*dst, err = gincommon.NewCounterVec(reg, name, help, labels...)
 		}
+	}
+	counterVec(&m.writesTotal, "group_mapping_writes_total",
+		"Total reconcile writes, by mapping type and result", "mapping_type", "result")
+	counterVec(&m.resolutionCalls, "group_mapping_resolution_calls_total",
+		"Total JIT group-resolution calls (GM-I1), by result", "result")
+	counterVec(&m.offboardingCascade, "group_mapping_tenant_offboarding_cascade_total",
+		"Total tenant offboarding cascade deletions, by result", "result")
+	counterVec(&m.cacheRequests, "group_mapping_cache_requests_total",
+		"Cache lookups by key (gm:departments, gm:mappings) and result (hit, miss) — rate() this for a windowed hit ratio with a traffic guard", "key", "result")
+	counterVec(&m.unknownEvents, "group_mapping_unknown_event_acknowledged_total",
+		"Inbound events silently acknowledged because no handler is wired for the type — sustained nonzero rate means a producer added a new type", "consumer", "event_type")
+	if err == nil {
+		m.cacheHitRatio, err = gincommon.NewGaugeVec(reg, "group_mapping_cache_hit_ratio",
+			"Ratio of cache hits to total lookups since process start, by key (gm:departments, gm:mappings)", "key")
+	}
+	if err == nil {
+		m.invalidationFails, err = gincommon.NewCounter(reg, "group_mapping_cache_invalidation_failures_total",
+			"Post-commit gm:mappings invalidations that failed after retry — admin reads for that tenant may be stale for up to the 120s TTL")
+	}
+	if err == nil {
+		m.dbUp, err = gincommon.NewGauge(reg, "group_mapping_db_up",
+			"1 if the last real Postgres readiness ping succeeded, 0 if it failed")
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	// The offboarding cascade counters ARE pre-initialized at 0: purges are
@@ -287,16 +245,6 @@ func (m *Metrics) boundedEventType(eventType string) string {
 	return eventType
 }
 
-// RecordProcessedEventsDuplicate increments
-// group_mapping_processed_events_duplicates_total when a redelivery is
-// filtered by processed_events.
-func (m *Metrics) RecordProcessedEventsDuplicate(consumer string) {
-	if m == nil || m.processedDupes == nil {
-		return
-	}
-	m.processedDupes.WithLabelValues(consumer).Inc()
-}
-
 // RecordCacheInvalidationFailure increments
 // group_mapping_cache_invalidation_failures_total.
 func (m *Metrics) RecordCacheInvalidationFailure() {
@@ -318,13 +266,7 @@ func (m *Metrics) SetDBUp(up bool) {
 	m.dbUp.Set(v)
 }
 
-// MetricsHandler serves the Prometheus registry platform-gincommon
-// registers into (gincommon.MetricsRegisterer): gincommon's http_* metrics
-// plus every collector this service, platform-events and platform-pgcommon
-// registered there. gincommon v1.3.0 exposes no scrape handler of its own.
-func MetricsHandler() http.Handler {
-	if g, ok := gincommon.MetricsRegisterer().(prometheus.Gatherer); ok {
-		return promhttp.HandlerFor(g, promhttp.HandlerOpts{})
-	}
-	return promhttp.Handler()
-}
+// MetricsHandler serves gincommon's registry (gincommon.MetricsRegisterer):
+// gincommon's http_* metrics plus every collector this service,
+// platform-events and platform-pgcommon registered there.
+func MetricsHandler() http.Handler { return gincommon.MetricsHandler() }

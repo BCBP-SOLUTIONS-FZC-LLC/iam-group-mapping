@@ -157,7 +157,7 @@ func startConsumer(t *testing.T, endpoint, queueURL string, handler events.Handl
 }
 
 // A TenantMembershipsPurged published through iam-org-membership's Glue
-// codec reaches the handler (header stripped by GlueDecoder) and is deleted.
+// codec reaches the handler (header stripped by platform-events events.GlueDecodeCodec) and is deleted.
 // Without WithConsumerCodec, platform-events fails decode before Handle.
 func TestConsumer_GlueEncodedPurge_ReachesHandler(t *testing.T) {
 	if testing.Short() {

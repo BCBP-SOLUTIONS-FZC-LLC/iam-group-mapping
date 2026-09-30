@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/inbox"
 	"sort"
 	"testing"
 	"time"
@@ -715,136 +716,46 @@ func TestGroupDeptRepository_ReplaceMappings_InternalDelete_PermissionDeniedErro
 	})
 }
 
-func TestProcessedEventsRepository_IdempotencyLifecycle(t *testing.T) {
-	repo := postgres.NewProcessedEventsRepository(pgPool)
+// TestInboxStore_AsAppRole exercises platform-events' inbox ledger (the
+// processed_events dedup store this service's consumer uses) on the real
+// RLS-restricted app-role pool — proving 0001_init's grants on the
+// inbox-owned table — including retention pruning.
+func TestInboxStore_AsAppRole(t *testing.T) {
 	ctx := context.Background()
+	store, err := inbox.NewStore(pgPool, "offboarding_consumer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := inbox.NewStore(pgPool, "another_consumer")
+	if err != nil {
+		t.Fatal(err)
+	}
 	eventID := uuid.New()
 
-	processed, err := repo.IsProcessed(ctx, eventID)
-	if err != nil {
-		t.Fatalf("is processed: %v", err)
+	if seen, isErr := store.IsProcessed(ctx, eventID); isErr != nil || seen {
+		t.Fatalf("new event: seen=%v err=%v", seen, isErr)
 	}
-	if processed {
-		t.Fatal("expected new event to be unprocessed")
-	}
-
-	if markErr := repo.MarkProcessed(ctx, eventID); markErr != nil {
-		t.Fatalf("mark processed: %v", markErr)
-	}
-	// Marking twice must not error (ON CONFLICT DO NOTHING against the
-	// (event_id, consumer) primary key).
-	if markErr := repo.MarkProcessed(ctx, eventID); markErr != nil {
-		t.Fatalf("mark processed twice: %v", markErr)
-	}
-
-	processed, err = repo.IsProcessed(ctx, eventID)
-	if err != nil {
-		t.Fatalf("is processed after mark: %v", err)
-	}
-	if !processed {
-		t.Fatal("expected event to be processed after MarkProcessed")
-	}
-}
-
-func TestProcessedEventsRepository_IsProcessed_PermissionDeniedError(t *testing.T) {
-	// pgPool (group_mapping_app), not adminDB (superuser) — a superuser
-	// connection would never see the revoked grant take effect.
-	repo := postgres.NewProcessedEventsRepository(pgPool)
-	withRevokedPrivilege(t, "processed_events", "SELECT", func() {
-		if _, err := repo.IsProcessed(context.Background(), uuid.New()); err == nil {
-			t.Fatal("expected a permission-denied error")
+	for i := range 2 { // marking twice is a no-op
+		if markErr := store.MarkProcessed(ctx, eventID); markErr != nil {
+			t.Fatalf("mark %d: %v", i+1, markErr)
 		}
-	})
-}
-
-func TestProcessedEventsRepository_MarkProcessed_PermissionDeniedError(t *testing.T) {
-	repo := postgres.NewProcessedEventsRepository(pgPool)
-	withRevokedPrivilege(t, "processed_events", "INSERT", func() {
-		if err := repo.MarkProcessed(context.Background(), uuid.New()); err == nil {
-			t.Fatal("expected a permission-denied error")
-		}
-	})
-}
-
-func TestProcessedEventsRepository_CleanupExpired_PermissionDeniedError(t *testing.T) {
-	repo := postgres.NewProcessedEventsRepository(pgPool)
-	withRevokedPrivilege(t, "processed_events", "DELETE", func() {
-		if _, err := repo.CleanupExpired(context.Background(), 24*time.Hour); err == nil {
-			t.Fatal("expected a permission-denied error")
-		}
-	})
-}
-
-func TestProcessedEventsRepository_CleanupExpired(t *testing.T) {
-	repo := postgres.NewProcessedEventsRepository(pgPool)
-	ctx := context.Background()
-
-	// CleanupExpired now prunes by batched-delete against processed_at (no
-	// per-row expires_at anymore — MarkProcessed always stamps now()), so
-	// to exercise "already past retention" without waiting out a real TTL,
-	// backdate the row directly as the admin role (RLS-exempt, and this
-	// table carries no RLS policy anyway — see migrations/0006).
-	expired := uuid.New()
-	if err := repo.MarkProcessed(ctx, expired); err != nil {
-		t.Fatalf("mark expired: %v", err)
 	}
-	if err := testutil.Exec(ctx, adminDB, `UPDATE processed_events SET processed_at = now() - interval '2 days' WHERE event_id = $1`, expired); err != nil {
-		t.Fatalf("backdate expired row: %v", err)
+	if seen, _ := store.IsProcessed(ctx, eventID); !seen {
+		t.Fatal("expected the event to be recorded")
+	}
+	if seen, _ := other.IsProcessed(ctx, eventID); seen {
+		t.Fatal("consumers must dedup independently")
 	}
 
-	notExpired := uuid.New()
-	if err := repo.MarkProcessed(ctx, notExpired); err != nil {
-		t.Fatalf("mark not-yet-expired: %v", err)
+	// Retention: age the row past 8 days (as the superuser), prune as the app role.
+	if execErr := testutil.Exec(ctx, adminDB, `UPDATE processed_events SET processed_at = now() - interval '9 days' WHERE event_id = $1`, eventID); execErr != nil {
+		t.Fatal(execErr)
 	}
-
-	deleted, err := repo.CleanupExpired(ctx, 24*time.Hour)
-	if err != nil {
-		t.Fatalf("cleanup: %v", err)
+	deleted, err := store.Prune(ctx, 8*24*time.Hour, 0)
+	if err != nil || deleted < 1 {
+		t.Fatalf("prune: deleted=%d err=%v", deleted, err)
 	}
-	if deleted < 1 {
-		t.Fatalf("expected at least 1 row deleted, got %d", deleted)
-	}
-
-	if processed, err := repo.IsProcessed(ctx, expired); err != nil || processed {
-		t.Fatalf("expected the expired event to have been cleaned up, got processed=%v err=%v", processed, err)
-	}
-	if processed, err := repo.IsProcessed(ctx, notExpired); err != nil || !processed {
-		t.Fatalf("expected the not-yet-expired event to remain, got processed=%v err=%v", processed, err)
-	}
-}
-
-// TestProcessedEventsRepository_CleanupExpired_HonorsSubDayPrecision guards
-// against retention being floored to whole-day granularity: previously a
-// sub-day retention (e.g. 90 minutes) deleted nothing until a full day had
-// passed, silently more lenient than requested.
-func TestProcessedEventsRepository_CleanupExpired_HonorsSubDayPrecision(t *testing.T) {
-	repo := postgres.NewProcessedEventsRepository(pgPool)
-	ctx := context.Background()
-
-	pastRetention := uuid.New()
-	if err := repo.MarkProcessed(ctx, pastRetention); err != nil {
-		t.Fatalf("mark past-retention: %v", err)
-	}
-	if err := testutil.Exec(ctx, adminDB, `UPDATE processed_events SET processed_at = now() - interval '100 minutes' WHERE event_id = $1`, pastRetention); err != nil {
-		t.Fatalf("backdate past-retention row: %v", err)
-	}
-
-	withinRetention := uuid.New()
-	if err := repo.MarkProcessed(ctx, withinRetention); err != nil {
-		t.Fatalf("mark within-retention: %v", err)
-	}
-	if err := testutil.Exec(ctx, adminDB, `UPDATE processed_events SET processed_at = now() - interval '80 minutes' WHERE event_id = $1`, withinRetention); err != nil {
-		t.Fatalf("backdate within-retention row: %v", err)
-	}
-
-	if _, err := repo.CleanupExpired(ctx, 90*time.Minute); err != nil {
-		t.Fatalf("cleanup: %v", err)
-	}
-
-	if processed, err := repo.IsProcessed(ctx, pastRetention); err != nil || processed {
-		t.Fatalf("expected the 100-minute-old event (past a 90-minute retention) to be cleaned up, got processed=%v err=%v", processed, err)
-	}
-	if processed, err := repo.IsProcessed(ctx, withinRetention); err != nil || !processed {
-		t.Fatalf("expected the 80-minute-old event (within a 90-minute retention) to remain, got processed=%v err=%v", processed, err)
+	if seen, _ := store.IsProcessed(ctx, eventID); seen {
+		t.Fatal("expected the expired record pruned")
 	}
 }

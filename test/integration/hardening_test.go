@@ -10,15 +10,12 @@ package integration
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 
@@ -79,8 +76,7 @@ func TestUniqueIndex_CaseVariantsRejected(t *testing.T) {
 		`INSERT INTO group_dept_mappings (tenant_id, keycloak_group_name, group_key, department_id) VALUES ('%[1]s', 'Admins', 'admins', '%[2]s'), ('%[1]s', 'admins', 'admins', '%[2]s')`,
 	} {
 		err := testutil.Exec(ctx, adminDB, fmt.Sprintf(stmt, tenantID, uuid.New()))
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+		if !pgcommon.IsUniqueViolation(err) {
 			t.Fatalf("expected unique_violation for %q, got %v", stmt, err)
 		}
 	}
@@ -108,21 +104,31 @@ func TestReplaceMappings_ReconcileWithCaseVariantDesiredIsSingleRow(t *testing.T
 }
 
 // TestTxTimeouts_LockTimeoutApplied verifies the per-transaction
-// lock_timeout (SET LOCAL semantics, honored on the real DATABASE_URL-style
-// app pool) bounds a PUT stuck behind another writer's reconcile lock, and
+// lock_timeout (pgcommon.Config.LockTimeout, applied by pgcommon's RunInTx
+// with SET LOCAL semantics) bounds a PUT stuck behind another writer's reconcile lock, and
 // that the timeout surfaces as mapping_conflict rather than a 500.
 func TestTxTimeouts_LockTimeoutApplied(t *testing.T) {
-	postgres.SetTxTimeouts(postgres.DefaultStatementTimeout, 200*time.Millisecond)
-	t.Cleanup(func() { postgres.SetTxTimeouts(postgres.DefaultStatementTimeout, postgres.DefaultLockTimeout) })
-
 	ctx := context.Background()
+	// pgcommon applies the pool's lock_timeout to every transaction.
+	shortLockPool, err := pgcommon.NewPool(ctx, pgcommon.Config{
+		DSN:              appDSN,
+		GUCProvider:      pgcommon.GUCSetFromContext,
+		PGBouncerMode:    true,
+		StatementTimeout: 5 * time.Second,
+		LockTimeout:      200 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("pool: %v", err)
+	}
+	defer shortLockPool.Close()
+
 	tenantID := uuid.New()
 	locked, release := make(chan struct{}), make(chan struct{})
 	holderDone := make(chan error, 1)
 	go func() {
-		holderDone <- pgcommon.RunInTx(ctx, adminDB, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "group_dept_role_mappings:"+tenantID.String()); err != nil {
-				return err
+		holderDone <- pgcommon.RunInTx(ctx, adminDB, pgcommon.TxOptions{}, func(ctx context.Context, tx pgcommon.Tx) error {
+			if _, lockErr := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "group_dept_role_mappings:"+tenantID.String()); lockErr != nil {
+				return lockErr
 			}
 			close(locked)
 			<-release
@@ -132,7 +138,7 @@ func TestTxTimeouts_LockTimeoutApplied(t *testing.T) {
 	<-locked
 
 	start := time.Now()
-	_, _, err := postgres.NewGroupDeptRoleRepository(pgPool).ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{{KeycloakGroupName: "g", RoleCode: domain.Reviewer}})
+	_, _, err = postgres.NewGroupDeptRoleRepository(shortLockPool).ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{{KeycloakGroupName: "g", RoleCode: domain.Reviewer}})
 	close(release)
 	if holderErr := <-holderDone; holderErr != nil {
 		t.Fatalf("lock holder: %v", holderErr)

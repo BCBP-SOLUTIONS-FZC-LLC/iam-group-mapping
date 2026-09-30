@@ -13,7 +13,6 @@ import (
 	"time"
 
 	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
-	"github.com/jackc/pgx/v5"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 
@@ -108,7 +107,7 @@ func NewPool(ctx context.Context, dsn string) (*pgcommon.Pool, error) {
 // Exec runs sql on pool inside pgcommon.RunInTx so test seed/verify SQL
 // never opens a raw pgxpool.
 func Exec(ctx context.Context, pool *pgcommon.Pool, sql string, args ...any) error {
-	return pgcommon.RunInTx(ctx, pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+	return pgcommon.RunInTx(ctx, pool, pgcommon.TxOptions{}, func(ctx context.Context, tx pgcommon.Tx) error {
 		_, err := tx.Exec(ctx, sql, args...)
 		return err
 	})
@@ -116,7 +115,7 @@ func Exec(ctx context.Context, pool *pgcommon.Pool, sql string, args ...any) err
 
 // QueryRowScan runs query on pool inside pgcommon.RunInTx and scans into dest.
 func QueryRowScan(ctx context.Context, pool *pgcommon.Pool, dest []any, query string, args ...any) error {
-	return pgcommon.RunInTx(ctx, pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+	return pgcommon.RunInTx(ctx, pool, pgcommon.TxOptions{}, func(ctx context.Context, tx pgcommon.Tx) error {
 		return tx.QueryRow(ctx, query, args...).Scan(dest...)
 	})
 }

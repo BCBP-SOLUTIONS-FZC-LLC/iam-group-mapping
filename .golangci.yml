@@ -35,29 +35,73 @@ linters:
     - unparam
     - unused
   settings:
-    # Logs, metrics and traces go through platform-gincommon only. The single
-    # exception is internal/observability — the facade over what gincommon
-    # installs (logger, TracerProvider/propagator, metrics registerer) for
-    # the APIs gincommon v1.3.0 does not expose. Tests may use the SDKs
-    # directly (isolated registries, no-op tracers).
+    # Logs, metrics and traces go through platform-gincommon only — no
+    # exceptions in production code. gincommon provides the logger
+    # (pkg/logger), tracing (NewTracer, SpanTraceID, RecordSpanError,
+    # InjectTraceContext, NewSpanTracer) and metrics (NewCounterVec/...,
+    # MetricsRegisterer, MetricsHandler); internal/observability only
+    # forwards to it. Tests may use the SDKs directly (isolated registries,
+    # span recorders).
     depguard:
       rules:
         observability-through-gincommon:
           files:
             - "$all"
             - "!$test"
-            - "!**/internal/observability/**"
           deny:
             - pkg: go.opentelemetry.io
-              desc: "tracing goes through platform-gincommon — use internal/observability (NewTracer, InjectTraceContext, RecordSpanError)"
+              desc: "tracing goes through platform-gincommon (gincommon.NewTracer / observability.NewTracer, InjectTraceContext, RecordSpanError)"
             - pkg: github.com/prometheus
-              desc: "metrics go through platform-gincommon's registerer — use internal/observability"
+              desc: "metrics go through platform-gincommon (gincommon.NewCounterVec/NewGauge..., MetricsHandler)"
             - pkg: log/slog
               desc: "logs go through platform-gincommon's logger (port.Logger / observability.SlogStyleLogger)"
             - pkg: go.uber.org/zap
               desc: "logs go through platform-gincommon's logger (port.Logger / observability.SlogStyleLogger)"
             - pkg: log$
               desc: "logs go through platform-gincommon's logger (port.Logger / observability.SlogStyleLogger)"
+        # Every database connection, configuration and operation goes through
+        # platform-pgcommon: pools (NewPool, ConfigFromEnv,
+        # MigrationDSNFromEnv), transactions (RunInTx / RunInTxWithRetryOpts
+        # with pgcommon.Tx / Rows / TxOptions), per-transaction timeouts
+        # (Config.StatementTimeout / LockTimeout), GUC/RLS binding, migrations
+        # (pkg/migrate), metrics and error classification (pgcommon.Is*).
+        database-through-pgcommon:
+          files:
+            - "$all"
+            - "!$test"
+          deny:
+            - pkg: github.com/jackc
+              desc: "database access goes through platform-pgcommon (pgcommon.Tx/Rows/TxOptions, RunInTx, NewPool, pgcommon.Is* error helpers)"
+        # Every event, outbox and processed-message dedup goes through
+        # platform-events: consuming (events.NewSQSConsumer), decoding
+        # (events.GlueDecodeCodec), dedup (inbox.Store / inbox.Handler,
+        # schema via inbox.ApplySchema), and — should this service ever
+        # publish — events.Publisher + pkg/outbox. No direct AWS messaging
+        # SDK use, in production or tests.
+        events-through-platform-events:
+          files:
+            - "$all"
+          deny:
+            - pkg: github.com/aws/aws-sdk-go-v2/service/sqs
+              desc: "consume through platform-events (events.NewSQSConsumer, inbox.Handler)"
+            - pkg: github.com/aws/aws-sdk-go-v2/service/sns
+              desc: "publish through platform-events (events.Publisher / pkg/outbox)"
+            - pkg: github.com/aws/aws-sdk-go-v2/service/eventbridge
+              desc: "publish through platform-events (events.Publisher / pkg/outbox)"
+        # Tests connect and query through pgcommon too (NewPool, RunInTx,
+        # Pool.WithConn with pgcommon.Conn for statements outside a
+        # transaction). Only driver-error FIXTURES may be built directly
+        # (pgconn.PgError, puddle.ErrClosedPool) to exercise wrapConnErr.
+        database-through-pgcommon-tests:
+          files:
+            - "$test"
+          deny:
+            - pkg: github.com/jackc/pgx/v5$
+              desc: "tests access the database through platform-pgcommon (pgcommon.NewPool/RunInTx/Pool.WithConn, pgcommon.Tx/Conn/ErrNoRows)"
+            - pkg: github.com/jackc/pgx/v5/pgxpool
+              desc: "tests access the database through platform-pgcommon (pgcommon.NewPool, pgcommon.Conn)"
+            - pkg: github.com/jackc/pgerrcode
+              desc: "classify errors with pgcommon.Is* / pgcommon.SQLState"
     errcheck:
       check-type-assertions: true
       check-blank: true

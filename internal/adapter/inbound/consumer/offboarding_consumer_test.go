@@ -26,7 +26,7 @@ func (f *fakeOffboardingService) HandleTenantOffboarded(_ context.Context, tenan
 	return f.err
 }
 
-// fakeIdempotencyStore is an in-memory port.IdempotencyStore.
+// fakeIdempotencyStore is an in-memory platform-events inbox.Ledger.
 type fakeIdempotencyStore struct {
 	processed    map[uuid.UUID]bool
 	markErr      error
@@ -54,9 +54,23 @@ func (f *fakeIdempotencyStore) MarkProcessed(_ context.Context, eventID uuid.UUI
 	return nil
 }
 
-func newTestConsumer(svc *fakeOffboardingService, store *fakeIdempotencyStore) *consumer.OffboardingConsumer {
+func (f *fakeIdempotencyStore) Consumer() string { return consumer.ConsumerName }
+
+// testConsumer is the consumer as production wires it: Handle wrapped by
+// platform-events' inbox dedup (WithDedup) over the fake ledger.
+type testConsumer struct {
+	*consumer.OffboardingConsumer
+	handle events.Handler
+}
+
+func (tc testConsumer) Handle(ctx context.Context, env events.Envelope[json.RawMessage]) error {
+	return tc.handle(ctx, env)
+}
+
+func newTestConsumer(svc *fakeOffboardingService, store *fakeIdempotencyStore) testConsumer {
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	return consumer.NewOffboardingConsumer(svc, store, nil, nil, tracer)
+	c := consumer.NewOffboardingConsumer(svc, nil, nil, tracer)
+	return testConsumer{OffboardingConsumer: c, handle: c.WithDedup(store)}
 }
 
 // envelope builds a platform-events Envelope carrying only the fields
@@ -232,8 +246,10 @@ func TestHandle_UnknownEventType_AcknowledgedAndDeduped(t *testing.T) {
 	if len(svc.calls) != 0 {
 		t.Fatalf("expected redelivery of an unknown type not to run the cascade, got %d calls", len(svc.calls))
 	}
-	if store.markCalls != 2 {
-		t.Fatalf("expected MarkProcessed on both deliveries (second is ON CONFLICT no-op), got %d", store.markCalls)
+	// The inbox dedups the redelivery before Handle runs, so the ID is
+	// recorded exactly once.
+	if store.markCalls != 1 {
+		t.Fatalf("expected the redelivery deduped by the inbox (one MarkProcessed), got %d", store.markCalls)
 	}
 }
 
