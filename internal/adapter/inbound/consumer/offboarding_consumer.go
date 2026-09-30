@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"go.opentelemetry.io/otel/trace"
 
 	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
@@ -52,8 +51,8 @@ type OffboardingConsumer struct {
 	service     port.TenantOffboardingService
 	idempotency port.IdempotencyStore
 	metrics     *observability.Metrics
-	logger      port.SlogStyleLogger
-	tracer      trace.Tracer
+	logger      observability.SlogStyleLogger
+	tracer      observability.Tracer
 
 	// staleOverrides are event ids an operator has confirmed may be applied
 	// despite being older than maxEventAge (see AllowStaleEvents).
@@ -78,13 +77,13 @@ func NewOffboardingConsumer(
 	idempotency port.IdempotencyStore,
 	metrics *observability.Metrics,
 	logger port.Logger,
-	tracer trace.Tracer,
+	tracer observability.Tracer,
 ) *OffboardingConsumer {
 	return &OffboardingConsumer{
 		service:     service,
 		idempotency: idempotency,
 		metrics:     metrics,
-		logger:      port.NewSlogStyleLogger(logger),
+		logger:      observability.NewSlogStyleLogger(logger),
 		tracer:      tracer,
 	}
 }

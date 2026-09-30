@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
@@ -31,8 +30,8 @@ type GroupMappingService struct {
 	cache          port.Cache
 	catalog        port.CatalogClient
 	metrics        *observability.Metrics
-	logger         port.SlogStyleLogger
-	tracer         trace.Tracer
+	logger         observability.SlogStyleLogger
+	tracer         observability.Tracer
 
 	// writeSlots bounds concurrent tenant-admin writes per process. Each
 	// write holds a pooled connection for its whole reconcile — and while
@@ -63,7 +62,7 @@ func NewGroupMappingService(
 	catalog port.CatalogClient,
 	metrics *observability.Metrics,
 	logger port.Logger,
-	tracer trace.Tracer,
+	tracer observability.Tracer,
 ) *GroupMappingService {
 	return &GroupMappingService{
 		deptRoleRepo:   deptRoleRepo,
@@ -73,7 +72,7 @@ func NewGroupMappingService(
 		cache:          cache,
 		catalog:        catalog,
 		metrics:        metrics,
-		logger:         port.NewSlogStyleLogger(logger),
+		logger:         observability.NewSlogStyleLogger(logger),
 		tracer:         tracer,
 		writeSlots:     make(chan struct{}, DefaultWriteConcurrency),
 	}
@@ -486,7 +485,7 @@ func (s *GroupMappingService) invalidateMappingsCache(ctx context.Context, tenan
 // invalidateMappings is the shared post-commit fence (writes and the
 // offboarding cascade): detached from request/message cancellation, one
 // retry, and a counted, logged final failure.
-func invalidateMappings(ctx context.Context, cache port.Cache, metrics *observability.Metrics, logger port.SlogStyleLogger, tenantID uuid.UUID) {
+func invalidateMappings(ctx context.Context, cache port.Cache, metrics *observability.Metrics, logger observability.SlogStyleLogger, tenantID uuid.UUID) {
 	detached := context.WithoutCancel(ctx)
 	var err error
 	for attempt := 0; attempt < 2; attempt++ {

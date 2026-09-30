@@ -6,10 +6,12 @@ package observability
 
 import (
 	"context"
+	"net/http"
 	"sync"
 	"sync/atomic"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
 )
@@ -314,4 +316,15 @@ func (m *Metrics) SetDBUp(up bool) {
 		v = 1
 	}
 	m.dbUp.Set(v)
+}
+
+// MetricsHandler serves the Prometheus registry platform-gincommon
+// registers into (gincommon.MetricsRegisterer): gincommon's http_* metrics
+// plus every collector this service, platform-events and platform-pgcommon
+// registered there. gincommon v1.3.0 exposes no scrape handler of its own.
+func MetricsHandler() http.Handler {
+	if g, ok := gincommon.MetricsRegisterer().(prometheus.Gatherer); ok {
+		return promhttp.HandlerFor(g, promhttp.HandlerOpts{})
+	}
+	return promhttp.Handler()
 }

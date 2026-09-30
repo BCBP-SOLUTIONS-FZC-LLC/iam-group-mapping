@@ -448,7 +448,7 @@ See [`.env.example`](.env.example) for the full, current list with local-dev def
 
 ### Tracing and logs
 
-`gincommon.InitTracing` (`cmd/group-mapping/telemetry.go`), gated on `OTEL_EXPORTER_OTLP_ENDPOINT`, plus a `db.query` span per query via `pgcommon.Config.Tracer` (`postgres.NewOTelTracer`). Structured Zap logs never carry a credential or GUC value — only identifiers (`trace_id`, `request_id`, `tenant_id`, `user_id`).
+`gincommon.InitTracing` (`cmd/group-mapping/telemetry.go`), gated on `OTEL_EXPORTER_OTLP_ENDPOINT`, plus a `db.query` span per query via `pgcommon.Config.Tracer` (`observability.NewPgTracer`). Logs, metrics and traces all go through platform-gincommon: `internal/observability` is the only package allowed to import OpenTelemetry, Prometheus, `log/slog` or Zap (golangci `depguard` enforces it). Structured Zap logs never carry a credential or GUC value — only identifiers (`trace_id`, `request_id`, `tenant_id`, `user_id`).
 
 ## Deployment
 

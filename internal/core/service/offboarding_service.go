@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
-	"go.opentelemetry.io/otel/trace"
 
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
 	"github.com/bcbp/group-mapping-jit-config/internal/observability"
@@ -21,8 +20,8 @@ type OffboardingService struct {
 	deptRepo       port.GroupDeptRepository
 	cache          port.Cache
 	metrics        *observability.Metrics
-	logger         port.SlogStyleLogger
-	tracer         trace.Tracer
+	logger         observability.SlogStyleLogger
+	tracer         observability.Tracer
 }
 
 var _ port.TenantOffboardingService = (*OffboardingService)(nil)
@@ -37,7 +36,7 @@ func NewOffboardingService(
 	cache port.Cache,
 	metrics *observability.Metrics,
 	logger port.Logger,
-	tracer trace.Tracer,
+	tracer observability.Tracer,
 ) *OffboardingService {
 	return &OffboardingService{
 		deptRoleRepo:   deptRoleRepo,
@@ -45,7 +44,7 @@ func NewOffboardingService(
 		deptRepo:       deptRepo,
 		cache:          cache,
 		metrics:        metrics,
-		logger:         port.NewSlogStyleLogger(logger),
+		logger:         observability.NewSlogStyleLogger(logger),
 		tracer:         tracer,
 	}
 }

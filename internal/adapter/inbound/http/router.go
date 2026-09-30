@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
-	"go.opentelemetry.io/otel/trace"
 
 	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
@@ -21,6 +20,7 @@ import (
 	// Regenerate this package with `make swag` after changing any handler's
 	// `// @…` annotations or cmd/group-mapping/swagger_info.go.
 	_ "github.com/bcbp/group-mapping-jit-config/docs/swagger"
+	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
 
 // serviceName is the OTel tracer scope and Prometheus "service" const label
@@ -259,7 +259,7 @@ func NewRouter(
 	cache Pinger,
 	catalog Pinger,
 	logger port.Logger,
-	tracer trace.Tracer,
+	tracer observability.Tracer,
 	buildVersion string,
 	docs DocsConfig,
 ) *Router {
@@ -267,7 +267,7 @@ func NewRouter(
 	engine := newEngine(logger, buildVersion)
 	internalEngine := newEngine(logger, buildVersion)
 
-	h := &handlers{svc: svc, tracer: tracer, logger: port.NewSlogStyleLogger(logger)}
+	h := &handlers{svc: svc, tracer: tracer, logger: observability.NewSlogStyleLogger(logger)}
 	hc := &healthHandlers{postgres: postgres, cache: cache, catalog: catalog}
 
 	public := engine.Group("/api/v1/tenants/:id/group-mappings")

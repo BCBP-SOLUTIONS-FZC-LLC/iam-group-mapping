@@ -6,11 +6,10 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"go.opentelemetry.io/otel/codes"
-	"go.opentelemetry.io/otel/trace"
 
 	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
 
 // statusClientClosedRequest is the non-standard 499 status reported for a
@@ -64,9 +63,7 @@ func (h *handlers) respondDomainError(c *gin.Context, err error) {
 		code, ok = domain.ErrCodeTimeout, true
 	}
 	if !ok {
-		span := trace.SpanFromContext(ctx)
-		span.RecordError(err)
-		span.SetStatus(codes.Error, "internal_server_error")
+		observability.RecordSpanError(ctx, err, "internal_server_error")
 		_ = c.Error(err) //nolint:errcheck // c.Error returns its argument; attached for gin's error chain
 		h.logger.ErrorContext(ctx, "request failed with an unclassified error", "route", c.FullPath(), "error", err.Error())
 		respondError(c, http.StatusInternalServerError, domain.ErrCodeInternal)

@@ -125,6 +125,16 @@ everything to date lives here under `[Unreleased]`.
 - `preStop` lifecycle hook in the Helm `deployment.yaml`.
 
 ### Changed
+- Logs, metrics and traces go through platform-gincommon only:
+  `internal/observability` is the single facade over what gincommon installs
+  (logger, TracerProvider/propagator, metrics registerer), and golangci
+  `depguard` fails CI on any other direct OpenTelemetry / Prometheus /
+  `log/slog` / Zap import. `SlogStyleLogger` moved from `port` to
+  `observability` and falls back to a gincommon logger instead of
+  `log/slog`; `main()`'s fatal exit logs through gincommon; `/metrics` serves
+  gincommon's registry; the pgcommon tracer is `observability.NewPgTracer`
+  (`postgres/otel_tracer.go` removed). Outbound adapters may now import
+  `observability` (arch-lint).
 - `group_mapping_writes_total{result}` distinguishes `rejected` (4xx) from
   `error` (5xx); the write SLO counts server-side errors only, with
   multi-window burn rates (1h/5m, 6h/30m) and a minimum-traffic floor.

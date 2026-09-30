@@ -10,7 +10,7 @@ pgCfg.DSN = postgres.DSNFromEnv()
 pgCfg.GUCProvider = pgcommon.GUCSetFromContext
 pgCfg.PGBouncerMode = true  // forced; library default is false — loadConfig rejects PG_BOUNCER_MODE=false
 pgCfg.Logger = postgres.NewLoggerAdapter(logger)  // pgcommon v1.2.0+ domain.Logger — see below
-pgCfg.Tracer = postgres.NewOTelTracer(ginCfg.ServiceName)  // otel_tracer.go — db.query spans on gincommon's global TracerProvider
+pgCfg.Tracer = observability.NewPgTracer(ginCfg.ServiceName)  // db.query spans on gincommon's TracerProvider (internal/observability/tracing.go)
 pgcommon.NewPool(ctx, pgCfg)
 ```
 `PGBouncerMode: true` forces `platform-pgcommon` to bind RLS GUCs **transaction-locally** (`set_config(..., true)`), never session-wide, so a pooled physical connection can never leak one tenant's GUC into the next transaction — the RLS test suite depends on this. An explicit `PG_BOUNCER_MODE=false` (or any value `strconv.ParseBool` rejects) fails startup in `cmd/group-mapping/config.go`, rather than being silently overridden. `MaxConns`/`MinConns`/`SlowQueryThreshold` are no longer hardcoded here; they come from `ConfigFromEnv()`'s `PG_MAX_CONNS`/`PG_MIN_CONNS`/`PG_SLOW_QUERY_THRESHOLD` env vars, defaulting to the same values (10/2/200ms) this service previously hardcoded.

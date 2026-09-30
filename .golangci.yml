@@ -17,6 +17,7 @@ linters:
   default: none
   enable:
     - bodyclose
+    - depguard
     - contextcheck
     - errcheck
     - exhaustive
@@ -34,6 +35,29 @@ linters:
     - unparam
     - unused
   settings:
+    # Logs, metrics and traces go through platform-gincommon only. The single
+    # exception is internal/observability — the facade over what gincommon
+    # installs (logger, TracerProvider/propagator, metrics registerer) for
+    # the APIs gincommon v1.3.0 does not expose. Tests may use the SDKs
+    # directly (isolated registries, no-op tracers).
+    depguard:
+      rules:
+        observability-through-gincommon:
+          files:
+            - "$all"
+            - "!$test"
+            - "!**/internal/observability/**"
+          deny:
+            - pkg: go.opentelemetry.io
+              desc: "tracing goes through platform-gincommon — use internal/observability (NewTracer, InjectTraceContext, RecordSpanError)"
+            - pkg: github.com/prometheus
+              desc: "metrics go through platform-gincommon's registerer — use internal/observability"
+            - pkg: log/slog
+              desc: "logs go through platform-gincommon's logger (port.Logger / observability.SlogStyleLogger)"
+            - pkg: go.uber.org/zap
+              desc: "logs go through platform-gincommon's logger (port.Logger / observability.SlogStyleLogger)"
+            - pkg: log$
+              desc: "logs go through platform-gincommon's logger (port.Logger / observability.SlogStyleLogger)"
     errcheck:
       check-type-assertions: true
       check-blank: true

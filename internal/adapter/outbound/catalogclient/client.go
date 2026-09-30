@@ -16,13 +16,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/propagation"
-	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
+	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
 
 // Client implements port.CatalogClient over HTTP.
@@ -31,8 +29,8 @@ type Client struct {
 	httpClient *http.Client
 	cache      port.Cache
 	metrics    port.MetricsRecorder
-	logger     port.SlogStyleLogger
-	tracer     trace.Tracer
+	logger     observability.SlogStyleLogger
+	tracer     observability.Tracer
 
 	// fetches collapses concurrent Catalog fetches (a cold cache under a
 	// burst of GM-4 writes) into one request.
@@ -62,7 +60,7 @@ var _ port.CatalogClient = (*Client)(nil)
 // NewClient builds a Client. If httpClient is nil, a client with a 5s
 // timeout is used. logger is the shared gincommon-backed Logger built
 // once in main() — see service.NewGroupMappingService's doc comment.
-func NewClient(baseURL string, httpClient *http.Client, cache port.Cache, metrics port.MetricsRecorder, logger port.Logger, tracer trace.Tracer) *Client {
+func NewClient(baseURL string, httpClient *http.Client, cache port.Cache, metrics port.MetricsRecorder, logger port.Logger, tracer observability.Tracer) *Client {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 5 * time.Second}
 	}
@@ -71,7 +69,7 @@ func NewClient(baseURL string, httpClient *http.Client, cache port.Cache, metric
 		httpClient: httpClient,
 		cache:      cache,
 		metrics:    metrics,
-		logger:     port.NewSlogStyleLogger(logger),
+		logger:     observability.NewSlogStyleLogger(logger),
 		tracer:     tracer,
 	}
 }
@@ -110,7 +108,7 @@ func setInternalHeaders(req *http.Request) {
 // platform-gincommon's PropagateHeaders uses, adapted here since this call
 // site has no *gin.Context to read identity headers back from.
 func injectTraceContext(ctx context.Context, req *http.Request) {
-	otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(req.Header))
+	observability.InjectTraceContext(ctx, req.Header)
 }
 
 type departmentDTO struct {

@@ -3,17 +3,17 @@ package http
 import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"go.opentelemetry.io/otel/trace"
 
 	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
+	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
 
 type handlers struct {
 	svc    port.GroupMappingService
-	tracer trace.Tracer
-	logger port.SlogStyleLogger
+	tracer observability.Tracer
+	logger observability.SlogStyleLogger
 }
 
 // actorFrom builds the domain.Actor for a write from the gateway-verified

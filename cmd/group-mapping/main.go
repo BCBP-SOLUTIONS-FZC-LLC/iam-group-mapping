@@ -10,7 +10,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -23,7 +22,6 @@ import (
 	gincommonlogger "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/logger"
 	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
 	pgmetrics "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgmetrics"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"golang.org/x/sync/errgroup"
 
 	httpadapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/http"
@@ -43,7 +41,9 @@ var buildVersion = "dev"
 
 func main() {
 	if err := run(); err != nil {
-		slog.Error("group-mapping exited with error", "error", err.Error())
+		// Through gincommon's logger even when run() failed before building
+		// its own (a config error): never a second logging stack.
+		observability.ReportFatal("group-mapping exited with error", err)
 		os.Exit(1)
 	}
 }
@@ -136,7 +136,7 @@ func run() error {
 	// db.query spans export through the TracerProvider
 	// gincommon.InitTracingFromEnv installed above — same OTLP pipeline as
 	// HTTP spans from ObservabilityMiddlewares.
-	pgCfg.Tracer = postgres.NewOTelTracer(ginCfg.ServiceName)
+	pgCfg.Tracer = observability.NewPgTracer(ginCfg.ServiceName)
 
 	// Migrations MUST run before pgcommon.NewPool below opens the app pool:
 	// the migration creates the runtime group_mapping_app role if it is
@@ -243,7 +243,9 @@ func run() error {
 	}
 
 	metricsMux := http.NewServeMux()
-	metricsMux.Handle("/metrics", promhttp.Handler())
+	// gincommon's registry (gincommon.MetricsRegisterer): http_* plus every
+	// business / events / pgcommon collector registered onto it.
+	metricsMux.Handle("/metrics", observability.MetricsHandler())
 	metricsServer := &http.Server{
 		Addr:              ":" + cfg.MetricsPort,
 		Handler:           metricsMux,

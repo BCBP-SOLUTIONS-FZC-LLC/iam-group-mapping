@@ -1,11 +1,9 @@
 package main
 
 import (
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/trace"
-
 	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
+	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
 
 const serviceName = "group-mapping-jit-config"
@@ -50,12 +48,12 @@ func gincommonConfig(logger port.Logger) gincommon.Config {
 //     pgcommon metrics land on MetricsRegisterer with matching
 //     {service, version} const labels. NewRouter applies the same
 //     middleware slice; gincommon's metrics.Init is sync.Once.
-func setupTelemetry(logger port.Logger) (gincommon.Config, trace.Tracer, func()) {
-	cfg := gincommonConfig(logger)
+func setupTelemetry(logger port.Logger) (cfg gincommon.Config, tracer observability.Tracer, shutdown func()) {
+	cfg = gincommonConfig(logger)
 	endpoint := getEnv("OTEL_EXPORTER_OTLP_ENDPOINT", "localhost:4317")
 	shutdownTracing := gincommon.InitTracing(cfg.ServiceName, cfg.BuildVersion, endpoint)
 	_ = gincommon.ObservabilityMiddlewares(cfg)
-	return cfg, otel.Tracer(cfg.ServiceName), func() {
+	return cfg, observability.NewTracer(cfg.ServiceName), func() {
 		shutdownTracing()
 		if err := gincommon.Shutdown(logger); err != nil {
 			logger.Error("logger/tracer flush error", map[string]any{"error": err.Error()})

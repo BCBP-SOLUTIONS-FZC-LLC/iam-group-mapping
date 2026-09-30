@@ -38,7 +38,7 @@ func skipDuplicate(ctx context.Context, store port.IdempotencyStore, metrics *ob
 // path: an event type with no wired handler is logged, counted, and
 // recorded in processed_events so redelivery does not storm the same
 // unknown type.
-func ackUnknown(ctx context.Context, store port.IdempotencyStore, metrics *observability.Metrics, log port.SlogStyleLogger, env events.Envelope[json.RawMessage]) error {
+func ackUnknown(ctx context.Context, store port.IdempotencyStore, metrics *observability.Metrics, log observability.SlogStyleLogger, env events.Envelope[json.RawMessage]) error {
 	eventID, err := uuid.Parse(env.ID)
 	if err != nil || eventID == uuid.Nil {
 		return fmt.Errorf("offboardingconsumer: unknown type %q with invalid id %q", env.Type, env.ID)
