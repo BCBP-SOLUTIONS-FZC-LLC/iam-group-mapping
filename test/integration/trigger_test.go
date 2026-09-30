@@ -19,7 +19,7 @@ func TestTrigger_NewRow_RecordVersionIsOne(t *testing.T) {
 	repo := postgres.NewGroupDeptRoleRepository(pgPool)
 	tenantID := uuid.New()
 
-	result, err := repo.ReplaceMappings(context.Background(), tenantID, []domain.GroupDeptRoleMapping{
+	result, _, err := repo.ReplaceMappings(context.Background(), tenantID, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "new-group", RoleCode: domain.Reviewer},
 	})
 	if err != nil {
@@ -46,7 +46,7 @@ func TestTrigger_ReconcileRetainedRow_RecordVersionStaysOne(t *testing.T) {
 	ctx := context.Background()
 
 	// Insert a row
-	first, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
+	first, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "stable-grp", RoleCode: domain.Reviewer},
 	})
 	if err != nil {
@@ -57,7 +57,7 @@ func TestTrigger_ReconcileRetainedRow_RecordVersionStaysOne(t *testing.T) {
 	}
 
 	// Re-PUT with the same group name (retained by reconcile — no DB write at all)
-	second, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
+	second, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "stable-grp", RoleCode: domain.Reviewer},
 	})
 	if err != nil {
@@ -80,13 +80,13 @@ func TestTrigger_IdenticalWrite_RecordVersionUnchanged(t *testing.T) {
 
 	mapping := []domain.GroupDeptRoleMapping{{KeycloakGroupName: "stable-grp", RoleCode: domain.Reviewer}}
 
-	first, err := repo.ReplaceMappings(ctx, tenantID, mapping)
+	first, _, err := repo.ReplaceMappings(ctx, tenantID, mapping)
 	if err != nil {
 		t.Fatalf("first ReplaceMappings: %v", err)
 	}
 
 	// Identical write — trigger WHEN clause should skip the update
-	second, err := repo.ReplaceMappings(ctx, tenantID, mapping)
+	second, _, err := repo.ReplaceMappings(ctx, tenantID, mapping)
 	if err != nil {
 		t.Fatalf("second (identical) ReplaceMappings: %v", err)
 	}
@@ -107,19 +107,19 @@ func TestTrigger_DeleteAndReinsert_FreshRecordVersion(t *testing.T) {
 	ctx := context.Background()
 
 	// Insert a row
-	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
+	if _, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "ephemeral-grp", RoleCode: domain.Preparator},
 	}); err != nil {
 		t.Fatalf("insert: %v", err)
 	}
 
 	// Clear it (empty PUT → DELETE)
-	if _, err := repo.ReplaceMappings(ctx, tenantID, nil); err != nil {
+	if _, _, err := repo.ReplaceMappings(ctx, tenantID, nil); err != nil {
 		t.Fatalf("clear: %v", err)
 	}
 
 	// Re-insert — a brand-new row, record_version must be 1
-	reinserted, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
+	reinserted, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "ephemeral-grp", RoleCode: domain.Approver},
 	})
 	if err != nil {
@@ -138,7 +138,7 @@ func TestTrigger_ServerAssignedFields_NonZero(t *testing.T) {
 	repo := postgres.NewGroupDeptRoleRepository(pgPool)
 	tenantID := uuid.New()
 
-	result, err := repo.ReplaceMappings(context.Background(), tenantID, []domain.GroupDeptRoleMapping{
+	result, _, err := repo.ReplaceMappings(context.Background(), tenantID, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "assigned-grp", RoleCode: domain.Reviewer},
 	})
 	if err != nil {

@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -30,7 +32,7 @@ type fakeService struct {
 func (f *fakeService) GetDeptRoleMappings(context.Context, uuid.UUID) ([]domain.GroupDeptRoleMapping, error) {
 	return f.deptRoleMappings, f.err
 }
-func (f *fakeService) ReplaceDeptRoleMappings(_ context.Context, _ uuid.UUID, desired []domain.GroupDeptRoleMapping) ([]domain.GroupDeptRoleMapping, error) {
+func (f *fakeService) ReplaceDeptRoleMappings(_ context.Context, _ uuid.UUID, _ domain.Actor, desired []domain.GroupDeptRoleMapping) ([]domain.GroupDeptRoleMapping, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -39,7 +41,7 @@ func (f *fakeService) ReplaceDeptRoleMappings(_ context.Context, _ uuid.UUID, de
 func (f *fakeService) GetDeptMappings(context.Context, uuid.UUID) ([]domain.GroupDeptMapping, error) {
 	return f.deptMappings, f.err
 }
-func (f *fakeService) ReplaceDeptMappings(_ context.Context, _ uuid.UUID, desired []domain.GroupDeptMapping) ([]domain.GroupDeptMapping, error) {
+func (f *fakeService) ReplaceDeptMappings(_ context.Context, _ uuid.UUID, _ domain.Actor, desired []domain.GroupDeptMapping) ([]domain.GroupDeptMapping, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -48,7 +50,7 @@ func (f *fakeService) ReplaceDeptMappings(_ context.Context, _ uuid.UUID, desire
 func (f *fakeService) GetTenantRoleMappings(context.Context, uuid.UUID) ([]domain.GroupTenantRoleMapping, error) {
 	return f.tenantRoleMappings, f.err
 }
-func (f *fakeService) ReplaceTenantRoleMappings(_ context.Context, _ uuid.UUID, desired []domain.GroupTenantRoleMapping) ([]domain.GroupTenantRoleMapping, error) {
+func (f *fakeService) ReplaceTenantRoleMappings(_ context.Context, _ uuid.UUID, _ domain.Actor, desired []domain.GroupTenantRoleMapping) ([]domain.GroupTenantRoleMapping, error) {
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -66,7 +68,55 @@ func newTestRouter(t *testing.T, svc *fakeService) http.Handler {
 	t.Helper()
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
 	router := httpadapter.NewRouter(svc, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, "test-version", httpadapter.DocsConfig{Environment: "test"})
-	return router.Handler()
+	return bothListeners(router)
+}
+
+// bothListeners routes /internal/* to the internal handler and everything
+// else to the public one — what a caller sees across the two ports.
+func bothListeners(router *httpadapter.Router) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/internal/") {
+			router.InternalHandler().ServeHTTP(w, r)
+			return
+		}
+		router.Handler().ServeHTTP(w, r)
+	})
+}
+
+// TestRouter_ListenersAreSeparated asserts GM-I1 is unreachable on the
+// public port and the tenant-admin API unreachable on the internal port —
+// the split a NetworkPolicy relies on to keep internal callers from forging
+// tenant-admin identity headers.
+func TestRouter_ListenersAreSeparated(t *testing.T) {
+	tracer := nooptrace.NewTracerProvider().Tracer("test")
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, "test-version", httpadapter.DocsConfig{Environment: "test"})
+	tenant := uuid.New().String()
+
+	req := httptest.NewRequest(http.MethodPost, "/internal/tenants/"+tenant+"/group-resolution", strings.NewReader(`{"groups":["g"]}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("public handler must not serve GM-I1, got %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/tenants/"+tenant+"/group-mappings/tenant-roles", http.NoBody)
+	req.Header.Set("X-Tenant-Id", tenant)
+	req.Header.Set("X-User-Id", uuid.New().String())
+	req.Header.Set("X-Tenant-Roles", "tenant_owner")
+	rec = httptest.NewRecorder()
+	router.InternalHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("internal handler must not serve the tenant-admin API, got %d", rec.Code)
+	}
+
+	for _, path := range []string{"/healthz", "/readyz"} {
+		rec = httptest.NewRecorder()
+		router.InternalHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, http.NoBody))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("internal handler must not serve %s, got %d", path, rec.Code)
+		}
+	}
 }
 
 // doRequest issues a request as an already-authenticated caller (the
@@ -403,13 +453,13 @@ func newRouterWithPingers(t *testing.T, postgres, cache, catalog Pinger) http.Ha
 
 type Pinger = httpadapter.Pinger
 
-func TestReadyz_ReportsFailureWhenDependencyDown(t *testing.T) {
+func TestReadyz_ValkeyDown_StaysReady(t *testing.T) {
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
 	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{err: context.DeadlineExceeded}, fakePinger{}, nil, tracer, "test-version", httpadapter.DocsConfig{Environment: "test"})
 
 	rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, "/readyz")
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected 503 when a dependency is down, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 (degraded) when only valkey is down, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -429,11 +479,13 @@ func TestReadyz_PostgresDown(t *testing.T) {
 	}
 }
 
-func TestReadyz_CatalogDown(t *testing.T) {
+// TestReadyz_CatalogDown_StaysReady guards the fix for a Catalog outage
+// pulling every pod out of the Service — GM-I1 must keep serving.
+func TestReadyz_CatalogDown_StaysReady(t *testing.T) {
 	handler := newRouterWithPingers(t, fakePinger{}, fakePinger{}, fakePinger{err: context.DeadlineExceeded})
 	rec := doUnauthenticatedRequest(handler, http.MethodGet, "/readyz")
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected 503 when the catalog service is down, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 (degraded) when only the catalog service is down, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -920,4 +972,29 @@ type gincommonErrorResponse struct {
 	Status    int    `json:"status"`
 	TraceID   string `json:"trace_id"`
 	RequestID string `json:"request_id"`
+}
+
+// TestRouter_CanceledRequestAnswers499: a client-canceled request is not a
+// server failure — 499 client_closed_request, never a 500.
+func TestRouter_CanceledRequestAnswers499(t *testing.T) {
+	handler := newTestRouter(t, &fakeService{err: fmt.Errorf("query: %w", context.Canceled)})
+	tenant := uuid.New()
+	rec := doRequest(t, handler, http.MethodGet, "/api/v1/tenants/"+tenant.String()+"/group-mappings/tenant-roles", nil, tenant, "tenant_admin")
+	if rec.Code != 499 {
+		t.Fatalf("expected 499, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "client_closed_request") {
+		t.Fatalf("expected client_closed_request, got %s", rec.Body.String())
+	}
+}
+
+// TestRouter_DeadlineIsTimeoutNot499: an expired deadline is a server-side
+// timeout (503), not a client cancellation.
+func TestRouter_DeadlineIsTimeoutNot499(t *testing.T) {
+	handler := newTestRouter(t, &fakeService{err: fmt.Errorf("query: %w", context.DeadlineExceeded)})
+	tenant := uuid.New()
+	rec := doRequest(t, handler, http.MethodGet, "/api/v1/tenants/"+tenant.String()+"/group-mappings/tenant-roles", nil, tenant, "tenant_admin")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503, got %d: %s", rec.Code, rec.Body.String())
+	}
 }

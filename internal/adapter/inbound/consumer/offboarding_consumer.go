@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/trace"
@@ -53,6 +54,19 @@ type OffboardingConsumer struct {
 	metrics     *observability.Metrics
 	logger      port.SlogStyleLogger
 	tracer      trace.Tracer
+
+	// staleOverrides are event ids an operator has confirmed may be applied
+	// despite being older than maxEventAge (see AllowStaleEvents).
+	staleOverrides map[uuid.UUID]struct{}
+}
+
+// AllowStaleEvents lets the given event ids through the stale-purge guard
+// (STALE_PURGE_OVERRIDE_EVENT_IDS). Call before the consumer starts.
+func (c *OffboardingConsumer) AllowStaleEvents(ids []uuid.UUID) {
+	c.staleOverrides = make(map[uuid.UUID]struct{}, len(ids))
+	for _, id := range ids {
+		c.staleOverrides[id] = struct{}{}
+	}
 }
 
 // NewOffboardingConsumer builds an OffboardingConsumer. logger is the
@@ -75,6 +89,12 @@ func NewOffboardingConsumer(
 	}
 }
 
+// maxEventAge is the oldest TenantMembershipsPurged this consumer applies
+// automatically. It equals the processed_events retention
+// (cmd/group-mapping's processedEventRetention, 8 days — the DLQ's own
+// message retention): past it the dedup record may be gone.
+const maxEventAge = 8 * 24 * time.Hour
+
 // Handle implements events.Handler.
 //
 // Idempotency is checked before doing any work and recorded only after the
@@ -86,7 +106,15 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 	ctx, span := c.tracer.Start(ctx, "OffboardingConsumer.Handle")
 	defer span.End()
 
-	if env.Type != "" && env.Type != tenantMembershipsPurgedEventType {
+	// An empty type is malformed, not a TenantMembershipsPurged: this
+	// handler deletes a tenant's entire configuration, so it runs only on
+	// an exact type match. Returning an error (rather than acking) lets the
+	// message reach the DLQ where it is visible, instead of either purging
+	// on a guess or vanishing.
+	if env.Type == "" {
+		return fmt.Errorf("offboardingconsumer: envelope %q has no type", env.ID)
+	}
+	if env.Type != tenantMembershipsPurgedEventType {
 		return ackUnknown(ctx, c.idempotency, c.metrics, c.logger, env)
 	}
 
@@ -98,7 +126,9 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 	if err != nil || tenantID == uuid.Nil {
 		return fmt.Errorf("offboardingconsumer: envelope %s has invalid or missing tenant_id %q", env.ID, env.TenantID)
 	}
-
+	if payloadErr := checkPayloadTenant(env.Payload, tenantID); payloadErr != nil {
+		return fmt.Errorf("offboardingconsumer: envelope %s: %w", env.ID, payloadErr)
+	}
 	processed, err := skipDuplicate(ctx, c.idempotency, c.metrics, eventID)
 	if err != nil {
 		return fmt.Errorf("offboardingconsumer: check idempotency for event %s: %w", eventID, err)
@@ -107,6 +137,25 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 		c.logger.InfoContext(ctx, "duplicate TenantMembershipsPurged delivery, skipping cascade",
 			observability.LogFieldTenantID, tenantID.String(), "event_id", eventID.String())
 		return nil
+	}
+
+	// A purge older than the processed_events retention can no longer be
+	// reliably deduplicated, so a DLQ redrive or very late redelivery would
+	// re-run the cascade — possibly against a tenant re-onboarded under the
+	// same id since, wiping its live configuration. Refuse it (checked after
+	// the dedup probe, so a late duplicate of an already-applied purge is
+	// still acked quietly): the error sends it to the DLQ, paging
+	// GroupMappingPurgeMessageDeadLettered. A redrive keeps the original
+	// timestamp, so an operator who has confirmed the purge still applies
+	// lets that exact event through with STALE_PURGE_OVERRIDE_EVENT_IDS
+	// (docs/runbooks.md). A missing timestamp is accepted, as before.
+	if !env.Timestamp.IsZero() && time.Since(env.Timestamp) > maxEventAge {
+		if _, allowed := c.staleOverrides[eventID]; !allowed {
+			return fmt.Errorf("offboardingconsumer: envelope %s for tenant %s is from %s, older than the %s dedup window — refusing to replay a stale purge; confirm it still applies, then allow it via STALE_PURGE_OVERRIDE_EVENT_IDS and redrive",
+				env.ID, tenantID, env.Timestamp.UTC().Format(time.RFC3339), maxEventAge)
+		}
+		c.logger.WarnContext(ctx, "applying stale TenantMembershipsPurged allowed by operator override",
+			observability.LogFieldTenantID, tenantID.String(), "event_id", eventID.String())
 	}
 
 	if err := c.service.HandleTenantOffboarded(ctx, tenantID); err != nil {
@@ -119,5 +168,34 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 
 	c.logger.InfoContext(ctx, "TenantMembershipsPurged cascade complete",
 		observability.LogFieldTenantID, tenantID.String(), "event_id", eventID.String())
+	return nil
+}
+
+// purgedPayload is the one TenantMembershipsPurged payload field this
+// consumer cross-checks (api/asyncapi.yaml: data.tenant_id).
+type purgedPayload struct {
+	TenantID string `json:"tenant_id"`
+}
+
+// checkPayloadTenant rejects an event whose payload names a different
+// tenant than its envelope — a producer bug that would otherwise purge the
+// wrong tenant's mappings. An absent or null payload, or one without
+// tenant_id, is accepted: the envelope's tenant_id is authoritative, as it
+// has always been. A payload that is not a JSON object is malformed.
+func checkPayloadTenant(raw json.RawMessage, envelopeTenant uuid.UUID) error {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var p purgedPayload
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return fmt.Errorf("decode payload: %w", err)
+	}
+	if p.TenantID == "" {
+		return nil
+	}
+	payloadTenant, err := uuid.Parse(p.TenantID)
+	if err != nil || payloadTenant != envelopeTenant {
+		return fmt.Errorf("payload tenant_id %q does not match envelope tenant_id %s", p.TenantID, envelopeTenant)
+	}
 	return nil
 }

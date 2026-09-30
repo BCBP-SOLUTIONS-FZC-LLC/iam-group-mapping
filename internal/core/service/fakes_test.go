@@ -16,7 +16,10 @@ type fakeDeptRoleRepo struct {
 	byTenant map[uuid.UUID][]domain.GroupDeptRoleMapping
 
 	getErr, replaceErr, resolveErr, deleteErr error
-	replaceCalls, getCalls                    int
+	replaceCalls, getCalls, resolveCalls      int
+	// afterReplace, if set, runs after a successful ReplaceMappings (e.g. to
+	// cancel the caller's context right after the "commit").
+	afterReplace func()
 }
 
 func newFakeDeptRoleRepo() *fakeDeptRoleRepo {
@@ -31,10 +34,10 @@ func (f *fakeDeptRoleRepo) GetMappings(_ context.Context, tenantID uuid.UUID) ([
 	return append([]domain.GroupDeptRoleMapping{}, f.byTenant[tenantID]...), nil
 }
 
-func (f *fakeDeptRoleRepo) ReplaceMappings(_ context.Context, tenantID uuid.UUID, desired []domain.GroupDeptRoleMapping) ([]domain.GroupDeptRoleMapping, error) {
+func (f *fakeDeptRoleRepo) ReplaceMappings(_ context.Context, tenantID uuid.UUID, desired []domain.GroupDeptRoleMapping) ([]domain.GroupDeptRoleMapping, domain.ReconcileSummary, error) {
 	f.replaceCalls++
 	if f.replaceErr != nil {
-		return nil, f.replaceErr
+		return nil, domain.ReconcileSummary{}, f.replaceErr
 	}
 	stored := make([]domain.GroupDeptRoleMapping, len(desired))
 	for i, m := range desired {
@@ -45,20 +48,24 @@ func (f *fakeDeptRoleRepo) ReplaceMappings(_ context.Context, tenantID uuid.UUID
 		stored[i] = m
 	}
 	f.byTenant[tenantID] = stored
-	return append([]domain.GroupDeptRoleMapping{}, stored...), nil
+	if f.afterReplace != nil {
+		f.afterReplace()
+	}
+	return append([]domain.GroupDeptRoleMapping{}, stored...), domain.ReconcileSummary{Inserted: len(stored)}, nil
 }
 
 func (f *fakeDeptRoleRepo) ResolveGroups(_ context.Context, tenantID uuid.UUID, groupNames []string) ([]domain.GroupDeptRoleMapping, error) {
+	f.resolveCalls++
 	if f.resolveErr != nil {
 		return nil, f.resolveErr
 	}
 	var out []domain.GroupDeptRoleMapping
 	set := map[string]struct{}{}
 	for _, g := range groupNames {
-		set[g] = struct{}{}
+		set[domain.GroupKey(g)] = struct{}{} // repositories match on group_key
 	}
 	for _, m := range f.byTenant[tenantID] {
-		if _, ok := set[m.KeycloakGroupName]; ok {
+		if _, ok := set[domain.GroupKey(m.KeycloakGroupName)]; ok {
 			out = append(out, m)
 		}
 	}
@@ -94,10 +101,15 @@ func (f *fakeTenantRoleRepo) GetMappings(_ context.Context, tenantID uuid.UUID) 
 	return append([]domain.GroupTenantRoleMapping{}, f.byTenant[tenantID]...), nil
 }
 
-func (f *fakeTenantRoleRepo) ReplaceMappings(_ context.Context, tenantID uuid.UUID, desired []domain.GroupTenantRoleMapping) ([]domain.GroupTenantRoleMapping, error) {
+func (f *fakeTenantRoleRepo) ReplaceMappings(_ context.Context, tenantID uuid.UUID, desired []domain.GroupTenantRoleMapping, guards ...func([]domain.GroupTenantRoleMapping) error) ([]domain.GroupTenantRoleMapping, domain.ReconcileSummary, error) {
 	f.replaceCalls++
+	for _, guard := range guards {
+		if err := guard(f.byTenant[tenantID]); err != nil {
+			return nil, domain.ReconcileSummary{}, err
+		}
+	}
 	if f.replaceErr != nil {
-		return nil, f.replaceErr
+		return nil, domain.ReconcileSummary{}, f.replaceErr
 	}
 	stored := make([]domain.GroupTenantRoleMapping, len(desired))
 	for i, m := range desired {
@@ -108,17 +120,17 @@ func (f *fakeTenantRoleRepo) ReplaceMappings(_ context.Context, tenantID uuid.UU
 		stored[i] = m
 	}
 	f.byTenant[tenantID] = stored
-	return append([]domain.GroupTenantRoleMapping{}, stored...), nil
+	return append([]domain.GroupTenantRoleMapping{}, stored...), domain.ReconcileSummary{Inserted: len(stored)}, nil
 }
 
 func (f *fakeTenantRoleRepo) ResolveGroups(_ context.Context, tenantID uuid.UUID, groupNames []string) ([]domain.GroupTenantRoleMapping, error) {
 	var out []domain.GroupTenantRoleMapping
 	set := map[string]struct{}{}
 	for _, g := range groupNames {
-		set[g] = struct{}{}
+		set[domain.GroupKey(g)] = struct{}{} // repositories match on group_key
 	}
 	for _, m := range f.byTenant[tenantID] {
-		if _, ok := set[m.KeycloakGroupName]; ok {
+		if _, ok := set[domain.GroupKey(m.KeycloakGroupName)]; ok {
 			out = append(out, m)
 		}
 	}
@@ -154,10 +166,10 @@ func (f *fakeDeptRepo) GetMappings(_ context.Context, tenantID uuid.UUID) ([]dom
 	return append([]domain.GroupDeptMapping{}, f.byTenant[tenantID]...), nil
 }
 
-func (f *fakeDeptRepo) ReplaceMappings(_ context.Context, tenantID uuid.UUID, desired []domain.GroupDeptMapping) ([]domain.GroupDeptMapping, error) {
+func (f *fakeDeptRepo) ReplaceMappings(_ context.Context, tenantID uuid.UUID, desired []domain.GroupDeptMapping) ([]domain.GroupDeptMapping, domain.ReconcileSummary, error) {
 	f.replaceCalls++
 	if f.replaceErr != nil {
-		return nil, f.replaceErr
+		return nil, domain.ReconcileSummary{}, f.replaceErr
 	}
 	stored := make([]domain.GroupDeptMapping, len(desired))
 	for i, m := range desired {
@@ -168,17 +180,17 @@ func (f *fakeDeptRepo) ReplaceMappings(_ context.Context, tenantID uuid.UUID, de
 		stored[i] = m
 	}
 	f.byTenant[tenantID] = stored
-	return append([]domain.GroupDeptMapping{}, stored...), nil
+	return append([]domain.GroupDeptMapping{}, stored...), domain.ReconcileSummary{Inserted: len(stored)}, nil
 }
 
 func (f *fakeDeptRepo) ResolveGroups(_ context.Context, tenantID uuid.UUID, groupNames []string) ([]domain.GroupDeptMapping, error) {
 	var out []domain.GroupDeptMapping
 	set := map[string]struct{}{}
 	for _, g := range groupNames {
-		set[g] = struct{}{}
+		set[domain.GroupKey(g)] = struct{}{} // repositories match on group_key
 	}
 	for _, m := range f.byTenant[tenantID] {
-		if _, ok := set[m.KeycloakGroupName]; ok {
+		if _, ok := set[domain.GroupKey(m.KeycloakGroupName)]; ok {
 			out = append(out, m)
 		}
 	}
@@ -201,6 +213,8 @@ type fakeCache struct {
 
 	getMappingsErr, setMappingsErr, invalidateErr error
 	setCalls, invalidateCalls, getCalls           int
+	// invalidateCtxErrs records ctx.Err() as seen by each InvalidateMappings.
+	invalidateCtxErrs []error
 }
 
 func newFakeCache() *fakeCache {
@@ -237,8 +251,9 @@ func (f *fakeCache) SetMappings(_ context.Context, tenantID uuid.UUID, snapshot 
 	return nil
 }
 
-func (f *fakeCache) InvalidateMappings(_ context.Context, tenantID uuid.UUID) error {
+func (f *fakeCache) InvalidateMappings(ctx context.Context, tenantID uuid.UUID) error {
 	f.invalidateCalls++
+	f.invalidateCtxErrs = append(f.invalidateCtxErrs, ctx.Err())
 	if f.invalidateErr != nil {
 		return f.invalidateErr
 	}
@@ -278,3 +293,36 @@ func (f *fakeCatalogClient) ValidateDepartments(_ context.Context, ids []uuid.UU
 }
 
 func (f *fakeCatalogClient) Ping(context.Context) error { return nil }
+
+// testOwner is the Actor used where a test exercises the reconcile itself,
+// not the role-assignment rules: a tenant_owner may change every mapping.
+var testOwner = domain.Actor{UserID: "test-owner", Roles: []string{"tenant_owner"}}
+
+// fakeResolver implements port.GroupResolver over the three fake
+// repositories, the way GroupResolutionRepository runs the same three
+// lookups in one transaction.
+type fakeResolver struct {
+	deptRole   *fakeDeptRoleRepo
+	tenantRole *fakeTenantRoleRepo
+	dept       *fakeDeptRepo
+}
+
+func (f fakeResolver) ResolveGroups(ctx context.Context, tenantID uuid.UUID, groupNames []string) (domain.GroupResolution, error) {
+	result := domain.NewGroupResolution()
+	deptRole, err := f.deptRole.ResolveGroups(ctx, tenantID, groupNames)
+	if err != nil {
+		return domain.GroupResolution{}, err
+	}
+	tenantRole, err := f.tenantRole.ResolveGroups(ctx, tenantID, groupNames)
+	if err != nil {
+		return domain.GroupResolution{}, err
+	}
+	dept, err := f.dept.ResolveGroups(ctx, tenantID, groupNames)
+	if err != nil {
+		return domain.GroupResolution{}, err
+	}
+	result.DeptRoleMappings = append(result.DeptRoleMappings, deptRole...)
+	result.TenantRoleMappings = append(result.TenantRoleMappings, tenantRole...)
+	result.DeptMappings = append(result.DeptMappings, dept...)
+	return result, nil
+}

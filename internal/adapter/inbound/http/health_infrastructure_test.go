@@ -97,37 +97,43 @@ func TestReadiness_PostgresFails_CheckReflectsError(t *testing.T) {
 	}
 }
 
-// TestReadiness_ValkeyFails_CheckReflectsError verifies isolated Valkey
-// failure reporting.
-func TestReadiness_ValkeyFails_CheckReflectsError(t *testing.T) {
+// TestReadiness_ValkeyFails_ReportedDegraded verifies that a Valkey
+// failure is reported as "degraded" without failing readiness — every
+// read falls back to Postgres.
+func TestReadiness_ValkeyFails_ReportedDegraded(t *testing.T) {
 	t.Parallel()
 	body := readyzBody(t, false, true, false)
 	checks := body["checks"].(map[string]any)
-	if checks["valkey"] != "error" {
-		t.Errorf("expected checks.valkey=error, got %q", checks["valkey"])
+	if checks["valkey"] != "degraded" || body["status"] != "degraded" {
+		t.Errorf("expected checks.valkey=degraded and status=degraded, got %v", body)
 	}
 }
 
-// TestReadiness_CatalogFails_CheckReflectsError verifies isolated Catalog
-// Service failure reporting.
-func TestReadiness_CatalogFails_CheckReflectsError(t *testing.T) {
+// TestReadiness_CatalogFails_ReportedDegraded verifies that a Catalog
+// Service failure is reported as "degraded" without failing readiness —
+// only GM-4 writes depend on it.
+func TestReadiness_CatalogFails_ReportedDegraded(t *testing.T) {
 	t.Parallel()
 	body := readyzBody(t, false, false, true)
 	checks := body["checks"].(map[string]any)
-	if checks["catalog"] != "error" {
-		t.Errorf("expected checks.catalog=error, got %q", checks["catalog"])
+	if checks["catalog"] != "degraded" || body["status"] != "degraded" {
+		t.Errorf("expected checks.catalog=degraded and status=degraded, got %v", body)
 	}
 }
 
-// TestReadiness_AllDependenciesDown_AllChecksError verifies that when every
-// dependency is unreachable, all three check keys report "error".
-func TestReadiness_AllDependenciesDown_AllChecksError(t *testing.T) {
+// TestReadiness_AllDependenciesDown verifies that with everything
+// unreachable, Postgres reports "error" (gating readiness) and the soft
+// dependencies report "degraded".
+func TestReadiness_AllDependenciesDown(t *testing.T) {
 	t.Parallel()
 	body := readyzBody(t, true, true, true)
 	checks := body["checks"].(map[string]any)
-	for _, dep := range []string{"postgres", "valkey", "catalog"} {
-		if checks[dep] != "error" {
-			t.Errorf("expected checks.%s=error, got %q", dep, checks[dep])
+	if checks["postgres"] != "error" || body["status"] != "error" {
+		t.Errorf("expected checks.postgres=error and status=error, got %v", body)
+	}
+	for _, dep := range []string{"valkey", "catalog"} {
+		if checks[dep] != "degraded" {
+			t.Errorf("expected checks.%s=degraded, got %q", dep, checks[dep])
 		}
 	}
 }

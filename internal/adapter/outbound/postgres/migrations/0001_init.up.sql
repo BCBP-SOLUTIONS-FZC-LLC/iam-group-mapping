@@ -36,22 +36,31 @@ CREATE TABLE group_dept_role_mappings (
     id                  uuid NOT NULL PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id           uuid NOT NULL,
     keycloak_group_name text NOT NULL CHECK (keycloak_group_name <> ''),
+    -- Case-folded match key, computed by the application
+    -- (domain.GroupKey: NFC + Unicode case folding) — never by lower(), whose
+    -- result depends on the database's LC_CTYPE (a C/POSIX-ctype database
+    -- folds only ASCII). One Go function is the single case-folding
+    -- authority for uniqueness, reconcile, and GM-I1 lookups alike.
+    group_key           text NOT NULL CHECK (group_key <> ''),
     role_code           dept_role NOT NULL,
     record_version      bigint NOT NULL DEFAULT 1,
     created_at          timestamptz NOT NULL DEFAULT now(),
     updated_at          timestamptz NOT NULL DEFAULT now(),
 
-    CONSTRAINT uq_group_dept_role_mapping
-        UNIQUE (tenant_id, keycloak_group_name),
     CONSTRAINT group_dept_role_mappings_record_version_positive
         CHECK (record_version > 0)
 );
 
--- Case-insensitive keycloak_group_name lookups scoped to a tenant back the
--- JIT resolution path (GM-I1) and the reconcile diff (GM-2).
-CREATE INDEX idx_gdrm_tenant ON group_dept_role_mappings (tenant_id);
-CREATE INDEX idx_gdrm_tenant_group_lower
-    ON group_dept_role_mappings (tenant_id, lower(keycloak_group_name));
+-- Uniqueness is case-insensitive (on group_key): GM-I1 resolution and the
+-- reconcile diff both compare group names case-insensitively, so "Admins"
+-- and "admins" are the same group. A case-sensitive UNIQUE would let both be
+-- stored — one group resolving to two roles — and the reconcile map would
+-- then shadow one of the two rows so no later PUT could ever delete it. The
+-- same index backs GM-I1's lookups and, through its leading tenant_id
+-- column, every tenant-scoped read and the offboarding delete (so no
+-- separate tenant_id index).
+CREATE UNIQUE INDEX uq_gdrm_tenant_group_key
+    ON group_dept_role_mappings (tenant_id, group_key);
 
 CREATE TRIGGER trg_touch_gdrm
     BEFORE UPDATE ON group_dept_role_mappings
@@ -86,21 +95,25 @@ CREATE TABLE group_tenant_role_mappings (
     id                  uuid NOT NULL PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id           uuid NOT NULL,
     keycloak_group_name text NOT NULL CHECK (keycloak_group_name <> ''),
+    -- Case-folded match key, computed by the application
+    -- (domain.GroupKey: NFC + Unicode case folding) — never by lower(), whose
+    -- result depends on the database's LC_CTYPE (a C/POSIX-ctype database
+    -- folds only ASCII). One Go function is the single case-folding
+    -- authority for uniqueness, reconcile, and GM-I1 lookups alike.
+    group_key           text NOT NULL CHECK (group_key <> ''),
     role_code           tenant_role NOT NULL,
     record_version      bigint NOT NULL DEFAULT 1,
     created_at          timestamptz NOT NULL DEFAULT now(),
     updated_at          timestamptz NOT NULL DEFAULT now(),
 
-    CONSTRAINT uq_group_tenant_role_mapping
-        UNIQUE (tenant_id, keycloak_group_name),
     CONSTRAINT chk_gtrm_no_member CHECK (role_code <> 'member'),
     CONSTRAINT group_tenant_role_mappings_record_version_positive
         CHECK (record_version > 0)
 );
 
-CREATE INDEX idx_gtrm_tenant ON group_tenant_role_mappings (tenant_id);
-CREATE INDEX idx_gtrm_tenant_group_lower
-    ON group_tenant_role_mappings (tenant_id, lower(keycloak_group_name));
+-- Case-insensitive uniqueness, as on group_dept_role_mappings above.
+CREATE UNIQUE INDEX uq_gtrm_tenant_group_key
+    ON group_tenant_role_mappings (tenant_id, group_key);
 
 CREATE TRIGGER trg_touch_gtrm
     BEFORE UPDATE ON group_tenant_role_mappings
@@ -126,20 +139,26 @@ CREATE TABLE group_dept_mappings (
     id                  uuid NOT NULL PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id           uuid NOT NULL,
     keycloak_group_name text NOT NULL CHECK (keycloak_group_name <> ''),
+    -- Case-folded match key, computed by the application
+    -- (domain.GroupKey: NFC + Unicode case folding) — never by lower(), whose
+    -- result depends on the database's LC_CTYPE (a C/POSIX-ctype database
+    -- folds only ASCII). One Go function is the single case-folding
+    -- authority for uniqueness, reconcile, and GM-I1 lookups alike.
+    group_key           text NOT NULL CHECK (group_key <> ''),
     department_id       uuid NOT NULL,
     record_version      bigint NOT NULL DEFAULT 1,
     created_at          timestamptz NOT NULL DEFAULT now(),
     updated_at          timestamptz NOT NULL DEFAULT now(),
 
-    CONSTRAINT uq_group_dept_mapping
-        UNIQUE (tenant_id, keycloak_group_name, department_id),
     CONSTRAINT group_dept_mappings_record_version_positive
         CHECK (record_version > 0)
 );
 
-CREATE INDEX idx_gdm_tenant ON group_dept_mappings (tenant_id);
-CREATE INDEX idx_gdm_tenant_group_lower
-    ON group_dept_mappings (tenant_id, lower(keycloak_group_name));
+-- Case-insensitive uniqueness per (group, department); its leading
+-- (tenant_id, group_key) columns also serve GM-I1 lookups and tenant-scoped
+-- reads/deletes.
+CREATE UNIQUE INDEX uq_gdm_tenant_group_key_dept
+    ON group_dept_mappings (tenant_id, group_key, department_id);
 
 CREATE TRIGGER trg_touch_gdm
     BEFORE UPDATE ON group_dept_mappings
@@ -195,18 +214,36 @@ CREATE INDEX idx_processed_events_processed_at ON processed_events (processed_at
 -- role" referenced by the LLD; it is provisioned externally, not by this
 -- migration, to avoid the chicken-and-egg problem of a migration creating
 -- the very role required to run it.
+--
+-- The role is created NOLOGIN with no password. This migration used to
+-- create it LOGIN with a dev password checked into this repository, which
+-- on any fresh database left a known credential that — since the role can
+-- set app.tenant_id itself — reads and writes every tenant's mappings. The
+-- login password is provisioned out of band instead (runbook: "Required
+-- before the first release"; docker-compose and the testcontainers fixture
+-- do it for local dev): ALTER ROLE group_mapping_app LOGIN PASSWORD '...'.
+--
+-- A pre-existing role (created by infrastructure) is accepted, but never
+-- with SUPERUSER or BYPASSRLS — either would silently void every policy
+-- above, so the migration refuses to proceed rather than grant it access.
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'group_mapping_app') THEN
-        -- Dev-only password, matching the credential wired through
-        -- docker-compose.yml for local development. Production
-        -- deployments must rotate this out of band (e.g. ALTER ROLE ...
-        -- PASSWORD driven by a secrets manager) — never by editing this
-        -- checked-in migration.
-        CREATE ROLE group_mapping_app LOGIN PASSWORD 'group_mapping_app_dev_password' NOBYPASSRLS;
+        CREATE ROLE group_mapping_app NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'group_mapping_app' AND (rolsuper OR rolbypassrls)) THEN
+        RAISE EXCEPTION 'group_mapping_app must be NOSUPERUSER NOBYPASSRLS — row-level security would not apply to it';
     END IF;
 END
 $$;
+
+-- PUBLIC may not create objects in the public schema (the default only
+-- from Postgres 15): the app role needs no DDL at all. This assumes a
+-- database dedicated to this service — on a shared Postgres <= 14 database
+-- it would also strip other services' PUBLIC CREATE (a no-op on 15+).
+-- Run by a migrator that owns neither the schema nor is superuser, it only
+-- warns.
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 
 GRANT USAGE ON SCHEMA public TO group_mapping_app;
 

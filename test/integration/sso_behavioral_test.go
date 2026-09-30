@@ -24,30 +24,30 @@ func TestSSO_ClearAllMappings_ResolutionReturnsEmpty(t *testing.T) {
 	tenantID := uuid.New()
 
 	// Seed one mapping in each table
-	if _, err := deptRoleRepo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
+	if _, _, err := deptRoleRepo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "grp", RoleCode: domain.Reviewer},
 	}); err != nil {
 		t.Fatalf("seed dept-role: %v", err)
 	}
-	if _, err := tenantRoleRepo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
+	if _, _, err := tenantRoleRepo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
 		{KeycloakGroupName: "grp", RoleCode: domain.TenantAdmin},
 	}); err != nil {
 		t.Fatalf("seed tenant-role: %v", err)
 	}
-	if _, err := deptRepo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
+	if _, _, err := deptRepo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
 		{KeycloakGroupName: "grp", DepartmentID: uuid.New()},
 	}); err != nil {
 		t.Fatalf("seed dept: %v", err)
 	}
 
 	// Clear all three tables
-	if _, err := deptRoleRepo.ReplaceMappings(ctx, tenantID, nil); err != nil {
+	if _, _, err := deptRoleRepo.ReplaceMappings(ctx, tenantID, nil); err != nil {
 		t.Fatalf("clear dept-role: %v", err)
 	}
-	if _, err := tenantRoleRepo.ReplaceMappings(ctx, tenantID, nil); err != nil {
+	if _, _, err := tenantRoleRepo.ReplaceMappings(ctx, tenantID, nil); err != nil {
 		t.Fatalf("clear tenant-role: %v", err)
 	}
-	if _, err := deptRepo.ReplaceMappings(ctx, tenantID, nil); err != nil {
+	if _, _, err := deptRepo.ReplaceMappings(ctx, tenantID, nil); err != nil {
 		t.Fatalf("clear dept: %v", err)
 	}
 
@@ -89,17 +89,17 @@ func TestSSO_SameGroupInAllThreeTables_ResolutionReturnsCombined(t *testing.T) {
 	groupName := "super-users-" + uuid.NewString()
 
 	// Configure the same group in all three tables
-	if _, err := deptRoleRepo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
+	if _, _, err := deptRoleRepo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: groupName, RoleCode: domain.Approver},
 	}); err != nil {
 		t.Fatalf("seed dept-role: %v", err)
 	}
-	if _, err := tenantRoleRepo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
+	if _, _, err := tenantRoleRepo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
 		{KeycloakGroupName: groupName, RoleCode: domain.TenantAdmin},
 	}); err != nil {
 		t.Fatalf("seed tenant-role: %v", err)
 	}
-	if _, err := deptRepo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
+	if _, _, err := deptRepo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
 		{KeycloakGroupName: groupName, DepartmentID: uuid.New()},
 	}); err != nil {
 		t.Fatalf("seed dept: %v", err)
@@ -146,7 +146,7 @@ func TestBehavioral_OneGroupToManyDepartments(t *testing.T) {
 		mappings[i] = domain.GroupDeptMapping{KeycloakGroupName: groupName, DepartmentID: d}
 	}
 
-	result, err := repo.ReplaceMappings(ctx, tenantID, mappings)
+	result, _, err := repo.ReplaceMappings(ctx, tenantID, mappings)
 	if err != nil {
 		t.Fatalf("ReplaceMappings: %v", err)
 	}
@@ -185,7 +185,7 @@ func TestBehavioral_CaseFolding_ReconcileIsCaseInsensitive(t *testing.T) {
 	tenantID := uuid.New()
 
 	// Seed "Group-Alpha" (mixed-case)
-	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
+	if _, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "Group-Alpha", RoleCode: domain.Preparator},
 	}); err != nil {
 		t.Fatalf("first PUT: %v", err)
@@ -193,7 +193,7 @@ func TestBehavioral_CaseFolding_ReconcileIsCaseInsensitive(t *testing.T) {
 
 	// PUT with two entries that differ only in case — reconcile key (lowercase)
 	// is the same for both, so the second entry is silently deduplicated.
-	second, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
+	second, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "Group-Alpha", RoleCode: domain.Preparator},
 		{KeycloakGroupName: "group-alpha", RoleCode: domain.Reviewer},
 	})
@@ -225,7 +225,7 @@ func TestSSO_Resolution_AlwaysLive_CacheColdDoesNotBlock(t *testing.T) {
 	tenantID := uuid.New()
 
 	// Write a mapping without touching cache at all
-	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
+	if _, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "live-group", RoleCode: domain.Approver},
 	}); err != nil {
 		t.Fatalf("ReplaceMappings: %v", err)
@@ -255,12 +255,12 @@ func TestSSO_MultiTenant_RLSIsolation(t *testing.T) {
 	groupName := "shared-group-name"
 
 	// Seed same group name for both tenants with different roles
-	if _, err := repo.ReplaceMappings(ctx, tenantA, []domain.GroupDeptRoleMapping{
+	if _, _, err := repo.ReplaceMappings(ctx, tenantA, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: groupName, RoleCode: domain.Preparator},
 	}); err != nil {
 		t.Fatalf("seed tenantA: %v", err)
 	}
-	if _, err := repo.ReplaceMappings(ctx, tenantB, []domain.GroupDeptRoleMapping{
+	if _, _, err := repo.ReplaceMappings(ctx, tenantB, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: groupName, RoleCode: domain.Approver},
 	}); err != nil {
 		t.Fatalf("seed tenantB: %v", err)

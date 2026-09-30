@@ -8,8 +8,10 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/trace"
@@ -25,12 +27,26 @@ type GroupMappingService struct {
 	deptRoleRepo   port.GroupDeptRoleRepository
 	tenantRoleRepo port.GroupTenantRoleRepository
 	deptRepo       port.GroupDeptRepository
+	resolver       port.GroupResolver
 	cache          port.Cache
 	catalog        port.CatalogClient
 	metrics        *observability.Metrics
 	logger         port.SlogStyleLogger
 	tracer         trace.Tracer
+
+	// writeSlots bounds concurrent tenant-admin writes per process. Each
+	// write holds a pooled connection for its whole reconcile — and while
+	// waiting on the tenant's advisory lock (up to PG_LOCK_TIMEOUT) — so an
+	// unbounded stream of PUTs (one tenant_admin, or a stolen admin token)
+	// could occupy the entire pool, and GM-I1 (every login, all tenants)
+	// would queue behind it. Waiting here holds no connection.
+	writeSlots chan struct{}
 }
+
+// DefaultWriteConcurrency is the default number of concurrent writes per
+// process — well below the pool size (PG_MAX_CONNS, 20 in the chart), so
+// GM-I1 always has connections left. See SetWriteConcurrency.
+const DefaultWriteConcurrency = 4
 
 var _ port.GroupMappingService = (*GroupMappingService)(nil)
 
@@ -42,6 +58,7 @@ func NewGroupMappingService(
 	deptRoleRepo port.GroupDeptRoleRepository,
 	tenantRoleRepo port.GroupTenantRoleRepository,
 	deptRepo port.GroupDeptRepository,
+	resolver port.GroupResolver,
 	cache port.Cache,
 	catalog port.CatalogClient,
 	metrics *observability.Metrics,
@@ -52,11 +69,31 @@ func NewGroupMappingService(
 		deptRoleRepo:   deptRoleRepo,
 		tenantRoleRepo: tenantRoleRepo,
 		deptRepo:       deptRepo,
+		resolver:       resolver,
 		cache:          cache,
 		catalog:        catalog,
 		metrics:        metrics,
 		logger:         port.NewSlogStyleLogger(logger),
 		tracer:         tracer,
+		writeSlots:     make(chan struct{}, DefaultWriteConcurrency),
+	}
+}
+
+// SetWriteConcurrency overrides DefaultWriteConcurrency (WRITE_CONCURRENCY).
+// Call before serving; n < 1 is treated as 1.
+func (s *GroupMappingService) SetWriteConcurrency(n int) {
+	s.writeSlots = make(chan struct{}, max(n, 1))
+}
+
+// acquireWrite waits for a write slot without holding a database
+// connection. A request whose deadline expires while queued fails with the
+// context error (503 request_timeout; 499 if the client left).
+func (s *GroupMappingService) acquireWrite(ctx context.Context) (release func(), err error) {
+	select {
+	case s.writeSlots <- struct{}{}:
+		return func() { <-s.writeSlots }, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("wait for a write slot: %w", ctx.Err())
 	}
 }
 
@@ -75,7 +112,7 @@ func (s *GroupMappingService) GetDeptRoleMappings(ctx context.Context, tenantID 
 
 // ReplaceDeptRoleMappings implements GM-2: full-replacement reconcile of
 // group_dept_role_mappings, no catalog validation involved.
-func (s *GroupMappingService) ReplaceDeptRoleMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupDeptRoleMapping) ([]domain.GroupDeptRoleMapping, error) {
+func (s *GroupMappingService) ReplaceDeptRoleMappings(ctx context.Context, tenantID uuid.UUID, actor domain.Actor, desired []domain.GroupDeptRoleMapping) ([]domain.GroupDeptRoleMapping, error) {
 	ctx, span := s.tracer.Start(ctx, "GroupMappingService.ReplaceDeptRoleMappings")
 	defer span.End()
 
@@ -84,13 +121,25 @@ func (s *GroupMappingService) ReplaceDeptRoleMappings(ctx context.Context, tenan
 			return nil, err
 		}
 	}
+	if err := domain.CheckDistinctKeys(desired, domain.DeptRoleKey); err != nil {
+		return nil, err
+	}
 
-	result, err := s.deptRoleRepo.ReplaceMappings(ctx, tenantID, desired)
+	release, err := s.acquireWrite(ctx)
 	if err != nil {
-		s.metrics.RecordWrite(ctx, "dept_role", "error")
+		s.metrics.RecordWrite(ctx, "dept_role", writeResult(ctx, err))
+		return nil, err
+	}
+	defer release()
+
+	result, summary, err := s.deptRoleRepo.ReplaceMappings(ctx, tenantID, desired)
+	if err != nil {
+		s.metrics.RecordWrite(ctx, "dept_role", writeResult(ctx, err))
+		s.afterUncertainWrite(ctx, tenantID, actor, "dept_role", err)
 		return nil, fmt.Errorf("replace dept role mappings: %w", err)
 	}
 	s.metrics.RecordWrite(ctx, "dept_role", "success")
+	s.auditWrite(ctx, tenantID, actor, "dept_role", summary)
 
 	s.invalidateMappingsCache(ctx, tenantID)
 	return result, nil
@@ -110,7 +159,7 @@ func (s *GroupMappingService) GetDeptMappings(ctx context.Context, tenantID uuid
 // ReplaceDeptMappings implements GM-4: full-replacement reconcile of
 // group_dept_mappings, with every referenced department_id validated
 // against the Catalog Service before any write is attempted.
-func (s *GroupMappingService) ReplaceDeptMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupDeptMapping) ([]domain.GroupDeptMapping, error) {
+func (s *GroupMappingService) ReplaceDeptMappings(ctx context.Context, tenantID uuid.UUID, actor domain.Actor, desired []domain.GroupDeptMapping) ([]domain.GroupDeptMapping, error) {
 	ctx, span := s.tracer.Start(ctx, "GroupMappingService.ReplaceDeptMappings")
 	defer span.End()
 
@@ -119,17 +168,29 @@ func (s *GroupMappingService) ReplaceDeptMappings(ctx context.Context, tenantID 
 			return nil, err
 		}
 	}
+	if err := domain.CheckDistinctKeys(desired, domain.DeptKey); err != nil {
+		return nil, err
+	}
 
 	if err := s.validateDepartments(ctx, desired); err != nil {
 		return nil, err
 	}
 
-	result, err := s.deptRepo.ReplaceMappings(ctx, tenantID, desired)
+	release, err := s.acquireWrite(ctx)
 	if err != nil {
-		s.metrics.RecordWrite(ctx, "dept", "error")
+		s.metrics.RecordWrite(ctx, "dept", writeResult(ctx, err))
+		return nil, err
+	}
+	defer release()
+
+	result, summary, err := s.deptRepo.ReplaceMappings(ctx, tenantID, desired)
+	if err != nil {
+		s.metrics.RecordWrite(ctx, "dept", writeResult(ctx, err))
+		s.afterUncertainWrite(ctx, tenantID, actor, "dept", err)
 		return nil, fmt.Errorf("replace dept mappings: %w", err)
 	}
 	s.metrics.RecordWrite(ctx, "dept", "success")
+	s.auditWrite(ctx, tenantID, actor, "dept", summary)
 
 	s.invalidateMappingsCache(ctx, tenantID)
 	return result, nil
@@ -151,7 +212,13 @@ func (s *GroupMappingService) validateDepartments(ctx context.Context, desired [
 
 	invalid, err := s.catalog.ValidateDepartments(ctx, ids)
 	if err != nil {
-		return domain.ErrCatalogUnavailable
+		// A client that went away is not a catalog outage.
+		if isCanceled(ctx, err) {
+			return err
+		}
+		// Keep the cause (timeout, bad status, decode failure) for the
+		// 503 log line; the response body still carries only the code.
+		return domain.WithCause(domain.ErrCodeCatalogUnavailable, domain.ErrCatalogUnavailable.Message, err)
 	}
 	if len(invalid) > 0 {
 		strs := make([]string, len(invalid))
@@ -179,8 +246,11 @@ func (s *GroupMappingService) GetTenantRoleMappings(ctx context.Context, tenantI
 
 // ReplaceTenantRoleMappings implements GM-5: full-replacement reconcile of
 // group_tenant_role_mappings. role_code == "member" is rejected with
-// invalid_role (enforced by domain.GroupTenantRoleMapping.Validate).
-func (s *GroupMappingService) ReplaceTenantRoleMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupTenantRoleMapping) ([]domain.GroupTenantRoleMapping, error) {
+// invalid_role (enforced by domain.GroupTenantRoleMapping.Validate). A
+// caller without tenant_owner must leave the tenant's tenant_owner
+// mappings exactly as they are (domain.CheckOwnerMappingsUnchanged, run
+// under the reconcile lock) — otherwise role_assignment_forbidden.
+func (s *GroupMappingService) ReplaceTenantRoleMappings(ctx context.Context, tenantID uuid.UUID, actor domain.Actor, desired []domain.GroupTenantRoleMapping) ([]domain.GroupTenantRoleMapping, error) {
 	ctx, span := s.tracer.Start(ctx, "GroupMappingService.ReplaceTenantRoleMappings")
 	defer span.End()
 
@@ -189,13 +259,36 @@ func (s *GroupMappingService) ReplaceTenantRoleMappings(ctx context.Context, ten
 			return nil, err
 		}
 	}
+	if err := domain.CheckDistinctKeys(desired, domain.TenantRoleKey); err != nil {
+		return nil, err
+	}
 
-	result, err := s.tenantRoleRepo.ReplaceMappings(ctx, tenantID, desired)
+	var guards []func([]domain.GroupTenantRoleMapping) error
+	if !domain.CanManageOwnerMappings(actor) {
+		guards = append(guards, func(current []domain.GroupTenantRoleMapping) error {
+			return domain.CheckOwnerMappingsUnchanged(current, desired)
+		})
+	}
+
+	release, err := s.acquireWrite(ctx)
 	if err != nil {
-		s.metrics.RecordWrite(ctx, "tenant_role", "error")
+		s.metrics.RecordWrite(ctx, "tenant_role", writeResult(ctx, err))
+		return nil, err
+	}
+	defer release()
+
+	result, summary, err := s.tenantRoleRepo.ReplaceMappings(ctx, tenantID, desired, guards...)
+	if err != nil {
+		s.metrics.RecordWrite(ctx, "tenant_role", writeResult(ctx, err))
+		s.afterUncertainWrite(ctx, tenantID, actor, "tenant_role", err)
+		if code, _ := domain.CodeOf(err); code == domain.ErrCodeRoleAssignmentDenied {
+			s.logger.WarnContext(ctx, "group mapping write denied: tenant_owner mappings changed by a non-owner",
+				observability.LogFieldTenantID, tenantID.String(), observability.LogFieldUserID, actor.UserID, "mapping_type", "tenant_role")
+		}
 		return nil, fmt.Errorf("replace tenant role mappings: %w", err)
 	}
 	s.metrics.RecordWrite(ctx, "tenant_role", "success")
+	s.auditWrite(ctx, tenantID, actor, "tenant_role", summary)
 
 	s.invalidateMappingsCache(ctx, tenantID)
 	return result, nil
@@ -227,24 +320,59 @@ func (s *GroupMappingService) mappingsSnapshot(ctx context.Context, tenantID uui
 
 // ResolveGroups implements GM-I1: given a set of Keycloak group names,
 // returns every configured mapping across all three tables whose
-// keycloak_group_name matches one of them (case-insensitively). It is a
-// pure, side-effect-free read across all three tables for every call —
-// deliberately NOT cache-aside (LLD §6.2, GM-D3): department validity and
-// the mapping tables themselves are re-read live on every resolution,
-// never served from gm:mappings:{tenant}:local (that cache backs GM-1/3/6
-// admin reads only).
+// keycloak_group_name matches one of them (case-insensitively, by
+// domain.GroupKey). It is a pure, side-effect-free read of the mapping
+// tables for every call — deliberately NOT cache-aside (LLD §6.2, GM-D3):
+// it is never served from gm:mappings:{tenant}:local (that cache backs
+// GM-1/3/6 admin reads only).
 func (s *GroupMappingService) ResolveGroups(ctx context.Context, tenantID uuid.UUID, groupNames []string) (domain.GroupResolution, error) {
 	ctx, span := s.tracer.Start(ctx, "GroupMappingService.ResolveGroups")
 	defer span.End()
 
-	snapshot, err := s.loadFullSnapshot(ctx, tenantID)
+	names := normalizeGroupNames(groupNames)
+	if len(names) == 0 {
+		s.metrics.RecordResolutionCall(ctx, "success")
+		return domain.NewGroupResolution(), nil
+	}
+
+	// One transaction on one connection for all three tables, each
+	// filtered in SQL on its (tenant_id, group_key) unique index — this is
+	// the login-time hot path.
+	result, err := s.resolver.ResolveGroups(ctx, tenantID, names)
 	if err != nil {
-		s.metrics.RecordResolutionCall(ctx, "error")
-		return domain.GroupResolution{}, fmt.Errorf("load mappings snapshot: %w", err)
+		outcome := "error"
+		if isCanceled(ctx, err) {
+			outcome = "canceled"
+		}
+		s.metrics.RecordResolutionCall(ctx, outcome)
+		return domain.GroupResolution{}, fmt.Errorf("resolve groups: %w", err)
 	}
 
 	s.metrics.RecordResolutionCall(ctx, "success")
-	return filterResolution(snapshot, groupNames), nil
+	return result, nil
+}
+
+// normalizeGroupNames puts groupNames into the canonical stored form
+// (domain.NormalizeGroupName), dropping blanks, exact duplicates, and names
+// longer than any stored name can be (they cannot match, and an IdP token
+// can carry arbitrarily long ones). Duplicates are judged by
+// domain.GroupKey, the same key the repositories match on.
+func normalizeGroupNames(groupNames []string) []string {
+	seen := make(map[string]struct{}, len(groupNames))
+	out := make([]string, 0, len(groupNames))
+	for _, g := range groupNames {
+		n := domain.NormalizeGroupName(g)
+		if n == "" || !domain.GroupNameFits(n) {
+			continue
+		}
+		k := domain.GroupKey(n)
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, n)
+	}
+	return out
 }
 
 // loadFullSnapshot fetches every mapping configured for tenantID across all
@@ -277,35 +405,99 @@ func (s *GroupMappingService) loadFullSnapshot(ctx context.Context, tenantID uui
 	return domain.GroupResolution{DeptMappings: dept, DeptRoleMappings: deptRole, TenantRoleMappings: tenantRole}, nil
 }
 
-func (s *GroupMappingService) invalidateMappingsCache(ctx context.Context, tenantID uuid.UUID) {
-	if err := s.cache.InvalidateMappings(ctx, tenantID); err != nil {
-		s.logger.WarnContext(ctx, "mappings cache invalidation failed", "error", err.Error())
+// writeResult classifies a failed write for group_mapping_writes_total:
+// "rejected" for outcomes the caller caused or can retry (validation, 403
+// role_assignment_forbidden, 409 mapping_conflict, 422), "error" only for
+// server-side failures — so the write-path error-rate SLO pages on 5xx
+// alone, not on an admin's rejected PUT — and "canceled" when the client
+// went away first, which is neither.
+func writeResult(ctx context.Context, err error) string {
+	if isCanceled(ctx, err) {
+		return "canceled"
 	}
+	if domain.IsClientError(err) {
+		return "rejected"
+	}
+	return "error"
 }
 
-// filterResolution returns the subset of snapshot whose KeycloakGroupName
-// matches (case-insensitively) one of groupNames.
-func filterResolution(snapshot domain.GroupResolution, groupNames []string) domain.GroupResolution {
-	wanted := make(map[string]struct{}, len(groupNames))
-	for _, g := range groupNames {
-		wanted[strings.ToLower(strings.TrimSpace(g))] = struct{}{}
-	}
+// isCanceled reports whether err is (or was caused by) the caller canceling
+// the request — a disconnect, or an upstream caller's own deadline
+// canceling its GM-I1 call — rather than a server-side failure.
+func isCanceled(ctx context.Context, err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
+}
 
-	result := domain.NewGroupResolution()
-	for _, m := range snapshot.DeptMappings {
-		if _, ok := wanted[strings.ToLower(m.KeycloakGroupName)]; ok {
-			result.DeptMappings = append(result.DeptMappings, m)
+// auditWrite records who changed which tenant's mappings and by how much —
+// the per-write audit record LLD §7.5 requires. Group names are
+// deliberately not logged (tenant configuration data); the counts plus the
+// actor and tenant are enough to correlate with the tenant's GET history.
+func (s *GroupMappingService) auditWrite(ctx context.Context, tenantID uuid.UUID, actor domain.Actor, mappingType string, summary domain.ReconcileSummary) {
+	s.logger.InfoContext(ctx, "group mappings replaced",
+		"audit", true,
+		observability.LogFieldTenantID, tenantID.String(),
+		observability.LogFieldUserID, actor.UserID,
+		"mapping_type", mappingType,
+		"inserted", summary.Inserted,
+		"updated", summary.Updated,
+		"deleted", summary.Deleted,
+	)
+}
+
+// afterUncertainWrite handles a write that failed with a cancellation or
+// timeout. Such an error can arrive after the server already applied the
+// COMMIT (the client disconnected, or the deadline fired, while COMMIT was
+// in flight), so the outcome is unknown: fence the cache anyway (idempotent
+// and cheap — a spurious fence costs one uncached read) and write an audit
+// record marked outcome_unknown, so a committed change never goes
+// unaudited.
+func (s *GroupMappingService) afterUncertainWrite(ctx context.Context, tenantID uuid.UUID, actor domain.Actor, mappingType string, err error) {
+	// Only a context cancellation/deadline leaves the outcome unknown. A
+	// statement_timeout (57014, also request_timeout) is a server-side
+	// cancel of a statement inside the transaction: certainly rolled back.
+	if !isCanceled(ctx, err) && !errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
+	s.invalidateMappingsCache(ctx, tenantID)
+	s.logger.WarnContext(context.WithoutCancel(ctx), "group mappings write outcome unknown (canceled or timed out, possibly after commit)",
+		"audit", true,
+		"outcome_unknown", true,
+		observability.LogFieldTenantID, tenantID.String(),
+		observability.LogFieldUserID, actor.UserID,
+		"mapping_type", mappingType,
+		"error", err.Error(),
+	)
+}
+
+// invalidationTimeout bounds each post-commit invalidation attempt.
+const invalidationTimeout = time.Second
+
+// invalidateMappingsCache fences gm:mappings:{tenant}:local after a
+// committed write. It runs on a context detached from the request's
+// cancellation: the write has already committed, so a client disconnect or
+// the request deadline firing now must not skip the fence — go-redis fails
+// fast on a done context, and a skipped fence serves the old snapshot to
+// GM-1/3/6 for up to the 120s TTL. One retry absorbs a transient Valkey
+// blip; a final failure is counted as well as logged.
+func (s *GroupMappingService) invalidateMappingsCache(ctx context.Context, tenantID uuid.UUID) {
+	invalidateMappings(ctx, s.cache, s.metrics, s.logger, tenantID)
+}
+
+// invalidateMappings is the shared post-commit fence (writes and the
+// offboarding cascade): detached from request/message cancellation, one
+// retry, and a counted, logged final failure.
+func invalidateMappings(ctx context.Context, cache port.Cache, metrics *observability.Metrics, logger port.SlogStyleLogger, tenantID uuid.UUID) {
+	detached := context.WithoutCancel(ctx)
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		attemptCtx, cancel := context.WithTimeout(detached, invalidationTimeout)
+		err = cache.InvalidateMappings(attemptCtx, tenantID)
+		cancel()
+		if err == nil {
+			return
 		}
 	}
-	for _, m := range snapshot.DeptRoleMappings {
-		if _, ok := wanted[strings.ToLower(m.KeycloakGroupName)]; ok {
-			result.DeptRoleMappings = append(result.DeptRoleMappings, m)
-		}
-	}
-	for _, m := range snapshot.TenantRoleMappings {
-		if _, ok := wanted[strings.ToLower(m.KeycloakGroupName)]; ok {
-			result.TenantRoleMappings = append(result.TenantRoleMappings, m)
-		}
-	}
-	return result
+	metrics.RecordCacheInvalidationFailure()
+	logger.WarnContext(detached, "mappings cache invalidation failed; admin reads may be stale until the cache TTL expires",
+		observability.LogFieldTenantID, tenantID.String(), "error", err.Error())
 }

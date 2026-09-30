@@ -83,6 +83,13 @@ func StartPostgres(ctx context.Context) (*PostgresFixture, func(), error) {
 		return nil, nil, fmt.Errorf("apply migrations: %w", err)
 	}
 
+	// The migration creates group_mapping_app NOLOGIN with no password; its
+	// login is provisioned out of band — here, as the fixture's superuser.
+	if err := execAdmin(ctx, adminDSN, `ALTER ROLE group_mapping_app LOGIN PASSWORD 'group_mapping_app_dev_password'`); err != nil {
+		teardown()
+		return nil, nil, fmt.Errorf("provision app role login: %w", err)
+	}
+
 	appDSN := fmt.Sprintf("postgres://group_mapping_app:group_mapping_app_dev_password@%s:%s/group_mapping?sslmode=disable", host, port.Port())
 
 	return &PostgresFixture{AdminDSN: adminDSN, AppDSN: appDSN}, teardown, nil
@@ -112,6 +119,15 @@ func QueryRowScan(ctx context.Context, pool *pgcommon.Pool, dest []any, query st
 	return pgcommon.RunInTx(ctx, pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
 		return tx.QueryRow(ctx, query, args...).Scan(dest...)
 	})
+}
+
+func execAdmin(ctx context.Context, dsn, sql string) error {
+	pool, err := NewPool(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	return Exec(ctx, pool, sql)
 }
 
 func waitForPing(ctx context.Context, dsn string) error {

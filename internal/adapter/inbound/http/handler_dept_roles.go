@@ -31,7 +31,7 @@ func (h *handlers) getDeptRoleMappings(c *gin.Context) {
 
 	mappings, err := h.svc.GetDeptRoleMappings(c.Request.Context(), tenantID)
 	if err != nil {
-		respondDomainError(c, err)
+		h.respondDomainError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, DeptRoleMappingListResponse{Mappings: toDeptRoleMappingDTOs(mappings)})
@@ -54,6 +54,7 @@ func (h *handlers) getDeptRoleMappings(c *gin.Context) {
 // @Failure      415  {object}  gincommon.ErrorResponse  "unsupported_media_type — Content-Type must be application/json"
 // @Failure      500  {object}  gincommon.ErrorResponse
 // @Failure      503  {object}  gincommon.ErrorResponse  "db_unavailable — Postgres connectivity/resource failure"
+// @Failure      409  {object}  gincommon.ErrorResponse  "mapping_conflict — a concurrent write to this tenant's mappings is in progress; retry"
 // @Router       /api/v1/tenants/{id}/group-mappings/department-roles [put]
 func (h *handlers) putDeptRoleMappings(c *gin.Context) {
 	tenantID, ok := parseTenantID(c)
@@ -71,20 +72,20 @@ func (h *handlers) putDeptRoleMappings(c *gin.Context) {
 	for _, in := range req.Mappings {
 		m, err := fromDeptRoleMappingInput(in)
 		if err != nil {
-			respondDomainError(c, err)
+			h.respondDomainError(c, err)
 			return
 		}
 		desired = append(desired, m)
 	}
 
 	if err := checkNoDuplicateDeptRoleKeys(desired); err != nil {
-		respondDomainError(c, err)
+		h.respondDomainError(c, err)
 		return
 	}
 
-	result, err := h.svc.ReplaceDeptRoleMappings(c.Request.Context(), tenantID, desired)
+	result, err := h.svc.ReplaceDeptRoleMappings(c.Request.Context(), tenantID, actorFrom(c), desired)
 	if err != nil {
-		respondDomainError(c, err)
+		h.respondDomainError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, DeptRoleMappingListResponse{Mappings: toDeptRoleMappingDTOs(result)})

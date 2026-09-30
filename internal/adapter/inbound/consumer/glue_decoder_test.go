@@ -32,6 +32,11 @@ func TestGlueDecoder_RejectsBadFrames(t *testing.T) {
 	bad[0] = 0xFF
 	_, err = GlueDecoder{}.Decode(context.Background(), "x", bad)
 	assert.ErrorContains(t, err, "unexpected header version")
+
+	compressed := glueFrame([]byte(`{}`))
+	compressed[1] = 0x05
+	_, err = GlueDecoder{}.Decode(context.Background(), "x", compressed)
+	assert.ErrorContains(t, err, "unsupported compression")
 }
 
 func TestGlueDecoder_EncodeAlwaysFails(t *testing.T) {

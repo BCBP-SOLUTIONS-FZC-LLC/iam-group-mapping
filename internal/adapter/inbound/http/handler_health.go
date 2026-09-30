@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -19,6 +20,9 @@ type healthHandlers struct {
 	postgres Pinger
 	cache    Pinger
 	catalog  Pinger
+
+	cacheCheck   softCheck
+	catalogCheck softCheck
 }
 
 // healthz is a pure liveness check: if the process can answer HTTP at all,
@@ -34,49 +38,81 @@ func (h *healthHandlers) healthz(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
 
-// readyz checks postgres, valkey, and the Catalog Service, and reports 503
-// if any of them is unreachable.
+// readinessTimeout bounds each dependency check. Checks run concurrently,
+// so the whole probe answers within this budget — below the kubelet's
+// readinessProbe timeoutSeconds (3s), so a slow dependency yields a 503
+// JSON body rather than a probe timeout.
+const readinessTimeout = 2 * time.Second
+
+// softCheckTTL is how long a Valkey/Catalog check result is reused. Those
+// checks never gate readiness, so there is no reason for every pod to hit
+// the Catalog Service's department listing on every 10s probe.
+const softCheckTTL = 30 * time.Second
+
+// softCheck caches the last result of a non-gating dependency check.
+type softCheck struct {
+	mu      sync.Mutex
+	at      time.Time
+	healthy bool
+}
+
+func (s *softCheck) status(ctx context.Context, p Pinger) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.at.IsZero() || time.Since(s.at) >= softCheckTTL {
+		healthy := p.Ping(ctx) == nil
+		// A ping cut short by the probe's own deadline or disconnect says
+		// nothing about the dependency — report it, but don't cache it.
+		if ctx.Err() != nil {
+			return statusOf(healthy)
+		}
+		s.healthy, s.at = healthy, time.Now()
+	}
+	return statusOf(s.healthy)
+}
+
+func statusOf(healthy bool) string {
+	if healthy {
+		return "ok"
+	}
+	return "degraded"
+}
+
+// readyz gates readiness on Postgres only, and reports Valkey and the
+// Catalog Service as "degraded" without failing. Every endpoint needs
+// Postgres; Valkey is an advisory cache every read falls back from, and
+// only GM-4 writes need the Catalog Service. Gating readiness on either
+// would let one soft-dependency outage pull every pod out of the Service
+// at once — taking GM-I1 (login-time resolution) down with it.
 //
 // @Summary      Readiness probe
-// @Description  Checks Postgres, Valkey, and the Catalog Service. Returns 503 if any dependency is unreachable.
+// @Description  Returns 503 only if Postgres is unreachable. Valkey and the Catalog Service are reported as "degraded" in checks but never fail readiness.
 // @Tags         infra
 // @Produce      json
 // @Success      200  {object}  map[string]interface{}
 // @Failure      503  {object}  map[string]interface{}
 // @Router       /readyz [get]
 func (h *healthHandlers) readyz(c *gin.Context) {
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), readinessTimeout)
 	defer cancel()
 
-	healthy := true
-	checks := gin.H{}
+	var pgErr error
+	var valkey, catalog string
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() { defer wg.Done(); pgErr = h.postgres.Ping(ctx) }()
+	go func() { defer wg.Done(); valkey = h.cacheCheck.status(ctx, h.cache) }()
+	go func() { defer wg.Done(); catalog = h.catalogCheck.status(ctx, h.catalog) }()
+	wg.Wait()
 
-	if err := h.postgres.Ping(ctx); err != nil {
+	checks := gin.H{"postgres": "ok", "valkey": valkey, "catalog": catalog}
+	status, overall := http.StatusOK, "ok"
+	if valkey != "ok" || catalog != "ok" {
+		overall = "degraded"
+	}
+	if pgErr != nil {
 		checks["postgres"] = "error"
-		healthy = false
-	} else {
-		checks["postgres"] = "ok"
-	}
-
-	if err := h.cache.Ping(ctx); err != nil {
-		checks["valkey"] = "error"
-		healthy = false
-	} else {
-		checks["valkey"] = "ok"
-	}
-
-	if err := h.catalog.Ping(ctx); err != nil {
-		checks["catalog"] = "error"
-		healthy = false
-	} else {
-		checks["catalog"] = "ok"
-	}
-
-	status := http.StatusOK
-	overall := "ok"
-	if !healthy {
-		status = http.StatusServiceUnavailable
-		overall = "error"
+		status, overall = http.StatusServiceUnavailable, "error"
 	}
 	c.JSON(status, gin.H{"status": overall, "checks": checks})
 }

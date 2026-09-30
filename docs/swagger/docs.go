@@ -166,6 +166,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
                     },
+                    "409": {
+                        "description": "mapping_conflict — a concurrent write to this tenant's mappings is in progress; retry",
+                        "schema": {
+                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                        }
+                    },
                     "415": {
                         "description": "unsupported_media_type — Content-Type must be application/json",
                         "schema": {
@@ -306,6 +312,12 @@ const docTemplate = `{
                     },
                     "403": {
                         "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "mapping_conflict — a concurrent write to this tenant's mappings is in progress; retry",
                         "schema": {
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
@@ -455,7 +467,13 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "Forbidden",
+                        "description": "forbidden (caller lacks tenant_admin/tenant_owner, or another tenant) or role_assignment_forbidden (a non-owner added, changed, or removed a tenant_owner mapping)",
+                        "schema": {
+                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "mapping_conflict — a concurrent write to this tenant's mappings is in progress; retry",
                         "schema": {
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
@@ -571,7 +589,7 @@ const docTemplate = `{
         },
         "/readyz": {
             "get": {
-                "description": "Checks Postgres, Valkey, and the Catalog Service. Returns 503 if any dependency is unreachable.",
+                "description": "Returns 503 only if Postgres is unreachable. Valkey and the Catalog Service are reported as \"degraded\" in checks but never fail readiness.",
                 "produces": [
                     "application/json"
                 ],
@@ -659,9 +677,13 @@ const docTemplate = `{
         },
         "http.DeptMappingListRequest": {
             "type": "object",
+            "required": [
+                "mappings"
+            ],
             "properties": {
                 "mappings": {
                     "type": "array",
+                    "maxItems": 500,
                     "items": {
                         "$ref": "#/definitions/http.DeptMappingInput"
                     }
@@ -722,9 +744,13 @@ const docTemplate = `{
         },
         "http.DeptRoleMappingListRequest": {
             "type": "object",
+            "required": [
+                "mappings"
+            ],
             "properties": {
                 "mappings": {
                     "type": "array",
+                    "maxItems": 500,
                     "items": {
                         "$ref": "#/definitions/http.DeptRoleMappingInput"
                     }
@@ -744,9 +770,13 @@ const docTemplate = `{
         },
         "http.GroupResolutionRequest": {
             "type": "object",
+            "required": [
+                "groups"
+            ],
             "properties": {
                 "groups": {
                     "type": "array",
+                    "maxItems": 1000,
                     "items": {
                         "type": "string"
                     }
@@ -819,9 +849,13 @@ const docTemplate = `{
         },
         "http.TenantRoleMappingListRequest": {
             "type": "object",
+            "required": [
+                "mappings"
+            ],
             "properties": {
                 "mappings": {
                     "type": "array",
+                    "maxItems": 500,
                     "items": {
                         "$ref": "#/definitions/http.TenantRoleMappingInput"
                     }

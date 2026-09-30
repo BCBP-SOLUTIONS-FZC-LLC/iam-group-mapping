@@ -3,6 +3,7 @@ package observability
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -166,4 +167,58 @@ func gaugeValue(t *testing.T, g *prometheus.GaugeVec, key string) float64 {
 		t.Fatalf("write metric: %v", err)
 	}
 	return pb.GetGauge().GetValue()
+}
+
+// TestRecordUnknownEventAcknowledged_BoundsEventTypeLabel verifies a
+// producer sending many distinct types cannot mint unbounded series.
+func TestRecordUnknownEventAcknowledged_BoundsEventTypeLabel(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m, err := NewMetricsOn(reg)
+	if err != nil {
+		t.Fatalf("new metrics: %v", err)
+	}
+	for i := range 100 {
+		m.RecordUnknownEventAcknowledged("offboarding_consumer", fmt.Sprintf("Type%d", i))
+	}
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	for _, f := range families {
+		if f.GetName() != "group_mapping_unknown_event_acknowledged_total" {
+			continue
+		}
+		if got := len(f.GetMetric()); got != 21 {
+			t.Fatalf("expected 20 tracked types + other = 21 series, got %d", got)
+		}
+		return
+	}
+	t.Fatal("metric not found")
+}
+
+func TestNewMetrics_PreinitializesOffboardingCascade(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	if _, err := NewMetricsOn(reg); err != nil {
+		t.Fatal(err)
+	}
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, mf := range mfs {
+		if mf.GetName() != "group_mapping_tenant_offboarding_cascade_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "result" {
+					seen[l.GetValue()] = true
+				}
+			}
+		}
+	}
+	if !seen["success"] || !seen["error"] {
+		t.Fatalf("expected success and error series at 0, got %v", seen)
+	}
 }

@@ -259,18 +259,39 @@ func TestPing(t *testing.T) {
 	}
 }
 
-func TestPing_ClientErrorStatusIsNotFailure(t *testing.T) {
-	// A 4xx from /api/v1/internal/departments (e.g. auth misconfigured)
-	// should not fail readiness — only >=500 does.
+func TestPing_ClientErrorStatusFails(t *testing.T) {
+	// A 401/403/404 from /api/v1/internal/departments (auth or routing
+	// misconfigured) means every GM-4 write would fail — not healthy.
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+		}))
+		tracer := nooptrace.NewTracerProvider().Tracer("test")
+		client := catalogclient.NewClient(srv.URL, srv.Client(), &cacheAdapter{}, testMetrics(t), newLogger(), tracer)
+		if err := client.Ping(context.Background()); err == nil {
+			t.Errorf("expected status %d to fail the ping", status)
+		}
+		srv.Close()
+	}
+}
+
+func TestPing_RecentFetchAnswersWithoutIO(t *testing.T) {
+	var hits int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
+		hits++
+		_ = json.NewEncoder(w).Encode(departmentsBody())
 	}))
 	defer srv.Close()
 
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
 	client := catalogclient.NewClient(srv.URL, srv.Client(), &cacheAdapter{}, testMetrics(t), newLogger(), tracer)
-	if err := client.Ping(context.Background()); err != nil {
-		t.Fatalf("expected a 4xx to be treated as healthy, got error: %v", err)
+	for range 3 {
+		if err := client.Ping(context.Background()); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if hits != 1 {
+		t.Fatalf("expected one catalog fetch across three pings, got %d", hits)
 	}
 }
 
@@ -342,5 +363,152 @@ func TestPing_RequestBuildFailure(t *testing.T) {
 	client := catalogclient.NewClient("http://example.com\x7f", nil, &cacheAdapter{}, testMetrics(t), newLogger(), tracer)
 	if err := client.Ping(context.Background()); err == nil {
 		t.Fatal("expected an error building the request")
+	}
+}
+
+// TestValidateDepartments_CachedRejectionRefetchesOnce guards the fix for
+// false 422s: a department created after the 600s cache was populated must
+// be accepted after one refetch, and the cache must be refreshed.
+func TestValidateDepartments_CachedRejectionRefetchesOnce(t *testing.T) {
+	newID := uuid.New()
+	var requests int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&requests, 1)
+		_ = json.NewEncoder(w).Encode(departmentsBody(
+			map[string]any{"id": newID, "code": "NEW", "name": "New", "is_active": true},
+		))
+	}))
+	defer srv.Close()
+
+	cache := &cacheAdapter{hasDepts: true, departments: []domain.DepartmentValidity{}}
+	tracer := nooptrace.NewTracerProvider().Tracer("test")
+	client := catalogclient.NewClient(srv.URL, srv.Client(), cache, testMetrics(t), newLogger(), tracer)
+
+	invalid, err := client.ValidateDepartments(context.Background(), []uuid.UUID{newID})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(invalid) != 0 {
+		t.Fatalf("expected the newly created department to validate after refetch, got invalid=%v", invalid)
+	}
+	if atomic.LoadInt32(&requests) != 1 || !cache.setCalled {
+		t.Fatalf("expected exactly one refetch that repopulates the cache, got requests=%d setCalled=%v", requests, cache.setCalled)
+	}
+}
+
+// TestValidateDepartments_RefetchFailureKeepsCachedVerdict verifies that a
+// failing refetch neither errors the request nor changes the cached answer.
+func TestValidateDepartments_RefetchFailureKeepsCachedVerdict(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	cache := &cacheAdapter{hasDepts: true, departments: []domain.DepartmentValidity{}}
+	tracer := nooptrace.NewTracerProvider().Tracer("test")
+	client := catalogclient.NewClient(srv.URL, srv.Client(), cache, testMetrics(t), newLogger(), tracer)
+
+	unknownID := uuid.New()
+	invalid, err := client.ValidateDepartments(context.Background(), []uuid.UUID{unknownID})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(invalid) != 1 || invalid[0] != unknownID {
+		t.Fatalf("expected the cached rejection to stand, got %v", invalid)
+	}
+}
+
+// TestValidateDepartments_OversizedResponseRejected verifies the response
+// body limit: a body beyond it fails decoding instead of being buffered.
+func TestValidateDepartments_OversizedResponseRejected(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"departments":[`)
+		chunk := `{"id":"00000000-0000-0000-0000-000000000000","code":"X","name":"padpadpadpadpadpadpadpadpadpadpadpad","is_active":true},`
+		for written := 0; written < 9<<20; written += len(chunk) {
+			_, _ = io.WriteString(w, chunk)
+		}
+	}))
+	defer srv.Close()
+
+	tracer := nooptrace.NewTracerProvider().Tracer("test")
+	client := catalogclient.NewClient(srv.URL, srv.Client(), &cacheAdapter{}, testMetrics(t), newLogger(), tracer)
+	if _, err := client.ValidateDepartments(context.Background(), []uuid.UUID{uuid.New()}); err == nil {
+		t.Fatal("expected an oversized catalog response to fail")
+	}
+}
+
+// TestValidateDepartments_RefetchRateLimited verifies repeated GM-4 writes
+// carrying an unknown department cost at most one refetch per interval.
+func TestValidateDepartments_RefetchRateLimited(t *testing.T) {
+	var requests int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&requests, 1)
+		_ = json.NewEncoder(w).Encode(departmentsBody())
+	}))
+	defer srv.Close()
+
+	cache := &cacheAdapter{hasDepts: true, departments: []domain.DepartmentValidity{}}
+	tracer := nooptrace.NewTracerProvider().Tracer("test")
+	client := catalogclient.NewClient(srv.URL, srv.Client(), cache, testMetrics(t), newLogger(), tracer)
+
+	for range 5 {
+		invalid, err := client.ValidateDepartments(context.Background(), []uuid.UUID{uuid.New()})
+		if err != nil || len(invalid) != 1 {
+			t.Fatalf("expected one invalid id and no error, got invalid=%v err=%v", invalid, err)
+		}
+	}
+	if got := atomic.LoadInt32(&requests); got != 1 {
+		t.Fatalf("expected exactly 1 refetch across 5 rejected writes, got %d", got)
+	}
+}
+
+// TestValidateDepartments_CanceledCallerStopsWaiting verifies a caller
+// whose context is canceled returns promptly instead of waiting out a slow
+// shared fetch.
+func TestValidateDepartments_CanceledCallerStopsWaiting(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-release
+		_ = json.NewEncoder(w).Encode(departmentsBody())
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	tracer := nooptrace.NewTracerProvider().Tracer("test")
+	client := catalogclient.NewClient(srv.URL, srv.Client(), &cacheAdapter{}, testMetrics(t), newLogger(), tracer)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := client.ValidateDepartments(ctx, []uuid.UUID{uuid.New()}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+// TestPing_FailedFetchClearsFreshness: once a fetch fails (here a GM-4
+// validation against a cold cache hitting a 403), Ping stops vouching for
+// the Catalog Service on the strength of an older success.
+func TestPing_FailedFetchClearsFreshness(t *testing.T) {
+	fail := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if fail {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(departmentsBody())
+	}))
+	defer srv.Close()
+
+	tracer := nooptrace.NewTracerProvider().Tracer("test")
+	coldCache := &cacheAdapter{getErr: errors.New("valkey down")}
+	client := catalogclient.NewClient(srv.URL, srv.Client(), coldCache, testMetrics(t), newLogger(), tracer)
+	if err := client.Ping(context.Background()); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	fail = true
+	if _, err := client.ValidateDepartments(context.Background(), []uuid.UUID{uuid.New()}); err == nil {
+		t.Fatal("expected validation to fail against a failing catalog with a cold cache")
+	}
+	if err := client.Ping(context.Background()); err == nil {
+		t.Fatal("expected Ping to fail right after a failed catalog fetch")
 	}
 }

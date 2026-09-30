@@ -5,12 +5,27 @@ import (
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/trace"
 
+	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
+	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
 )
 
 type handlers struct {
 	svc    port.GroupMappingService
 	tracer trace.Tracer
+	logger port.SlogStyleLogger
+}
+
+// actorFrom builds the domain.Actor for a write from the gateway-verified
+// RequestContext. requireRoles has already rejected requests without one,
+// so the zero Actor (no roles, so no owner rights) is only a defensive
+// fallback.
+func actorFrom(c *gin.Context) domain.Actor {
+	rc, ok := gincommon.RequestContext(c)
+	if !ok {
+		return domain.Actor{}
+	}
+	return domain.Actor{UserID: rc.UserID, Roles: rc.Roles}
 }
 
 // parseTenantID extracts and validates the ":id" path parameter shared by

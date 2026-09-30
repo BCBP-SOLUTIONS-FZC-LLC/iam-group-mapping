@@ -35,7 +35,7 @@ func newTestService(t *testing.T, catalogSrv *httptest.Server) *service.GroupMap
 		t.Fatalf("metrics: %v", err)
 	}
 	catalog := catalogclient.NewClient(catalogSrv.URL, catalogSrv.Client(), cache, metrics, logger, tracer)
-	return service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, catalog, metrics, logger, tracer)
+	return service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, postgres.NewGroupResolutionRepository(pgPool), cache, catalog, metrics, logger, tracer)
 }
 
 // catalogDepartmentsBody mirrors CAT-I1's exact wire shape (Catalog Service
@@ -57,7 +57,7 @@ func TestService_ReplaceDeptMappings_ValidatesAgainstRealCatalogService(t *testi
 	ctx := context.Background()
 	tenantID := uuid.New()
 
-	_, err := svc.ReplaceDeptMappings(ctx, tenantID, []domain.GroupDeptMapping{
+	_, err := svc.ReplaceDeptMappings(ctx, tenantID, testOwner, []domain.GroupDeptMapping{
 		{KeycloakGroupName: "eng", DepartmentID: uuid.New()}, // not in the catalog response above
 	})
 	code, ok := domain.CodeOf(err)
@@ -65,7 +65,7 @@ func TestService_ReplaceDeptMappings_ValidatesAgainstRealCatalogService(t *testi
 		t.Fatalf("expected department_not_in_catalog, got %v", err)
 	}
 
-	result, err := svc.ReplaceDeptMappings(ctx, tenantID, []domain.GroupDeptMapping{
+	result, err := svc.ReplaceDeptMappings(ctx, tenantID, testOwner, []domain.GroupDeptMapping{
 		{KeycloakGroupName: "finance-team", DepartmentID: financeID},
 	})
 	if err != nil {
@@ -99,7 +99,7 @@ func TestService_ReplaceMappings_InvalidatesRealCache(t *testing.T) {
 		t.Fatalf("expected cache to be warm before write, hit=%v err=%v", hit, err)
 	}
 
-	if _, err := svc.ReplaceDeptRoleMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
+	if _, err := svc.ReplaceDeptRoleMappings(ctx, tenantID, testOwner, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "reviewers", RoleCode: domain.Reviewer},
 	}); err != nil {
 		t.Fatalf("replace dept role mappings: %v", err)

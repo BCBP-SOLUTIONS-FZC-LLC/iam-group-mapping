@@ -9,14 +9,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
@@ -30,7 +33,29 @@ type Client struct {
 	metrics    port.MetricsRecorder
 	logger     port.SlogStyleLogger
 	tracer     trace.Tracer
+
+	// fetches collapses concurrent Catalog fetches (a cold cache under a
+	// burst of GM-4 writes) into one request.
+	fetches singleflight.Group
+	// lastRefresh (unix nanos) rate-limits the refetch-on-rejection path in
+	// ValidateDepartments to one per minRefetchInterval.
+	lastRefresh atomic.Int64
+	// lastHealthy (unix nanos) is the last successful fetch as seen by Ping;
+	// any failed fetch zeroes it, so readiness reports a Catalog outage (or
+	// a 401/403 auth break) on the next probe instead of up to
+	// pingFreshness later.
+	lastHealthy atomic.Int64
 }
+
+// minRefetchInterval bounds how often a cached rejection may trigger a
+// fresh Catalog listing. Without it, every sequential GM-4 carrying a
+// genuinely unknown department — a UI retry loop, or a caller probing IDs —
+// would cost one full department listing against the Catalog Service.
+const minRefetchInterval = 30 * time.Second
+
+// maxResponseBytes bounds the CAT-I1 response body decoded into memory, so
+// a misbehaving Catalog Service cannot exhaust this process's heap.
+const maxResponseBytes = 8 << 20
 
 var _ port.CatalogClient = (*Client)(nil)
 
@@ -124,7 +149,7 @@ func (c *Client) fetchDepartments(ctx context.Context) ([]domain.DepartmentValid
 	}
 
 	var out internalDepartmentsResponse
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(&out); err != nil {
 		return nil, fmt.Errorf("catalogclient: decode response: %w", err)
 	}
 
@@ -139,39 +164,94 @@ func (c *Client) fetchDepartments(ctx context.Context) ([]domain.DepartmentValid
 // and falling back to the Catalog Service on a miss. The only case that
 // returns an error is a cold cache combined with an unreachable/erroring
 // Catalog Service — exactly the condition the service layer maps to
-// domain.ErrCatalogUnavailable (HTTP 503).
-func (c *Client) departments(ctx context.Context) ([]domain.DepartmentValidity, error) {
-	if cached, hit, err := c.cache.GetDepartments(ctx); err != nil {
-		c.logger.WarnContext(ctx, "departments cache read failed, falling back to catalog service", "error", err.Error())
+// domain.ErrCatalogUnavailable (HTTP 503). fromCache reports whether the
+// list came from the cache (and so may be up to 600s old).
+func (c *Client) departments(ctx context.Context) (departments []domain.DepartmentValidity, fromCache bool, err error) {
+	if cached, hit, cacheErr := c.cache.GetDepartments(ctx); cacheErr != nil {
+		c.logger.WarnContext(ctx, "departments cache read failed, falling back to catalog service", "error", cacheErr.Error())
 	} else if hit {
 		c.metrics.RecordCacheHit(port.CacheKeyDepartments, true)
-		return cached, nil
+		return cached, true, nil
 	}
 	c.metrics.RecordCacheHit(port.CacheKeyDepartments, false)
 
-	fetched, err := c.fetchDepartments(ctx)
-	if err != nil {
-		return nil, err
-	}
+	fetched, err := c.refresh(ctx)
+	return fetched, false, err
+}
 
-	if err := c.cache.SetDepartments(ctx, fetched); err != nil {
-		c.logger.WarnContext(ctx, "departments cache population failed", "error", err.Error())
+// refresh fetches the department list from the Catalog Service (collapsing
+// concurrent callers into one request) and repopulates the cache. The
+// shared fetch runs on a context detached from any one caller's
+// cancellation, so one canceled request cannot fail the others waiting on
+// it; the HTTP client's own timeout still bounds it.
+func (c *Client) refresh(ctx context.Context) ([]domain.DepartmentValidity, error) {
+	ch := c.fetches.DoChan("departments", func() (any, error) {
+		fetchCtx := context.WithoutCancel(ctx)
+		fetched, err := c.fetchDepartments(fetchCtx)
+		if err != nil {
+			c.lastHealthy.Store(0)
+			return nil, err
+		}
+		now := time.Now().UnixNano()
+		c.lastRefresh.Store(now)
+		c.lastHealthy.Store(now)
+		if err := c.cache.SetDepartments(fetchCtx, fetched); err != nil {
+			c.logger.WarnContext(fetchCtx, "departments cache population failed", "error", err.Error())
+		}
+		return fetched, nil
+	})
+	// A caller whose own request is canceled stops waiting immediately;
+	// the shared fetch carries on for the others.
+	select {
+	case <-ctx.Done():
+		return nil, fmt.Errorf("catalogclient: %w", ctx.Err())
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		departments, _ := res.Val.([]domain.DepartmentValidity) //nolint:errcheck // the callback only ever returns this type
+		return departments, nil
 	}
-	return fetched, nil
+}
+
+// refetchAllowed reports whether a cached rejection may trigger a refetch
+// now (see minRefetchInterval).
+func (c *Client) refetchAllowed() bool {
+	last := c.lastRefresh.Load()
+	return last == 0 || time.Since(time.Unix(0, last)) >= minRefetchInterval
 }
 
 // ValidateDepartments implements port.CatalogClient. department_id is a
 // cross-*service* reference to the Catalog Service's departments(id)
 // (LLD §4.2.3) — validated by UUID, not by a human-readable code.
+//
+// When a cached list rejects any ID, the list is refetched once before
+// answering: a department created in the Catalog within the last 600s is
+// otherwise absent from the cache and would be rejected with a false 422.
+// If that refetch fails, the cached verdict stands. Refetches are limited to
+// one per minRefetchInterval.
 func (c *Client) ValidateDepartments(ctx context.Context, departmentIDs []uuid.UUID) ([]uuid.UUID, error) {
 	ctx, span := c.tracer.Start(ctx, "CatalogClient.ValidateDepartments")
 	defer span.End()
 
-	departments, err := c.departments(ctx)
+	departments, fromCache, err := c.departments(ctx)
 	if err != nil {
 		return nil, err
 	}
 
+	invalid := invalidDepartments(departments, departmentIDs)
+	if len(invalid) > 0 && fromCache && c.refetchAllowed() {
+		fresh, refreshErr := c.refresh(ctx)
+		if refreshErr != nil {
+			c.logger.WarnContext(ctx, "catalog refetch after cache rejection failed, using cached department list", "error", refreshErr.Error())
+			return invalid, nil
+		}
+		invalid = invalidDepartments(fresh, departmentIDs)
+	}
+	return invalid, nil
+}
+
+func invalidDepartments(departments []domain.DepartmentValidity, departmentIDs []uuid.UUID) []uuid.UUID {
 	activeByID := make(map[uuid.UUID]bool, len(departments))
 	for _, d := range departments {
 		activeByID[d.ID] = d.Active
@@ -183,26 +263,29 @@ func (c *Client) ValidateDepartments(ctx context.Context, departmentIDs []uuid.U
 			invalid = append(invalid, id)
 		}
 	}
-	return invalid, nil
+	return invalid
 }
 
-// Ping implements port.CatalogClient, for use by readiness probes.
+// pingFreshness is how long a successful department fetch vouches for the
+// Catalog Service in Ping — the gm:departments TTL (600s), i.e. as long as
+// GM-4 could validate from that fetch's cached list anyway.
+const pingFreshness = 10 * time.Minute
+
+// Ping implements port.CatalogClient, for use by readiness probes. It
+// reports whether GM-4 can validate departments right now, via the same
+// fetch path GM-4 uses: a successful fetch within pingFreshness answers
+// without any I/O; otherwise it refreshes (which also warms
+// gm:departments). Any non-200 — including 401/403, an auth
+// misconfiguration under which every GM-4 write would fail — or an
+// undecodable body is unhealthy. It used to GET the full listing (up to
+// 8 MiB) on every check, discard the body, and treat every status below 500
+// as healthy.
 func (c *Client) Ping(ctx context.Context) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+internalDepartmentsPath, http.NoBody)
-	if err != nil {
-		return fmt.Errorf("catalogclient: build ping request: %w", err)
+	if last := c.lastHealthy.Load(); last != 0 && time.Since(time.Unix(0, last)) < pingFreshness {
+		return nil
 	}
-	setInternalHeaders(req)
-	injectTraceContext(ctx, req)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
+	if _, err := c.refresh(ctx); err != nil {
 		return fmt.Errorf("catalogclient: ping failed: %w", err)
-	}
-	defer c.closeBody(ctx, resp)
-
-	if resp.StatusCode >= http.StatusInternalServerError {
-		return fmt.Errorf("catalogclient: ping returned status %d", resp.StatusCode)
 	}
 	return nil
 }

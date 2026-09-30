@@ -97,13 +97,22 @@ func TestMigrationDSNFromEnv_UsesMIGRATION_DATABASE_URL_WhenSet(t *testing.T) {
 	}
 }
 
-func TestMigrationDSNFromEnv_AppliesStatementTimeout(t *testing.T) {
-	t.Setenv("MIGRATION_DATABASE_URL", "postgres://migrator:pw@db:5432/group_mapping?sslmode=disable")
+func TestMigrationDSNFromEnv_NeverAppliesStatementTimeout(t *testing.T) {
 	t.Setenv("PG_STATEMENT_TIMEOUT", "5s")
 
-	got := postgres.MigrationDSNFromEnv()
-	if !strings.Contains(got, "statement_timeout%3D5000") {
-		t.Fatalf("MigrationDSNFromEnv() = %q, want statement_timeout=5000 encoded in options", got)
+	t.Setenv("MIGRATION_DATABASE_URL", "postgres://migrator:pw@db:5432/group_mapping?sslmode=disable")
+	if got := postgres.MigrationDSNFromEnv(); strings.Contains(got, "statement_timeout") {
+		t.Fatalf("MigrationDSNFromEnv() = %q, must not carry the request-path statement_timeout", got)
+	}
+
+	t.Setenv("MIGRATION_DATABASE_URL", "")
+	t.Setenv("DATABASE_URL", "")
+	t.Setenv("PG_HOST", "db")
+	t.Setenv("PG_USER", "migrator")
+	t.Setenv("PG_PASSWORD", "pw")
+	t.Setenv("PG_DBNAME", "group_mapping")
+	if got := postgres.MigrationDSNFromEnv(); strings.Contains(got, "statement_timeout") {
+		t.Fatalf("MigrationDSNFromEnv() fallback = %q, must not carry the request-path statement_timeout", got)
 	}
 }
 

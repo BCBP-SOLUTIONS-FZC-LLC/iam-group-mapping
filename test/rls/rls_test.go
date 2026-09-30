@@ -18,7 +18,7 @@ func seedDeptMapping(ctx context.Context, t *testing.T, tenantID uuid.UUID, grou
 	t.Helper()
 	var id uuid.UUID
 	err := testutil.QueryRowScan(ctx, adminDB, []any{&id},
-		`INSERT INTO group_dept_mappings (tenant_id, keycloak_group_name, department_id) VALUES ($1, $2, $3) RETURNING id`,
+		`INSERT INTO group_dept_mappings (tenant_id, keycloak_group_name, group_key, department_id) VALUES ($1, $2, lower($2), $3) RETURNING id`,
 		tenantID, groupName, departmentID,
 	)
 	if err != nil {
@@ -111,7 +111,7 @@ func TestRLS_CrossTenantWrite_Denied(t *testing.T) {
 		if _, bindErr := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, tenantB.String()); bindErr != nil {
 			t.Fatalf("bind guc: %v", bindErr)
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO group_dept_mappings (tenant_id, keycloak_group_name, department_id) VALUES ($1, 'x', $2)`, tenantA, uuid.New())
+		_, err := tx.Exec(ctx, `INSERT INTO group_dept_mappings (tenant_id, keycloak_group_name, group_key, department_id) VALUES ($1, 'x', 'x', $2)`, tenantA, uuid.New())
 		if err == nil {
 			return fmt.Errorf("expected an insert scoped to a different tenant than the bound GUC to be rejected")
 		}

@@ -244,3 +244,123 @@ func TestHandle_UnknownEventType_InvalidID_ReturnsError(t *testing.T) {
 		t.Fatal("expected error for an unknown type with a malformed envelope id")
 	}
 }
+
+// TestHandle_EmptyType_NeverPurges guards against a type-less envelope
+// being treated as TenantMembershipsPurged: it must error (so it reaches
+// the DLQ) and never run the cascade or be marked processed.
+func TestHandle_EmptyType_NeverPurges(t *testing.T) {
+	svc := &fakeOffboardingService{}
+	store := newFakeIdempotencyStore()
+	c := newTestConsumer(svc, store)
+
+	err := c.Handle(context.Background(), envelope(uuid.New().String(), "", uuid.New().String()))
+	if err == nil {
+		t.Fatal("expected an error for an envelope with no type")
+	}
+	if len(svc.calls) != 0 || store.markCalls != 0 {
+		t.Fatalf("expected no cascade and no MarkProcessed, got calls=%d marks=%d", len(svc.calls), store.markCalls)
+	}
+}
+
+// TestHandle_PayloadTenantMismatch_NeverPurges verifies an event whose
+// payload names a different tenant than its envelope is rejected.
+func TestHandle_PayloadTenantMismatch_NeverPurges(t *testing.T) {
+	svc := &fakeOffboardingService{}
+	c := newTestConsumer(svc, newFakeIdempotencyStore())
+
+	env := envelope(uuid.New().String(), "TenantMembershipsPurged", uuid.New().String())
+	env.Payload = json.RawMessage(`{"tenant_id":"` + uuid.New().String() + `"}`)
+	if err := c.Handle(context.Background(), env); err == nil {
+		t.Fatal("expected an error for a payload/envelope tenant_id mismatch")
+	}
+	if len(svc.calls) != 0 {
+		t.Fatalf("expected no cascade, got %d", len(svc.calls))
+	}
+}
+
+// TestHandle_PayloadChecks verifies which payload shapes are accepted.
+func TestHandle_PayloadChecks(t *testing.T) {
+	tenantID := uuid.New()
+	cases := map[string]struct {
+		payload string
+		wantErr bool
+	}{
+		"absent":         {"", false},
+		"null":           {"null", false},
+		"no tenant_id":   {`{"actor_id":"x"}`, false},
+		"matching":       {`{"tenant_id":"` + tenantID.String() + `"}`, false},
+		"not an object":  {`[1,2]`, true},
+		"invalid tenant": {`{"tenant_id":"nope"}`, true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			svc := &fakeOffboardingService{}
+			c := newTestConsumer(svc, newFakeIdempotencyStore())
+			env := envelope(uuid.New().String(), "TenantMembershipsPurged", tenantID.String())
+			if tc.payload != "" {
+				env.Payload = json.RawMessage(tc.payload)
+			}
+			err := c.Handle(context.Background(), env)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err=%v, wantErr=%v", err, tc.wantErr)
+			}
+			if !tc.wantErr && len(svc.calls) != 1 {
+				t.Fatalf("expected the cascade to run once, got %d", len(svc.calls))
+			}
+		})
+	}
+}
+
+// TestHandle_StalePurge_NeverReplays: a purge older than the dedup window
+// (a DLQ redrive, say) could wipe a re-onboarded tenant, so it goes to the
+// DLQ instead; a recent or undated one still cascades.
+func TestHandle_StalePurge_NeverReplays(t *testing.T) {
+	svc := &fakeOffboardingService{}
+	store := newFakeIdempotencyStore()
+	c := newTestConsumer(svc, store)
+
+	env := envelope(uuid.New().String(), "TenantMembershipsPurged", uuid.New().String())
+	env.Timestamp = time.Now().Add(-9 * 24 * time.Hour)
+	if err := c.Handle(context.Background(), env); err == nil {
+		t.Fatal("expected a stale purge to be refused")
+	}
+	if len(svc.calls) != 0 || store.markCalls != 0 {
+		t.Fatalf("expected no cascade and no MarkProcessed, got calls=%d marks=%d", len(svc.calls), store.markCalls)
+	}
+
+	undated := envelope(uuid.New().String(), "TenantMembershipsPurged", uuid.New().String())
+	undated.Timestamp = time.Time{}
+	if err := c.Handle(context.Background(), undated); err != nil {
+		t.Fatalf("an undated purge must still cascade: %v", err)
+	}
+	if len(svc.calls) != 1 {
+		t.Fatalf("expected one cascade, got %d", len(svc.calls))
+	}
+
+	// An operator-confirmed stale event is allowed through.
+	eventID := uuid.MustParse(env.ID)
+	c.AllowStaleEvents([]uuid.UUID{eventID})
+	if err := c.Handle(context.Background(), env); err != nil {
+		t.Fatalf("an overridden stale purge must cascade: %v", err)
+	}
+	if len(svc.calls) != 2 || !store.processed[eventID] {
+		t.Fatalf("expected the overridden purge applied and marked, calls=%d", len(svc.calls))
+	}
+}
+
+// TestHandle_StaleDuplicate_AckedNotRefused: a late redelivery of a purge
+// already applied is a duplicate, acked quietly — not refused to the DLQ.
+func TestHandle_StaleDuplicate_AckedNotRefused(t *testing.T) {
+	svc := &fakeOffboardingService{}
+	store := newFakeIdempotencyStore()
+	c := newTestConsumer(svc, store)
+	env := envelope(uuid.New().String(), "TenantMembershipsPurged", uuid.New().String())
+	env.Timestamp = time.Now().Add(-9 * 24 * time.Hour)
+	store.processed[uuid.MustParse(env.ID)] = true
+	if err := c.Handle(context.Background(), env); err != nil {
+		t.Fatalf("expected a stale duplicate to be acked, got %v", err)
+	}
+	if len(svc.calls) != 0 {
+		t.Fatalf("expected no cascade, got %d", len(svc.calls))
+	}
+}

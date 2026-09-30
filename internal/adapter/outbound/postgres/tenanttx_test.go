@@ -1,7 +1,9 @@
 package postgres
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -37,11 +39,30 @@ func TestWrapConnErr_AvailabilitySQLStateMapsToDBUnavailable(t *testing.T) {
 	}
 }
 
-func TestWrapConnErr_ConstraintPgErrorPassesThrough(t *testing.T) {
-	pgErr := &pgconn.PgError{Code: "23505", Message: "duplicate key"}
+func TestWrapConnErr_UniqueViolationMapsToConflict(t *testing.T) {
+	got := wrapConnErr(&pgconn.PgError{Code: "23505", Message: "duplicate key"})
+	gotCode, ok := domain.CodeOf(got)
+	if !ok || gotCode != domain.ErrCodeConflict {
+		t.Fatalf("wrapConnErr(23505) = %v (code=%q ok=%v), want mapping_conflict", got, gotCode, ok)
+	}
+}
+
+// TestWrapConnErr_GenericLockTimeoutMapsToDBUnavailable guards against a
+// lock wait outside the reconcile lock (e.g. behind a migration's DDL)
+// being reported to callers as their own conflicting write.
+func TestWrapConnErr_GenericLockTimeoutMapsToDBUnavailable(t *testing.T) {
+	got := wrapConnErr(&pgconn.PgError{Code: "55P03", Message: "canceling statement due to lock timeout"})
+	gotCode, ok := domain.CodeOf(got)
+	if !ok || gotCode != domain.ErrCodeDBUnavailable {
+		t.Fatalf("wrapConnErr(55P03) = %v (code=%q ok=%v), want db_unavailable", got, gotCode, ok)
+	}
+}
+
+func TestWrapConnErr_OtherConstraintPgErrorPassesThrough(t *testing.T) {
+	pgErr := &pgconn.PgError{Code: "23503", Message: "foreign key violation"}
 	got := wrapConnErr(pgErr)
 	if got != pgErr {
-		t.Fatalf("wrapConnErr(unique_violation) = %v, want the original PgError", got)
+		t.Fatalf("wrapConnErr(foreign_key_violation) = %v, want the original PgError", got)
 	}
 }
 
@@ -68,18 +89,27 @@ func TestWrapConnErr_UnknownErrorPassesThrough(t *testing.T) {
 	}
 }
 
-// TestWrapConnErr_QueryCanceledPassesThrough guards against conflating
-// query_canceled (57014, SQLSTATE class 57 — "operator intervention") with
-// a genuine connectivity/resource failure. 57014 is what Postgres reports
-// when PG_STATEMENT_TIMEOUT (dsn.go) cancels an otherwise-healthy query —
-// a slow-query signal, not an outage — so it must pass through unchanged
-// rather than being remapped to db_unavailable, which would make an
-// ordinary timeout indistinguishable from a real outage in monitoring.
-func TestWrapConnErr_QueryCanceledPassesThrough(t *testing.T) {
+// TestWrapConnErr_TimeoutsMapToRequestTimeout guards the classification of
+// a statement_timeout cancellation (57014) and an expired request deadline:
+// both are 503 request_timeout — neither a 500 nor db_unavailable, so a
+// slow query stays distinguishable from an outage — and keep their cause.
+func TestWrapConnErr_TimeoutsMapToRequestTimeout(t *testing.T) {
 	pgErr := &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"}
-	got := wrapConnErr(pgErr)
-	if got != pgErr {
-		t.Fatalf("wrapConnErr(query_canceled) = %v, want the original PgError (not remapped to db_unavailable)", got)
+	for name, in := range map[string]error{
+		"query_canceled":    pgErr,
+		"deadline exceeded": fmt.Errorf("query: %w", context.DeadlineExceeded),
+	} {
+		got := wrapConnErr(in)
+		if code, _ := domain.CodeOf(got); code != domain.ErrCodeTimeout {
+			t.Fatalf("%s: wrapConnErr = %v, want request_timeout", name, got)
+		}
+		if !errors.Is(got, in) && !errors.Is(got, context.DeadlineExceeded) {
+			t.Fatalf("%s: expected the cause to stay reachable via errors.Is", name)
+		}
+	}
+	var gotPg *pgconn.PgError
+	if !errors.As(wrapConnErr(pgErr), &gotPg) || gotPg.Code != "57014" {
+		t.Fatal("expected the PgError cause to be reachable via errors.As")
 	}
 }
 
@@ -89,9 +119,18 @@ func TestWrapConnErr_QueryCanceledPassesThrough(t *testing.T) {
 // class whose Message happens to mention "SQLSTATE 57" must not be
 // misclassified as db_unavailable.
 func TestWrapConnErr_ClassifiesByStructuredCodeNotMessageText(t *testing.T) {
-	pgErr := &pgconn.PgError{Code: "23505", Message: "duplicate key violates unique constraint (see also SQLSTATE 57P01 in the docs)"}
+	pgErr := &pgconn.PgError{Code: "23503", Message: "insert violates foreign key constraint (see also SQLSTATE 57P01 in the docs)"}
 	got := wrapConnErr(pgErr)
 	if got != pgErr {
 		t.Fatalf("wrapConnErr(%v) = %v, want the original PgError — classification must use pgErr.Code, not err.Error() text", pgErr, got)
+	}
+}
+
+func TestWrapConnErr_RetryExhaustedContentionMapsToConflict(t *testing.T) {
+	for _, code := range []string{"40P01", "40001"} {
+		got := wrapConnErr(fmt.Errorf("transaction failed after 3 attempts: %w", &pgconn.PgError{Code: code}))
+		if gotCode, ok := domain.CodeOf(got); !ok || gotCode != domain.ErrCodeConflict {
+			t.Fatalf("wrapConnErr(%s) = %v (code=%q ok=%v), want mapping_conflict", code, got, gotCode, ok)
+		}
 	}
 }

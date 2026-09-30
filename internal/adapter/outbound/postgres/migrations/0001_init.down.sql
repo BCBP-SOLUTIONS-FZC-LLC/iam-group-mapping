@@ -7,7 +7,9 @@ FROM group_mapping_app;
 
 REVOKE USAGE ON SCHEMA public FROM group_mapping_app;
 
-DROP ROLE IF EXISTS group_mapping_app;
+-- group_mapping_app is deliberately NOT dropped: roles are cluster-wide,
+-- its login password is provisioned out of band, and on a shared cluster it
+-- may hold grants in other databases (DROP ROLE would fail there).
 
 DROP TABLE IF EXISTS processed_events;
 DROP TABLE IF EXISTS group_dept_mappings;

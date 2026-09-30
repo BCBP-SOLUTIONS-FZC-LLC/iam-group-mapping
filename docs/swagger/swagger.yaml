@@ -43,7 +43,10 @@ definitions:
       mappings:
         items:
           $ref: '#/definitions/http.DeptMappingInput'
+        maxItems: 500
         type: array
+    required:
+    - mappings
     type: object
   http.DeptMappingListResponse:
     properties:
@@ -84,7 +87,10 @@ definitions:
       mappings:
         items:
           $ref: '#/definitions/http.DeptRoleMappingInput'
+        maxItems: 500
         type: array
+    required:
+    - mappings
     type: object
   http.DeptRoleMappingListResponse:
     properties:
@@ -98,7 +104,10 @@ definitions:
       groups:
         items:
           type: string
+        maxItems: 1000
         type: array
+    required:
+    - groups
     type: object
   http.GroupResolutionResponse:
     properties:
@@ -147,7 +156,10 @@ definitions:
       mappings:
         items:
           $ref: '#/definitions/http.TenantRoleMappingInput'
+        maxItems: 500
         type: array
+    required:
+    - mappings
     type: object
   http.TenantRoleMappingListResponse:
     properties:
@@ -253,6 +265,11 @@ paths:
           description: Forbidden
           schema:
             $ref: '#/definitions/gincommon.ErrorResponse'
+        "409":
+          description: mapping_conflict — a concurrent write to this tenant's mappings
+            is in progress; retry
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
         "415":
           description: unsupported_media_type — Content-Type must be application/json
           schema:
@@ -347,6 +364,11 @@ paths:
             $ref: '#/definitions/gincommon.ErrorResponse'
         "403":
           description: Forbidden
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "409":
+          description: mapping_conflict — a concurrent write to this tenant's mappings
+            is in progress; retry
           schema:
             $ref: '#/definitions/gincommon.ErrorResponse'
         "415":
@@ -447,7 +469,14 @@ paths:
           schema:
             $ref: '#/definitions/gincommon.ErrorResponse'
         "403":
-          description: Forbidden
+          description: forbidden (caller lacks tenant_admin/tenant_owner, or another
+            tenant) or role_assignment_forbidden (a non-owner added, changed, or removed
+            a tenant_owner mapping)
+          schema:
+            $ref: '#/definitions/gincommon.ErrorResponse'
+        "409":
+          description: mapping_conflict — a concurrent write to this tenant's mappings
+            is in progress; retry
           schema:
             $ref: '#/definitions/gincommon.ErrorResponse'
         "415":
@@ -533,8 +562,8 @@ paths:
       - resolution
   /readyz:
     get:
-      description: Checks Postgres, Valkey, and the Catalog Service. Returns 503 if
-        any dependency is unreachable.
+      description: Returns 503 only if Postgres is unreachable. Valkey and the Catalog
+        Service are reported as "degraded" in checks but never fail readiness.
       produces:
       - application/json
       responses:

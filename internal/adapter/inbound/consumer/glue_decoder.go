@@ -10,6 +10,7 @@ import (
 
 const (
 	glueHeaderVersion byte = 0x03 // AWS Glue Schema Registry wire-format magic byte
+	glueNoCompression byte = 0x00 // compression byte: 0x00 none, 0x05 zlib
 	glueHeaderSize    int  = 18   // 1 (version) + 1 (compression) + 16 (schema version UUID)
 )
 
@@ -45,6 +46,13 @@ func (GlueDecoder) Decode(_ context.Context, _ string, encoded []byte) (json.Raw
 	}
 	if encoded[0] != glueHeaderVersion {
 		return nil, fmt.Errorf("glue decoder: unexpected header version byte 0x%02x — want 0x%02x", encoded[0], glueHeaderVersion)
+	}
+	// The producer (iam-org-membership's GlueCodec) never compresses. A
+	// compressed payload would otherwise be handed on as "JSON" and fail
+	// later with a misleading parse error — reject it here, clearly, so it
+	// reaches the DLQ with the real reason.
+	if encoded[1] != glueNoCompression {
+		return nil, fmt.Errorf("glue decoder: unsupported compression byte 0x%02x — only uncompressed (0x00) payloads are supported", encoded[1])
 	}
 	return json.RawMessage(encoded[glueHeaderSize:]), nil
 }

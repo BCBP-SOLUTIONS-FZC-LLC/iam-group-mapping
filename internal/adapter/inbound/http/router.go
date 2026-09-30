@@ -1,6 +1,7 @@
 package http
 
 import (
+	"crypto/subtle"
 	"net/http"
 	"os"
 	"strings"
@@ -40,6 +41,21 @@ func resolveServiceName() string {
 		return v
 	}
 	return serviceName
+}
+
+// apiSecurityHeaders sets defensive response headers on every route. API
+// responses are JSON and never meant to be framed, sniffed, or rendered as
+// a document, hence a deny-everything CSP; the docs routes replace it with
+// the CSP their UI needs (see the docs surface in NewRouter). Tenant
+// configuration must not be kept by shared caches.
+func apiSecurityHeaders(c *gin.Context) {
+	h := c.Writer.Header()
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+	h.Set("Cache-Control", "no-store")
+	c.Next()
 }
 
 // requireRoles rejects the request with 403 unless the caller's real
@@ -190,30 +206,33 @@ func maxBodySize() gin.HandlerFunc {
 	}
 }
 
-// Router builds and owns the Gin engine for this service.
+// Router builds and owns the two Gin engines for this service: the public
+// engine (tenant-admin APIs, health checks, docs) and the internal engine
+// (GM-I1 only). They are served on separate listeners (HTTP_PORT and
+// INTERNAL_HTTP_PORT) because the tenant-admin API trusts gateway-set
+// identity headers: sharing one port meant any pod allowed to reach GM-I1
+// could also reach /api/v1 and forge x-tenant-roles: tenant_owner. With two
+// ports a NetworkPolicy (L4) can grant internal callers the internal port
+// only, and the gateway the public port only.
 type Router struct {
-	engine *gin.Engine
+	engine   *gin.Engine
+	internal *gin.Engine
 }
 
-// NewRouter wires every route: the public tenant-admin APIs (RBAC via
-// platform-gincommon, JWT already validated upstream), the internal
-// mTLS-only JIT resolution API (no RBAC, tenant isolation from RLS alone),
-// and the health checks.
-func NewRouter(
-	svc port.GroupMappingService,
-	postgres Pinger,
-	cache Pinger,
-	catalog Pinger,
-	logger port.Logger,
-	tracer trace.Tracer,
-	buildVersion string,
-	docs DocsConfig,
-) *Router {
-	gin.SetMode(gin.ReleaseMode)
+// newEngine returns a Gin engine carrying the middleware every listener
+// shares: JSON 404/405 envelopes, security headers, the body cap, and
+// gincommon's observability bundle.
+func newEngine(logger port.Logger, buildVersion string) *gin.Engine {
 	engine := gin.New()
 	// Return 405 Method Not Allowed (not 404) when a request's method
 	// doesn't match any route registered for that path.
 	engine.HandleMethodNotAllowed = true
+	// Unknown routes and wrong methods answer with the same
+	// gincommon.ErrorResponse envelope as every other error, not Gin's
+	// plain-text defaults, so clients parse one error shape everywhere.
+	engine.NoRoute(func(c *gin.Context) { respondError(c, http.StatusNotFound, "not_found") })
+	engine.NoMethod(func(c *gin.Context) { respondError(c, http.StatusMethodNotAllowed, "method_not_allowed") })
+	engine.Use(apiSecurityHeaders)
 	// Limit request bodies to 1 MiB globally for POST/PUT/PATCH.
 	engine.Use(maxBodySize())
 	// Panic recovery, request-id, OTel HTTP server span, correlation
@@ -227,8 +246,28 @@ func NewRouter(
 		ServiceName:  resolveServiceName(),
 		BuildVersion: buildVersion,
 	})...)
+	return engine
+}
 
-	h := &handlers{svc: svc, tracer: tracer}
+// NewRouter wires every route: the public tenant-admin APIs (RBAC via
+// platform-gincommon, JWT already validated upstream) and health checks on
+// the public engine, and the internal mTLS-only JIT resolution API (no
+// RBAC, tenant isolation from RLS alone) on the internal engine.
+func NewRouter(
+	svc port.GroupMappingService,
+	postgres Pinger,
+	cache Pinger,
+	catalog Pinger,
+	logger port.Logger,
+	tracer trace.Tracer,
+	buildVersion string,
+	docs DocsConfig,
+) *Router {
+	gin.SetMode(gin.ReleaseMode)
+	engine := newEngine(logger, buildVersion)
+	internalEngine := newEngine(logger, buildVersion)
+
+	h := &handlers{svc: svc, tracer: tracer, logger: port.NewSlogStyleLogger(logger)}
 	hc := &healthHandlers{postgres: postgres, cache: cache, catalog: catalog}
 
 	public := engine.Group("/api/v1/tenants/:id/group-mappings")
@@ -246,7 +285,7 @@ func NewRouter(
 	public.PUT("/tenant-roles", h.putTenantRoleMappings)
 	public.GET("/tenant-roles", h.getTenantRoleMappings)
 
-	internal := engine.Group("/internal/tenants/:id")
+	internal := internalEngine.Group("/internal/tenants/:id")
 	internal.Use(gincommon.TimeoutMiddleware(requestTimeout))
 	internal.Use(requireJSONContentType())
 	internal.POST("/group-resolution", h.resolveGroups)
@@ -276,7 +315,9 @@ func NewRouter(
 		var authMiddleware gin.HandlerFunc = func(c *gin.Context) { c.Next() }
 		if docs.Environment == "production" && docs.AuthToken != "" {
 			authMiddleware = func(c *gin.Context) {
-				if c.GetHeader("Authorization") != "Bearer "+docs.AuthToken {
+				// Constant-time: a plain != leaks the token's matching
+				// prefix length through response timing.
+				if subtle.ConstantTimeCompare([]byte(c.GetHeader("Authorization")), []byte("Bearer "+docs.AuthToken)) != 1 {
 					c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 						"code":    "unauthorized",
 						"message": "docs require Authorization: Bearer <DOCS_AUTH_TOKEN>",
@@ -305,8 +346,13 @@ func NewRouter(
 		})
 	}
 
-	return &Router{engine: engine}
+	return &Router{engine: engine, internal: internalEngine}
 }
 
-// Handler returns the http.Handler to serve.
+// Handler returns the public http.Handler (HTTP_PORT): tenant-admin APIs,
+// health checks and docs. It does not serve /internal/*.
 func (r *Router) Handler() http.Handler { return r.engine }
+
+// InternalHandler returns the internal http.Handler (INTERNAL_HTTP_PORT):
+// GM-I1 only.
+func (r *Router) InternalHandler() http.Handler { return r.internal }

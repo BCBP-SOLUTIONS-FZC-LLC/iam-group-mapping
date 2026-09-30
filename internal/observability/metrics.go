@@ -34,8 +34,11 @@ type Metrics struct {
 	resolutionCalls    *prometheus.CounterVec
 	offboardingCascade *prometheus.CounterVec
 	cacheHitRatio      *prometheus.GaugeVec
+	cacheRequests      *prometheus.CounterVec
 	unknownEvents      *prometheus.CounterVec
 	processedDupes     *prometheus.CounterVec
+	invalidationFails  prometheus.Counter
+	dbUp               prometheus.Gauge
 
 	// Two cache regions this service owns (LLD §6/§11.2): gm:departments
 	// (GM-4 write-time validity checks) and gm:mappings:{tenant}:local
@@ -44,7 +47,22 @@ type Metrics struct {
 	departmentsCacheMisses atomic.Int64
 	mappingsCacheHits      atomic.Int64
 	mappingsCacheMisses    atomic.Int64
+
+	// unknownEventTypes bounds the event_type label of
+	// group_mapping_unknown_event_acknowledged_total: its values come from
+	// whatever an upstream producer sends, so without a cap one misbehaving
+	// producer could mint an unbounded number of series.
+	unknownEventTypesMu sync.Mutex
+	unknownEventTypes   map[string]struct{}
 }
+
+// maxUnknownEventTypes is how many distinct event_type label values
+// group_mapping_unknown_event_acknowledged_total tracks per process; any
+// further type is counted under unknownEventTypeOther.
+const (
+	maxUnknownEventTypes  = 20
+	unknownEventTypeOther = "other"
+)
 
 // Cache key labels reported on the group_mapping_cache_hit_ratio gauge.
 const (
@@ -107,6 +125,11 @@ func newMetrics(reg prometheus.Registerer) (*Metrics, error) {
 			Help:        "Ratio of cache hits to total lookups since process start, by key (gm:departments, gm:mappings)",
 			ConstLabels: labels,
 		}, []string{"key"}),
+		cacheRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name:        "group_mapping_cache_requests_total",
+			Help:        "Cache lookups by key (gm:departments, gm:mappings) and result (hit, miss) — rate() this for a windowed hit ratio with a traffic guard",
+			ConstLabels: labels,
+		}, []string{"key", "result"}),
 		unknownEvents: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name:        "group_mapping_unknown_event_acknowledged_total",
 			Help:        "Inbound events silently acknowledged because no handler is wired for the type — sustained nonzero rate means a producer added a new type",
@@ -117,6 +140,16 @@ func newMetrics(reg prometheus.Registerer) (*Metrics, error) {
 			Help:        "SQS redeliveries filtered by processed_events composite PK",
 			ConstLabels: labels,
 		}, []string{"consumer"}),
+		invalidationFails: prometheus.NewCounter(prometheus.CounterOpts{
+			Name:        "group_mapping_cache_invalidation_failures_total",
+			Help:        "Post-commit gm:mappings invalidations that failed after retry — admin reads for that tenant may be stale for up to the 120s TTL",
+			ConstLabels: labels,
+		}),
+		dbUp: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name:        "group_mapping_db_up",
+			Help:        "1 if the last readiness check reached Postgres (or found the pool busy), 0 if it failed",
+			ConstLabels: labels,
+		}),
 	}
 
 	collectors := []prometheus.Collector{
@@ -124,8 +157,11 @@ func newMetrics(reg prometheus.Registerer) (*Metrics, error) {
 		m.resolutionCalls,
 		m.offboardingCascade,
 		m.cacheHitRatio,
+		m.cacheRequests,
 		m.unknownEvents,
 		m.processedDupes,
+		m.invalidationFails,
+		m.dbUp,
 	}
 	for _, c := range collectors {
 		if err := reg.Register(c); err != nil {
@@ -133,16 +169,27 @@ func newMetrics(reg prometheus.Registerer) (*Metrics, error) {
 		}
 	}
 
-	// Pre-initialize labels so dashboards show 0 rather than "no data".
-	m.cacheHitRatio.WithLabelValues(CacheKeyDepartments).Set(0)
-	m.cacheHitRatio.WithLabelValues(CacheKeyMappings).Set(0)
+	// The offboarding cascade counters ARE pre-initialized at 0: purges are
+	// rare and spread across replicas, so a pod's first error would
+	// otherwise be the series' first sample, already 1, which increase()
+	// and rate() read as no change — GroupMappingOffboardingCascadeFailing
+	// (the GDPR-path page) and SLO-3 would miss it.
+	m.offboardingCascade.WithLabelValues("success")
+	m.offboardingCascade.WithLabelValues("error")
+
+	// The ratio gauge is deliberately NOT pre-initialized: a pod that has
+	// served no GM-1/3/6 or GM-4 traffic has no ratio, and a synthetic 0
+	// made the low-hit-ratio alert fire on idle pods.
 
 	return m, nil
 }
 
 // RecordWrite increments group_mapping_writes_total for a reconcile write
 // against mappingType ("dept_role", "dept", "tenant_role"), tagged with
-// result ("success" or "error").
+// result: "success", "rejected" (a 4xx outcome — validation, forbidden,
+// conflict), "canceled" (the client went away first — not a server
+// failure, excluded from error-rate alerts), or "error" (a server-side
+// failure).
 func (m *Metrics) RecordWrite(_ context.Context, mappingType, result string) {
 	if m == nil || m.writesTotal == nil {
 		return
@@ -151,7 +198,7 @@ func (m *Metrics) RecordWrite(_ context.Context, mappingType, result string) {
 }
 
 // RecordResolutionCall increments group_mapping_resolution_calls_total,
-// tagged with result ("success" or "error").
+// tagged with result ("success", "canceled" or "error").
 func (m *Metrics) RecordResolutionCall(_ context.Context, result string) {
 	if m == nil || m.resolutionCalls == nil {
 		return
@@ -184,10 +231,15 @@ func (m *Metrics) RecordCacheHit(key string, hit bool) {
 	default:
 		return
 	}
+	result := "miss"
 	if hit {
 		hits.Add(1)
+		result = "hit"
 	} else {
 		misses.Add(1)
+	}
+	if m.cacheRequests != nil {
+		m.cacheRequests.WithLabelValues(key, result).Inc()
 	}
 	if m.cacheHitRatio == nil {
 		return
@@ -208,7 +260,29 @@ func (m *Metrics) RecordUnknownEventAcknowledged(consumer, eventType string) {
 	if m == nil || m.unknownEvents == nil {
 		return
 	}
-	m.unknownEvents.WithLabelValues(consumer, eventType).Inc()
+	m.unknownEvents.WithLabelValues(consumer, m.boundedEventType(eventType)).Inc()
+}
+
+// boundedEventType returns eventType if it is already tracked or there is
+// room to track it (and it is a plausible type name), else
+// unknownEventTypeOther.
+func (m *Metrics) boundedEventType(eventType string) string {
+	if eventType == "" || len(eventType) > 64 {
+		return unknownEventTypeOther
+	}
+	m.unknownEventTypesMu.Lock()
+	defer m.unknownEventTypesMu.Unlock()
+	if _, ok := m.unknownEventTypes[eventType]; ok {
+		return eventType
+	}
+	if len(m.unknownEventTypes) >= maxUnknownEventTypes {
+		return unknownEventTypeOther
+	}
+	if m.unknownEventTypes == nil {
+		m.unknownEventTypes = make(map[string]struct{}, maxUnknownEventTypes)
+	}
+	m.unknownEventTypes[eventType] = struct{}{}
+	return eventType
 }
 
 // RecordProcessedEventsDuplicate increments
@@ -219,4 +293,25 @@ func (m *Metrics) RecordProcessedEventsDuplicate(consumer string) {
 		return
 	}
 	m.processedDupes.WithLabelValues(consumer).Inc()
+}
+
+// RecordCacheInvalidationFailure increments
+// group_mapping_cache_invalidation_failures_total.
+func (m *Metrics) RecordCacheInvalidationFailure() {
+	if m == nil || m.invalidationFails == nil {
+		return
+	}
+	m.invalidationFails.Inc()
+}
+
+// SetDBUp sets group_mapping_db_up from the latest readiness check.
+func (m *Metrics) SetDBUp(up bool) {
+	if m == nil || m.dbUp == nil {
+		return
+	}
+	v := 0.0
+	if up {
+		v = 1
+	}
+	m.dbUp.Set(v)
 }

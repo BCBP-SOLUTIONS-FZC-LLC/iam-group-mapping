@@ -79,9 +79,9 @@ func (s *OffboardingService) HandleTenantOffboarded(ctx context.Context, tenantI
 		return fmt.Errorf("delete dept mappings: %w", err)
 	}
 
-	if err := s.cache.InvalidateMappings(ctx, tenantID); err != nil {
-		s.logger.WarnContext(ctx, "mappings cache invalidation failed during offboarding", "error", err.Error())
-	}
+	// Same fence as the write path: a Valkey blip must not leave the purged
+	// tenant's snapshot servable by GM-1/3/6 for the 120s TTL unnoticed.
+	invalidateMappings(ctx, s.cache, s.metrics, s.logger, tenantID)
 
 	s.logger.InfoContext(ctx, "tenant offboarding cascade complete",
 		observability.LogFieldTenantID, tenantID.String(),

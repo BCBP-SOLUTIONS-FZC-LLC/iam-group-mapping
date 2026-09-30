@@ -16,11 +16,13 @@ import (
 // hand-rolled here, matching iam-org-membership's and iam-realm-provisioner's
 // own DSNFromEnv.
 //
-// When DATABASE_URL is set it is returned verbatim — statement_timeout
-// belongs in that URL's own query string, not appended here. When the DSN
-// is assembled from PG_* parts, ApplyStatementTimeout layers
-// PG_STATEMENT_TIMEOUT on top (pgcommon.Config has no statement-timeout
-// field).
+// When DATABASE_URL is set it is returned verbatim. When the DSN is
+// assembled from PG_* parts, ApplyStatementTimeout also layers
+// PG_STATEMENT_TIMEOUT on as a startup option — but that is only a
+// connection-level fallback: behind PgBouncer startup options are dropped
+// or rejected, and with DATABASE_URL they are never added. The
+// authoritative timeouts are the per-transaction ones withTenantTx applies
+// (tenanttx.go's applyTxTimeouts / SetTxTimeouts).
 func DSNFromEnv() string {
 	cfg, _ := pgcommon.ConfigFromEnv()
 	if os.Getenv("DATABASE_URL") != "" {
@@ -66,11 +68,17 @@ func ApplyStatementTimeout(dsn string) string {
 // DDL privileges (see the CREATE ROLE/GRANT block in
 // migrations/0001_init.up.sql) — never the runtime app role
 // (group_mapping_app), which deliberately has no such privileges. Falls
-// back to DSNFromEnv() for local dev, where the app role's own Postgres
+// back to the app DSN for local dev, where the app role's own Postgres
 // user may already have the needed privileges.
+//
+// PG_STATEMENT_TIMEOUT is deliberately NOT applied here: it is sized for
+// request-path queries (5s), and a migration inheriting it would fail any
+// future index build or backfill on a populated table mid-way, leaving the
+// schema marked dirty until someone forces the version by hand.
 func MigrationDSNFromEnv() string {
 	if dsn := os.Getenv("MIGRATION_DATABASE_URL"); dsn != "" {
-		return ApplyStatementTimeout(dsn)
+		return dsn
 	}
-	return DSNFromEnv()
+	cfg, _ := pgcommon.ConfigFromEnv()
+	return cfg.DSN
 }

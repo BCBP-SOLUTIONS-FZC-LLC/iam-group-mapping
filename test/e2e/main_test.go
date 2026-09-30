@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,10 +111,17 @@ func runTestMain(m *testing.M) int {
 	deptRepo := postgres.NewGroupDeptRepository(pgPool)
 	catalogClient := catalogclient.NewClient(catalogSrv.URL, catalogSrv.Client(), cache, metrics, logger, tracer)
 
-	groupMappingService := service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, catalogClient, metrics, logger, tracer)
+	groupMappingService := service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, postgres.NewGroupResolutionRepository(pgPool), cache, catalogClient, metrics, logger, tracer)
 
 	router := httpadapter.NewRouter(groupMappingService, pgPool, cache, catalogClient, logger, tracer, "e2e-test", httpadapter.DocsConfig{Environment: "test"})
-	handler = router.Handler()
+	// One handler spanning both listeners (public + internal GM-I1 port).
+	handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/internal/") {
+			router.InternalHandler().ServeHTTP(w, r)
+			return
+		}
+		router.Handler().ServeHTTP(w, r)
+	})
 
 	return m.Run()
 }

@@ -293,20 +293,20 @@ html[data-theme="light"] mark.search-mark{background:rgba(132,38,176,.2)}
 	if len(publishedNames) > 0 {
 		w.WriteString(`<div class="sidebar-group"><div class="sidebar-label">Published Messages</div>`)
 		for _, name := range publishedNames {
-			fmt.Fprintf(w, `<a href="#msg-%s">%s</a>`, name, html.EscapeString(name))
+			fmt.Fprintf(w, `<a href="#msg-%s">%s</a>`, html.EscapeString(name), html.EscapeString(name))
 		}
 		w.WriteString(`</div>`)
 	}
 	if len(consumedNames) > 0 {
 		w.WriteString(`<div class="sidebar-group"><div class="sidebar-label">Consumed Messages</div>`)
 		for _, name := range consumedNames {
-			fmt.Fprintf(w, `<a href="#msg-%s">%s</a>`, name, html.EscapeString(name))
+			fmt.Fprintf(w, `<a href="#msg-%s">%s</a>`, html.EscapeString(name), html.EscapeString(name))
 		}
 		w.WriteString(`</div>`)
 	}
 	w.WriteString(`<div class="sidebar-group"><div class="sidebar-label">Schemas</div>`)
 	for _, name := range sortedKeys(s.Comps.Schemas) {
-		fmt.Fprintf(w, `<a href="#schema-%s">%s</a>`, name, html.EscapeString(name))
+		fmt.Fprintf(w, `<a href="#schema-%s">%s</a>`, html.EscapeString(name), html.EscapeString(name))
 	}
 	w.WriteString(`</div></nav>`)
 
@@ -560,7 +560,7 @@ func renderAsyncMessage(w *bytes.Buffer, name string, msg *asyncMessage, comps *
   <button class="toggle-btn" type="button" tabindex="-1" aria-hidden="true">▸</button>
 </div>
 <div class="card-body" style="display:none">
-`, name, badgeClass, badgeLabel, html.EscapeString(title))
+`, html.EscapeString(name), badgeClass, badgeLabel, html.EscapeString(title))
 
 	if summary != "" {
 		fmt.Fprintf(w, `<p class="card-summary" style="margin-bottom:.75rem">%s</p>`, html.EscapeString(summary))
@@ -580,7 +580,7 @@ func renderAsyncMessage(w *bytes.Buffer, name string, msg *asyncMessage, comps *
 func renderAsyncSchema(w *bytes.Buffer, name string, sc *asyncSchema, comps *asyncComponents) {
 	fmt.Fprintf(w, `<div class="card" id="schema-%s">
 <div class="card-header"><span class="card-title" style="font-family:monospace">%s</span><button class="toggle-btn" type="button" tabindex="-1" aria-hidden="true">▸</button></div>
-<div class="card-body" style="display:none">`, name, html.EscapeString(name))
+<div class="card-body" style="display:none">`, html.EscapeString(name), html.EscapeString(name))
 	renderAsyncPropsTable(w, resolveAsyncSchema(sc, comps), name)
 	w.WriteString(`</div></div>`)
 }

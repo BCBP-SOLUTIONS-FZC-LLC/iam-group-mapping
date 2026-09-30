@@ -27,8 +27,9 @@ type GroupDeptRoleRepository interface {
 	// existing rows with no match in desired are deleted. The operation is
 	// atomic and idempotent — calling it twice with the same desired state
 	// produces the same persisted state and no spurious version bumps on
-	// the second call. Returns the new full state.
-	ReplaceMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupDeptRoleMapping) ([]domain.GroupDeptRoleMapping, error)
+	// the second call. Returns the new full state and a count of what
+	// changed (for the write audit log).
+	ReplaceMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupDeptRoleMapping) ([]domain.GroupDeptRoleMapping, domain.ReconcileSummary, error)
 
 	// ResolveGroups returns the mappings for tenantID whose
 	// keycloak_group_name matches one of groupNames (case-insensitive).
@@ -44,7 +45,12 @@ type GroupDeptRoleRepository interface {
 // group_tenant_role_mappings.
 type GroupTenantRoleRepository interface {
 	GetMappings(ctx context.Context, tenantID uuid.UUID) ([]domain.GroupTenantRoleMapping, error)
-	ReplaceMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupTenantRoleMapping) ([]domain.GroupTenantRoleMapping, error)
+	// ReplaceMappings is GroupDeptRoleRepository.ReplaceMappings for this
+	// table. Each guard runs inside the transaction, under the reconcile
+	// lock, against the tenant's current rows; a guard error aborts the
+	// write unchanged. GM-5 uses it for domain.CheckOwnerMappingsUnchanged,
+	// which must see the locked current state, not a racy earlier read.
+	ReplaceMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupTenantRoleMapping, guards ...func(current []domain.GroupTenantRoleMapping) error) ([]domain.GroupTenantRoleMapping, domain.ReconcileSummary, error)
 	ResolveGroups(ctx context.Context, tenantID uuid.UUID, groupNames []string) ([]domain.GroupTenantRoleMapping, error)
 	DeleteTenantMappings(ctx context.Context, tenantID uuid.UUID) (int64, error)
 }
@@ -52,7 +58,20 @@ type GroupTenantRoleRepository interface {
 // GroupDeptRepository is the persistence port for group_dept_mappings.
 type GroupDeptRepository interface {
 	GetMappings(ctx context.Context, tenantID uuid.UUID) ([]domain.GroupDeptMapping, error)
-	ReplaceMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupDeptMapping) ([]domain.GroupDeptMapping, error)
+	ReplaceMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupDeptMapping) ([]domain.GroupDeptMapping, domain.ReconcileSummary, error)
 	ResolveGroups(ctx context.Context, tenantID uuid.UUID, groupNames []string) ([]domain.GroupDeptMapping, error)
 	DeleteTenantMappings(ctx context.Context, tenantID uuid.UUID) (int64, error)
+}
+
+// GroupResolver is the persistence port for GM-I1: it resolves group names
+// against all three mapping tables in ONE tenant-scoped transaction on one
+// pooled connection. Resolving through the three repositories' own
+// ResolveGroups instead would hold three connections per login — the
+// login-time hot path — and exhaust the pool at a handful of concurrent
+// logins.
+type GroupResolver interface {
+	// ResolveGroups returns every mapping for tenantID whose group name
+	// matches one of groupNames by domain.GroupKey. The result's slices are
+	// never nil.
+	ResolveGroups(ctx context.Context, tenantID uuid.UUID, groupNames []string) (domain.GroupResolution, error)
 }

@@ -11,16 +11,18 @@ import (
 // GroupMappingService is the inbound port implemented by
 // internal/core/service and consumed by the HTTP adapter. It covers the
 // tenant-admin configuration APIs (GM-1..GM-6) and the internal JIT
-// resolution API (GM-I1).
+// resolution API (GM-I1). Every Replace* takes the authenticated Actor,
+// which drives the role-assignment rules (domain.CanManageOwnerMappings)
+// and the write audit log.
 type GroupMappingService interface {
 	GetDeptRoleMappings(ctx context.Context, tenantID uuid.UUID) ([]domain.GroupDeptRoleMapping, error)
-	ReplaceDeptRoleMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupDeptRoleMapping) ([]domain.GroupDeptRoleMapping, error)
+	ReplaceDeptRoleMappings(ctx context.Context, tenantID uuid.UUID, actor domain.Actor, desired []domain.GroupDeptRoleMapping) ([]domain.GroupDeptRoleMapping, error)
 
 	GetDeptMappings(ctx context.Context, tenantID uuid.UUID) ([]domain.GroupDeptMapping, error)
-	ReplaceDeptMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupDeptMapping) ([]domain.GroupDeptMapping, error)
+	ReplaceDeptMappings(ctx context.Context, tenantID uuid.UUID, actor domain.Actor, desired []domain.GroupDeptMapping) ([]domain.GroupDeptMapping, error)
 
 	GetTenantRoleMappings(ctx context.Context, tenantID uuid.UUID) ([]domain.GroupTenantRoleMapping, error)
-	ReplaceTenantRoleMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupTenantRoleMapping) ([]domain.GroupTenantRoleMapping, error)
+	ReplaceTenantRoleMappings(ctx context.Context, tenantID uuid.UUID, actor domain.Actor, desired []domain.GroupTenantRoleMapping) ([]domain.GroupTenantRoleMapping, error)
 
 	ResolveGroups(ctx context.Context, tenantID uuid.UUID, groupNames []string) (domain.GroupResolution, error)
 }

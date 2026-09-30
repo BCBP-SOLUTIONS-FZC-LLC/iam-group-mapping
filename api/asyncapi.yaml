@@ -47,7 +47,9 @@ info:
       (`cmd/group-mapping/main.go`) — the SQS queue's own configured
       value is the sole source of truth for how long a received message
       stays invisible, matching every sibling IAM consumer's convention.
-    - **DLQ routing:** after `maxReceiveCount=5` failed attempts, SQS
+    - **DLQ routing:** after `maxReceiveCount=5` deliveries — four
+      processing attempts by `Handle`, then the fifth observed only by the
+      dead-letter handler below — SQS
       itself moves the message to `tenant-lifecycle-groupmap-q-dlq`
       (8-day retention). This service's `WithDeadLetterHandler` callback
       (`WithMaxReceiveCount(4)` — platform-events calls it only when the
@@ -65,8 +67,11 @@ info:
           cause if one exists, then redrive via SQS `StartMessageMoveTask`
           (or console redrive). Always safe — the cascade-delete is
           idempotent no matter how many times it runs.
-        - Malformed message (missing/invalid `id` or `tenant_id`,
-          unparseable JSON) → do **not** redrive blindly. This service
+        - Malformed message (missing `type`, missing/invalid `id` or
+          `tenant_id`, a `data.tenant_id` that differs from the envelope's
+          `tenant_id`, unparseable JSON) → do **not** redrive blindly. The
+          cascade runs only on an exact `type: TenantMembershipsPurged`
+          match — an empty type is an error, never a purge. This service
           validates no schema of its own (see `x-consumer-schema-
           dependency` below); a malformed message signals either a
           producer-side defect or an out-of-contract change upstream —
@@ -150,11 +155,11 @@ servers:
       AWS SQS queue `tenant-lifecycle-groupmap-q`, consumed by this
       service. A companion dead-letter queue,
       `tenant-lifecycle-groupmap-q-dlq`, receives messages after
-      `maxReceiveCount=5` failed processing attempts and retains them for
+      `maxReceiveCount=5` deliveries (four processing attempts) and retains them for
       8 days. Both queues are reachable only internally (VPC endpoint /
       mesh-restricted; no public internet access). The pod's IRSA role
       is scoped to exactly this queue's ARN, granting only
-      sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes, and
+      sqs:ReceiveMessage, sqs:DeleteMessage, and
       sqs:ChangeMessageVisibility (deploy/iam/policy.json) — schema
       registration/lookup actions are absent because this service has no
       Glue Schema Registry integration of its own (§7.4); stripping an
@@ -268,8 +273,7 @@ components:
       description: >-
         AWS IAM role attached to the pod via IRSA (IAM Roles for Service
         Accounts) — see deploy/iam/README.md and deploy/iam/policy.json.
-        Scoped to sqs:ReceiveMessage/DeleteMessage/GetQueueAttributes/
-        ChangeMessageVisibility on tenant-lifecycle-groupmap-q's own ARN
+        Scoped to sqs:ReceiveMessage/DeleteMessage/ChangeMessageVisibility on tenant-lifecycle-groupmap-q's own ARN
         only; no STS AssumeRole chaining beyond IRSA.
 
   messageTraits:

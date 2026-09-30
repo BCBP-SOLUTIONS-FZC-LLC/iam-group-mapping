@@ -22,10 +22,11 @@ import (
 // @Success      200  {object}  TenantRoleMappingListResponse
 // @Failure      400  {object}  gincommon.ErrorResponse  "invalid_role (role_code=member) or invalid_request"
 // @Failure      401  {object}  gincommon.ErrorResponse
-// @Failure      403  {object}  gincommon.ErrorResponse
+// @Failure      403  {object}  gincommon.ErrorResponse  "forbidden (caller lacks tenant_admin/tenant_owner, or another tenant) or role_assignment_forbidden (a non-owner added, changed, or removed a tenant_owner mapping)"
 // @Failure      415  {object}  gincommon.ErrorResponse  "unsupported_media_type — Content-Type must be application/json"
 // @Failure      500  {object}  gincommon.ErrorResponse
 // @Failure      503  {object}  gincommon.ErrorResponse  "db_unavailable — Postgres connectivity/resource failure"
+// @Failure      409  {object}  gincommon.ErrorResponse  "mapping_conflict — a concurrent write to this tenant's mappings is in progress; retry"
 // @Router       /api/v1/tenants/{id}/group-mappings/tenant-roles [put]
 func (h *handlers) putTenantRoleMappings(c *gin.Context) {
 	tenantID, ok := parseTenantID(c)
@@ -43,20 +44,20 @@ func (h *handlers) putTenantRoleMappings(c *gin.Context) {
 	for _, in := range req.Mappings {
 		m, err := fromTenantRoleMappingInput(in)
 		if err != nil {
-			respondDomainError(c, err)
+			h.respondDomainError(c, err)
 			return
 		}
 		desired = append(desired, m)
 	}
 
 	if err := checkNoDuplicateTenantRoleKeys(desired); err != nil {
-		respondDomainError(c, err)
+		h.respondDomainError(c, err)
 		return
 	}
 
-	result, err := h.svc.ReplaceTenantRoleMappings(c.Request.Context(), tenantID, desired)
+	result, err := h.svc.ReplaceTenantRoleMappings(c.Request.Context(), tenantID, actorFrom(c), desired)
 	if err != nil {
-		respondDomainError(c, err)
+		h.respondDomainError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, TenantRoleMappingListResponse{Mappings: toTenantRoleMappingDTOs(result)})
@@ -85,7 +86,7 @@ func (h *handlers) getTenantRoleMappings(c *gin.Context) {
 
 	mappings, err := h.svc.GetTenantRoleMappings(c.Request.Context(), tenantID)
 	if err != nil {
-		respondDomainError(c, err)
+		h.respondDomainError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, TenantRoleMappingListResponse{Mappings: toTenantRoleMappingDTOs(mappings)})

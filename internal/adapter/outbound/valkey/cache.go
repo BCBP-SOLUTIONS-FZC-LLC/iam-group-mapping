@@ -21,6 +21,20 @@ const (
 	mappingsKeyPrefix = "gm:mappings:"
 	mappingsKeySuffix = ":local"
 	mappingsTTL       = 120 * time.Second
+
+	// invalidationFence is what InvalidateMappings writes in place of a
+	// plain DEL, for invalidationFenceTTL. SetMappings only writes when the
+	// key is absent (SET NX), so a reader that missed the cache, loaded a
+	// pre-write snapshot, and only then tries to populate the cache cannot
+	// overwrite the fence with that stale snapshot — which a plain DEL
+	// would allow, leaving stale admin reads for the full 120s TTL.
+	// GetMappings treats the fence as a miss.
+	invalidationFence = "__invalidated__"
+	// invalidationFenceTTL must outlast the slowest possible reader: one
+	// that missed just before the write and loads its snapshot for up to
+	// the 15s per-request timeout (three 5s statement_timeout reads). A
+	// shorter fence could expire before that reader's SET NX.
+	invalidationFenceTTL = 15 * time.Second
 )
 
 // Cache implements port.Cache against Valkey.
@@ -91,6 +105,9 @@ func (c *Cache) GetMappings(ctx context.Context, tenantID uuid.UUID) (domain.Gro
 	if err != nil {
 		return domain.GroupResolution{}, false, fmt.Errorf("valkey: get %s: %w", key, err)
 	}
+	if string(raw) == invalidationFence {
+		return domain.GroupResolution{}, false, nil
+	}
 
 	var snap mappingsSnapshot
 	if err := json.Unmarshal(raw, &snap); err != nil {
@@ -104,7 +121,9 @@ func (c *Cache) GetMappings(ctx context.Context, tenantID uuid.UUID) (domain.Gro
 }
 
 // SetMappings implements the write side of the gm:mappings:{tenant}:local
-// Cache-Aside region, with a 120s TTL.
+// Cache-Aside region, with a 120s TTL. It only writes when the key is
+// absent (SET NX) — see invalidationFence. Losing that race is not an
+// error: the caller already has its snapshot to return.
 func (c *Cache) SetMappings(ctx context.Context, tenantID uuid.UUID, snapshot domain.GroupResolution) error {
 	key := mappingsKey(tenantID)
 	payload, err := json.Marshal(mappingsSnapshot{
@@ -115,19 +134,20 @@ func (c *Cache) SetMappings(ctx context.Context, tenantID uuid.UUID, snapshot do
 	if err != nil {
 		return fmt.Errorf("valkey: marshal %s: %w", key, err)
 	}
-	if err := c.client.Set(ctx, key, payload, mappingsTTL).Err(); err != nil {
+	if err := c.client.SetNX(ctx, key, payload, mappingsTTL).Err(); err != nil {
 		return fmt.Errorf("valkey: set %s: %w", key, err)
 	}
 	return nil
 }
 
-// InvalidateMappings evicts the gm:mappings:{tenant}:local entry. Called by
-// the service layer after every successful GM-2/GM-4/GM-5 write and after
-// the tenant offboarding cascade.
+// InvalidateMappings evicts the gm:mappings:{tenant}:local entry by
+// replacing it with a short-lived invalidationFence (see there for why a
+// plain DEL is not enough). Called by the service layer after every
+// successful GM-2/GM-4/GM-5 write and after the tenant offboarding cascade.
 func (c *Cache) InvalidateMappings(ctx context.Context, tenantID uuid.UUID) error {
 	key := mappingsKey(tenantID)
-	if err := c.client.Del(ctx, key).Err(); err != nil {
-		return fmt.Errorf("valkey: del %s: %w", key, err)
+	if err := c.client.Set(ctx, key, invalidationFence, invalidationFenceTTL).Err(); err != nil {
+		return fmt.Errorf("valkey: invalidate %s: %w", key, err)
 	}
 	return nil
 }

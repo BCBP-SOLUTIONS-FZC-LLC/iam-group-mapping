@@ -31,7 +31,7 @@ func (h *handlers) getDeptMappings(c *gin.Context) {
 
 	mappings, err := h.svc.GetDeptMappings(c.Request.Context(), tenantID)
 	if err != nil {
-		respondDomainError(c, err)
+		h.respondDomainError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, DeptMappingListResponse{Mappings: toDeptMappingDTOs(mappings)})
@@ -56,6 +56,7 @@ func (h *handlers) getDeptMappings(c *gin.Context) {
 // @Failure      422  {object}  gincommon.ErrorResponse  "department_not_in_catalog — the department does not exist or is inactive"
 // @Failure      503  {object}  gincommon.ErrorResponse  "catalog_service_unavailable or db_unavailable"
 // @Failure      500  {object}  gincommon.ErrorResponse
+// @Failure      409  {object}  gincommon.ErrorResponse  "mapping_conflict — a concurrent write to this tenant's mappings is in progress; retry"
 // @Router       /api/v1/tenants/{id}/group-mappings/departments [put]
 func (h *handlers) putDeptMappings(c *gin.Context) {
 	tenantID, ok := parseTenantID(c)
@@ -73,20 +74,20 @@ func (h *handlers) putDeptMappings(c *gin.Context) {
 	for _, in := range req.Mappings {
 		m, err := fromDeptMappingInput(in)
 		if err != nil {
-			respondDomainError(c, err)
+			h.respondDomainError(c, err)
 			return
 		}
 		desired = append(desired, m)
 	}
 
 	if err := checkNoDuplicateDeptKeys(desired); err != nil {
-		respondDomainError(c, err)
+		h.respondDomainError(c, err)
 		return
 	}
 
-	result, err := h.svc.ReplaceDeptMappings(c.Request.Context(), tenantID, desired)
+	result, err := h.svc.ReplaceDeptMappings(c.Request.Context(), tenantID, actorFrom(c), desired)
 	if err != nil {
-		respondDomainError(c, err)
+		h.respondDomainError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, DeptMappingListResponse{Mappings: toDeptMappingDTOs(result)})
