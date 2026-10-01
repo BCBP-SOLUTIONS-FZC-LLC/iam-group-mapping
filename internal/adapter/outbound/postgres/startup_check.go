@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 )
 
 // ErrUnsafeRuntimeRole is returned by VerifyRuntime when the role the pool

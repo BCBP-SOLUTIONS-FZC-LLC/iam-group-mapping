@@ -9,12 +9,15 @@
 #  SLO-1  GM-I1 JIT resolution hot-path latency
 #         Target: 99% of POST /internal/tenants/:id/group-resolution
 #         requests complete within 100ms. Source: gincommon's
-#         http_request_duration_seconds{route=<gin FullPath>}; le="0.1" is an
+#         platform_http_request_duration_seconds{route=<gin FullPath>}; le="0.1" is an
 #         exact bucket boundary of gincommon's RequestDurationBuckets.
+#         metric_status: proposed — platform_http_request_duration_seconds
+#         awaits registry ratification, so the SLO-1 records below read a
+#         proposed metric and the SLO-1 alerts carry metric_status: proposed.
 #
 #  SLO-2  Write-path error rate
 #         Target: 99.9% of GM-2/GM-4/GM-6 reconcile writes
-#         (group_mapping_writes_total) do not fail with a 5xx
+#         (iam_group_mapping_writes_total) do not fail with a 5xx
 #         (result="error"). result="rejected" (4xx: validation, 403
 #         role_assignment_forbidden, 409 mapping_conflict, 422
 #         department_not_in_catalog) is the caller's error and is excluded
@@ -31,7 +34,7 @@
 # an idle service never burns budget. Alerts follow the multi-window
 # multi-burn-rate pattern (SRE workbook ch. 5): fast burn = 14.4x over 1h AND
 # 5m (page), slow burn = 6x over 6h AND 30m (ticket). SLO-2 alerts are also
-# gated on a minimum write rate (group_mapping:writes:rate_1h > 0.01/s).
+# gated on a minimum write rate (iam_group_mapping:writes:rate_1h > 0.01/s).
 
 groups:
   - name: group-mapping-jit-config.slo.records
@@ -39,54 +42,55 @@ groups:
     rules:
       # SLO-1: fraction of GM-I1 requests completing within 100ms
       # (le="0.1" is an exact gincommon bucket boundary).
-      - record: group_mapping:gm_i1_latency_sli:ratio_rate_5m
+      # metric_status: proposed (platform_http_request_duration_seconds).
+      - record: iam_group_mapping:gm_i1_latency_sli:ratio_rate_5m
         expr: |
-          sum(rate(http_request_duration_seconds_bucket{
+          sum(rate(platform_http_request_duration_seconds_bucket{
             job="group-mapping",
             route="/internal/tenants/:id/group-resolution",
             le="0.1"
           }[5m]))
           /
-          sum(rate(http_request_duration_seconds_count{
+          sum(rate(platform_http_request_duration_seconds_count{
             job="group-mapping",
             route="/internal/tenants/:id/group-resolution"
           }[5m]))
 
-      - record: group_mapping:gm_i1_latency_sli:ratio_rate_30m
+      - record: iam_group_mapping:gm_i1_latency_sli:ratio_rate_30m
         expr: |
-          sum(rate(http_request_duration_seconds_bucket{
+          sum(rate(platform_http_request_duration_seconds_bucket{
             job="group-mapping",
             route="/internal/tenants/:id/group-resolution",
             le="0.1"
           }[30m]))
           /
-          sum(rate(http_request_duration_seconds_count{
+          sum(rate(platform_http_request_duration_seconds_count{
             job="group-mapping",
             route="/internal/tenants/:id/group-resolution"
           }[30m]))
 
-      - record: group_mapping:gm_i1_latency_sli:ratio_rate_1h
+      - record: iam_group_mapping:gm_i1_latency_sli:ratio_rate_1h
         expr: |
-          sum(rate(http_request_duration_seconds_bucket{
+          sum(rate(platform_http_request_duration_seconds_bucket{
             job="group-mapping",
             route="/internal/tenants/:id/group-resolution",
             le="0.1"
           }[1h]))
           /
-          sum(rate(http_request_duration_seconds_count{
+          sum(rate(platform_http_request_duration_seconds_count{
             job="group-mapping",
             route="/internal/tenants/:id/group-resolution"
           }[1h]))
 
-      - record: group_mapping:gm_i1_latency_sli:ratio_rate_6h
+      - record: iam_group_mapping:gm_i1_latency_sli:ratio_rate_6h
         expr: |
-          sum(rate(http_request_duration_seconds_bucket{
+          sum(rate(platform_http_request_duration_seconds_bucket{
             job="group-mapping",
             route="/internal/tenants/:id/group-resolution",
             le="0.1"
           }[6h]))
           /
-          sum(rate(http_request_duration_seconds_count{
+          sum(rate(platform_http_request_duration_seconds_count{
             job="group-mapping",
             route="/internal/tenants/:id/group-resolution"
           }[6h]))
@@ -97,40 +101,40 @@ groups:
       # caller's errors and must not dilute (or count against) the budget.
       # result="canceled" (the client went away) is excluded from both
       # sides for the same reason.
-      - record: group_mapping:write_error_rate:ratio_rate_5m
+      - record: iam_group_mapping:write_error_rate:ratio_rate_5m
         expr: |
-          (sum(rate(group_mapping_writes_total{job="group-mapping", result="error"}[5m])) or vector(0))
+          (sum(rate(iam_group_mapping_writes_total{job="group-mapping", result="error"}[5m])) or vector(0))
           /
-          sum(rate(group_mapping_writes_total{job="group-mapping", result=~"success|error"}[5m]))
-      - record: group_mapping:write_error_rate:ratio_rate_30m
+          sum(rate(iam_group_mapping_writes_total{job="group-mapping", result=~"success|error"}[5m]))
+      - record: iam_group_mapping:write_error_rate:ratio_rate_30m
         expr: |
-          (sum(rate(group_mapping_writes_total{job="group-mapping", result="error"}[30m])) or vector(0))
+          (sum(rate(iam_group_mapping_writes_total{job="group-mapping", result="error"}[30m])) or vector(0))
           /
-          sum(rate(group_mapping_writes_total{job="group-mapping", result=~"success|error"}[30m]))
-      - record: group_mapping:write_error_rate:ratio_rate_1h
+          sum(rate(iam_group_mapping_writes_total{job="group-mapping", result=~"success|error"}[30m]))
+      - record: iam_group_mapping:write_error_rate:ratio_rate_1h
         expr: |
-          (sum(rate(group_mapping_writes_total{job="group-mapping", result="error"}[1h])) or vector(0))
+          (sum(rate(iam_group_mapping_writes_total{job="group-mapping", result="error"}[1h])) or vector(0))
           /
-          sum(rate(group_mapping_writes_total{job="group-mapping", result=~"success|error"}[1h]))
-      - record: group_mapping:write_error_rate:ratio_rate_6h
+          sum(rate(iam_group_mapping_writes_total{job="group-mapping", result=~"success|error"}[1h]))
+      - record: iam_group_mapping:write_error_rate:ratio_rate_6h
         expr: |
-          (sum(rate(group_mapping_writes_total{job="group-mapping", result="error"}[6h])) or vector(0))
+          (sum(rate(iam_group_mapping_writes_total{job="group-mapping", result="error"}[6h])) or vector(0))
           /
-          sum(rate(group_mapping_writes_total{job="group-mapping", result=~"success|error"}[6h]))
+          sum(rate(iam_group_mapping_writes_total{job="group-mapping", result=~"success|error"}[6h]))
 
       # Minimum-traffic floor for the SLO-2 burn alerts: writes are rare
       # tenant-admin operations, so without it a single failed PUT in a
       # quiet hour is a 100% error ratio.
-      - record: group_mapping:writes:rate_1h
+      - record: iam_group_mapping:writes:rate_1h
         expr: |
-          sum(rate(group_mapping_writes_total{job="group-mapping", result=~"success|error"}[1h]))
+          sum(rate(iam_group_mapping_writes_total{job="group-mapping", result=~"success|error"}[1h]))
 
       # SLO-3: tenant offboarding cascade error rate.
-      - record: group_mapping:offboarding_error_rate:ratio_rate_5m
+      - record: iam_group_mapping:offboarding_error_rate:ratio_rate_5m
         expr: |
-          (sum(rate(group_mapping_tenant_offboarding_cascade_total{job="group-mapping", result="error"}[5m])) or vector(0))
+          (sum(rate(iam_group_mapping_tenant_offboarding_cascade_total{job="group-mapping", result="error"}[5m])) or vector(0))
           /
-          sum(rate(group_mapping_tenant_offboarding_cascade_total{job="group-mapping"}[5m]))
+          sum(rate(iam_group_mapping_tenant_offboarding_cascade_total{job="group-mapping"}[5m]))
 
   - name: group-mapping-jit-config.slo.burn
     interval: 1m
@@ -140,12 +144,13 @@ groups:
       # an idle GM-I1 never fires.
       - alert: GroupMappingSLO1_GMI1LatencyFastBurn
         expr: |
-          (1 - group_mapping:gm_i1_latency_sli:ratio_rate_5m) > (14.4 * (1 - 0.99))
+          (1 - iam_group_mapping:gm_i1_latency_sli:ratio_rate_5m) > (14.4 * (1 - 0.99))
           and
-          (1 - group_mapping:gm_i1_latency_sli:ratio_rate_1h) > (14.4 * (1 - 0.99))
+          (1 - iam_group_mapping:gm_i1_latency_sli:ratio_rate_1h) > (14.4 * (1 - 0.99))
         for: 2m
         labels:
           severity: page
+          metric_status: proposed
           slo: SLO-1
           service: group-mapping-jit-config
         annotations:
@@ -162,12 +167,13 @@ groups:
       # recovery instead of trailing the 6h window.
       - alert: GroupMappingSLO1_GMI1LatencySlowBurn
         expr: |
-          (1 - group_mapping:gm_i1_latency_sli:ratio_rate_6h) > (6 * (1 - 0.99))
+          (1 - iam_group_mapping:gm_i1_latency_sli:ratio_rate_6h) > (6 * (1 - 0.99))
           and
-          (1 - group_mapping:gm_i1_latency_sli:ratio_rate_30m) > (6 * (1 - 0.99))
+          (1 - iam_group_mapping:gm_i1_latency_sli:ratio_rate_30m) > (6 * (1 - 0.99))
         for: 15m
         labels:
           severity: ticket
+          metric_status: proposed
           slo: SLO-1
           service: group-mapping-jit-config
         annotations:
@@ -179,11 +185,11 @@ groups:
       # the last hour (36 writes/h).
       - alert: GroupMappingSLO2_WriteErrorRateFastBurn
         expr: |
-          group_mapping:write_error_rate:ratio_rate_1h > (14.4 * 0.001)
+          iam_group_mapping:write_error_rate:ratio_rate_1h > (14.4 * 0.001)
           and
-          group_mapping:write_error_rate:ratio_rate_5m > (14.4 * 0.001)
+          iam_group_mapping:write_error_rate:ratio_rate_5m > (14.4 * 0.001)
           and
-          group_mapping:writes:rate_1h > 0.01
+          iam_group_mapping:writes:rate_1h > 0.01
         for: 2m
         labels:
           severity: page
@@ -199,11 +205,11 @@ groups:
 
       - alert: GroupMappingSLO2_WriteErrorRateSlowBurn
         expr: |
-          group_mapping:write_error_rate:ratio_rate_6h > (6 * 0.001)
+          iam_group_mapping:write_error_rate:ratio_rate_6h > (6 * 0.001)
           and
-          group_mapping:write_error_rate:ratio_rate_30m > (6 * 0.001)
+          iam_group_mapping:write_error_rate:ratio_rate_30m > (6 * 0.001)
           and
-          group_mapping:writes:rate_1h > 0.01
+          iam_group_mapping:writes:rate_1h > 0.01
         for: 15m
         labels:
           severity: ticket
@@ -219,7 +225,7 @@ groups:
           runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingslo2_writeerrorrateslowburn"
 
       - alert: GroupMappingSLO3_OffboardingErrorRateElevated
-        expr: group_mapping:offboarding_error_rate:ratio_rate_5m > 0
+        expr: iam_group_mapping:offboarding_error_rate:ratio_rate_5m > 0
         for: 20m
         labels:
           severity: ticket
@@ -228,9 +234,39 @@ groups:
         annotations:
           summary: "SLO-3: tenant offboarding cascade errors not self-healing"
           description: >-
-            group_mapping:offboarding_error_rate:ratio_rate_5m has been
+            iam_group_mapping:offboarding_error_rate:ratio_rate_5m has been
             non-zero for 20m+. The cascade is idempotent and should
             converge on redelivery — a sustained non-zero rate means a
             persistent dependency failure. Check consumer logs and
             tenant-lifecycle-groupmap-q-dlq depth.
           runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingslo3_offboardingerrorrateelevated"
+
+  # DEPRECATED aliases (observability standard, BACKWARD COMPATIBILITY):
+  # the pre-standard recording-rule names (no iam_ level), kept only for consumers outside
+  # this repo until the sunset in deploy/monitoring/metrics-inventory.yaml.
+  # Nothing here reads them. Each alias is exactly its iam_group_mapping:*
+  # replacement (.github/scripts/check-metrics-standard.py). Delete this group
+  # at the sunset.
+  - name: group-mapping-jit-config.slo.deprecated-aliases
+    interval: 30s
+    rules:
+      - record: group_mapping:gm_i1_latency_sli:ratio_rate_5m
+        expr: iam_group_mapping:gm_i1_latency_sli:ratio_rate_5m
+      - record: group_mapping:gm_i1_latency_sli:ratio_rate_30m
+        expr: iam_group_mapping:gm_i1_latency_sli:ratio_rate_30m
+      - record: group_mapping:gm_i1_latency_sli:ratio_rate_1h
+        expr: iam_group_mapping:gm_i1_latency_sli:ratio_rate_1h
+      - record: group_mapping:gm_i1_latency_sli:ratio_rate_6h
+        expr: iam_group_mapping:gm_i1_latency_sli:ratio_rate_6h
+      - record: group_mapping:write_error_rate:ratio_rate_5m
+        expr: iam_group_mapping:write_error_rate:ratio_rate_5m
+      - record: group_mapping:write_error_rate:ratio_rate_30m
+        expr: iam_group_mapping:write_error_rate:ratio_rate_30m
+      - record: group_mapping:write_error_rate:ratio_rate_1h
+        expr: iam_group_mapping:write_error_rate:ratio_rate_1h
+      - record: group_mapping:write_error_rate:ratio_rate_6h
+        expr: iam_group_mapping:write_error_rate:ratio_rate_6h
+      - record: group_mapping:writes:rate_1h
+        expr: iam_group_mapping:writes:rate_1h
+      - record: group_mapping:offboarding_error_rate:ratio_rate_5m
+        expr: iam_group_mapping:offboarding_error_rate:ratio_rate_5m

@@ -78,7 +78,7 @@ migration:
 
 env:
   ENVIRONMENT: "production"
-  APP_ENV: "production"
+  APP_ENV: "prod"                                      # platform vocabulary: local|dev|test|staging|prod
   AWS_REGION: REPLACE_ME_AWS_REGION                    # e.g. me-central-1
   SQS_QUEUE_URL: REPLACE_ME_SQS_QUEUE_URL              # https://sqs.<region>.amazonaws.com/<account>/tenant-lifecycle-groupmap-q
   CATALOG_SERVICE_BASE_URL: REPLACE_ME_CATALOG_SERVICE_BASE_URL   # http://catalog-service.<ns>.svc.cluster.local:8080
@@ -143,7 +143,7 @@ networkPolicy:
     kubernetes.io/metadata.name: REPLACE_ME_GATEWAY_PROXY_NAMESPACE
   # Who scrapes :9090. If this does not match your Prometheus (or ADOT/AMP
   # agent) pods, nothing is scraped, the first release's health gate finds no
-  # http_requests_total, and the release is uninstalled.
+  # platform_http_requests_total, and the release is uninstalled.
   metricsIngress:
     namespaceSelector:
       kubernetes.io/metadata.name: REPLACE_ME_PROMETHEUS_NAMESPACE      # e.g. monitoring

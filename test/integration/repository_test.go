@@ -4,7 +4,7 @@ package integration
 
 import (
 	"context"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/inbox"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/inbox"
 	"sort"
 	"testing"
 	"time"

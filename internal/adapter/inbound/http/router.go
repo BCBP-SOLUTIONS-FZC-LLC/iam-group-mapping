@@ -25,7 +25,7 @@ import (
 
 // serviceName is the OTel tracer scope and Prometheus "service" const label
 // gincommon.ObservabilityMiddlewares registers everything under.
-const serviceName = "group-mapping-jit-config"
+const serviceName = observability.ServiceName
 
 // resolveServiceName returns the same ServiceName
 // cmd/group-mapping/telemetry.go's gincommonConfig resolves — APP_NAME
@@ -222,7 +222,7 @@ type Router struct {
 // newEngine returns a Gin engine carrying the middleware every listener
 // shares: JSON 404/405 envelopes, security headers, the body cap, and
 // gincommon's observability bundle.
-func newEngine(logger port.Logger, buildVersion string) *gin.Engine {
+func newEngine(logger port.Logger, buildVersion, environment string) *gin.Engine {
 	engine := gin.New()
 	// Return 405 Method Not Allowed (not 404) when a request's method
 	// doesn't match any route registered for that path.
@@ -240,11 +240,14 @@ func newEngine(logger port.Logger, buildVersion string) *gin.Engine {
 	// logging — gincommon's ObservabilityMiddlewares bundle, matching
 	// iam-realm-provisioner / iam-org-membership. Composition root calls
 	// the same function first so business/events/pgcommon collectors land
-	// on gincommon.MetricsRegisterer; metrics.Init is sync.Once.
+	// on gincommon.MetricsRegisterer; this repeats that identity (gincommon
+	// rejects a different one), with the environment from MetricsEnvironment.
 	engine.Use(gincommon.ObservabilityMiddlewares(gincommon.Config{
 		Logger:       logger,
 		ServiceName:  resolveServiceName(),
 		BuildVersion: buildVersion,
+		Domain:       observability.Domain,
+		Environment:  observability.MetricsEnvironment(environment),
 	})...)
 	return engine
 }
@@ -264,8 +267,8 @@ func NewRouter(
 	docs DocsConfig,
 ) *Router {
 	gin.SetMode(gin.ReleaseMode)
-	engine := newEngine(logger, buildVersion)
-	internalEngine := newEngine(logger, buildVersion)
+	engine := newEngine(logger, buildVersion, docs.Environment)
+	internalEngine := newEngine(logger, buildVersion, docs.Environment)
 
 	h := &handlers{svc: svc, tracer: tracer, logger: observability.NewSlogStyleLogger(logger)}
 	hc := &healthHandlers{postgres: postgres, cache: cache, catalog: catalog}

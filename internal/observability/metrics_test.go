@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -11,6 +13,13 @@ import (
 
 	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
 )
+
+// TestMain initializes gincommon's metrics identity: gincommon.NewCounterVec
+// refuses to build a collector before it.
+func TestMain(m *testing.M) {
+	InitForTest()
+	os.Exit(m.Run())
+}
 
 func testMetrics(t *testing.T) *Metrics {
 	t.Helper()
@@ -46,15 +55,36 @@ func TestNewMetrics_Idempotent(t *testing.T) {
 }
 
 func TestNewMetricsOn_CarriesGincommonConstLabels(t *testing.T) {
-	_ = gincommon.ObservabilityMiddlewares(gincommon.Config{
-		ServiceName:  "group-mapping-jit-config",
-		BuildVersion: "test",
-	})
-	if len(gincommon.MetricsConstLabels()) == 0 {
-		t.Fatal("expected gincommon {service, version} const labels after ObservabilityMiddlewares")
+	want := gincommon.MetricsConstLabels()
+	if want[LabelDomain] != Domain || want[LabelEnvironment] != "test" || want["service"] != ServiceName {
+		t.Fatalf("gincommon const labels after InitForTest = %v", want)
 	}
-	if _, err := NewMetricsOn(prometheus.NewRegistry()); err != nil {
+	reg := prometheus.NewRegistry()
+	if _, err := NewMetricsOn(reg); err != nil {
 		t.Fatalf("register with const labels: %v", err)
+	}
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mf := range mfs {
+		if !strings.HasPrefix(mf.GetName(), metricPrefix) {
+			t.Errorf("%s: every business metric must carry the Tier 3 prefix %s", mf.GetName(), metricPrefix)
+		}
+		for _, series := range mf.GetMetric() {
+			got := map[string]string{}
+			for _, l := range series.GetLabel() {
+				got[l.GetName()] = l.GetValue()
+			}
+			for k, v := range want {
+				if got[k] != v {
+					t.Errorf("%s: %s=%q, want %q", mf.GetName(), k, got[k], v)
+				}
+			}
+			if _, ok := got["version"]; ok {
+				t.Errorf("%s: version is only on platform_build_info", mf.GetName())
+			}
+		}
 	}
 }
 
@@ -69,11 +99,16 @@ func TestNewMetricsOn_DuplicateRegistration(t *testing.T) {
 }
 
 func TestNewMetricsOn_PropagatesEachInstrumentError(t *testing.T) {
-	for failOn := 1; failOn <= 6; failOn++ {
+	// 9 Tier 3 metrics; the Tier 1 message metrics are platform-events'.
+	const instruments = 9
+	for failOn := 1; failOn <= instruments; failOn++ {
 		_, err := NewMetricsOn(&failNthRegisterer{failOn: failOn})
 		if err == nil {
 			t.Fatalf("expected error when instrument %d registration fails", failOn)
 		}
+	}
+	if _, err := NewMetricsOn(&failNthRegisterer{failOn: instruments + 1}); err != nil {
+		t.Fatalf("expected exactly %d instruments, got an error past them: %v", instruments, err)
 	}
 }
 
@@ -84,6 +119,10 @@ func TestNewMetricsOn_NilSafeRecord(_ *testing.T) {
 	m.RecordOffboardingCascade(context.Background(), "success")
 	m.RecordUnknownEventAcknowledged("offboarding_consumer", "SomethingElse")
 	m.RecordCacheHit(CacheKeyMappings, true)
+	m.RecordCacheInvalidationFailure()
+	m.SetDBUp(true)
+	m.InitDeadLetterSeries("q", "T")
+	m.RecordMessageDeadLettered("q", "T", DLQReasonStalePurge)
 
 	empty := &Metrics{}
 	empty.RecordWrite(context.Background(), "dept_role", "success")
@@ -91,6 +130,10 @@ func TestNewMetricsOn_NilSafeRecord(_ *testing.T) {
 	empty.RecordOffboardingCascade(context.Background(), "success")
 	empty.RecordUnknownEventAcknowledged("offboarding_consumer", "SomethingElse")
 	empty.RecordCacheHit(CacheKeyMappings, true)
+	empty.RecordCacheInvalidationFailure()
+	empty.SetDBUp(true)
+	empty.InitDeadLetterSeries("q", "T")
+	empty.RecordMessageDeadLettered("q", "T", DLQReasonStalePurge)
 }
 
 func TestRecordCacheHit_UpdatesRatio(t *testing.T) {
@@ -182,7 +225,7 @@ func TestRecordUnknownEventAcknowledged_BoundsEventTypeLabel(t *testing.T) {
 		t.Fatalf("gather: %v", err)
 	}
 	for _, f := range families {
-		if f.GetName() != "group_mapping_unknown_event_acknowledged_total" {
+		if f.GetName() != "iam_group_mapping_unknown_event_acknowledged_total" {
 			continue
 		}
 		if got := len(f.GetMetric()); got != 21 {
@@ -204,7 +247,7 @@ func TestNewMetrics_PreinitializesOffboardingCascade(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for _, mf := range mfs {
-		if mf.GetName() != "group_mapping_tenant_offboarding_cascade_total" {
+		if mf.GetName() != "iam_group_mapping_tenant_offboarding_cascade_total" {
 			continue
 		}
 		for _, m := range mf.GetMetric() {
@@ -217,5 +260,109 @@ func TestNewMetrics_PreinitializesOffboardingCascade(t *testing.T) {
 	}
 	if !seen["success"] || !seen["error"] {
 		t.Fatalf("expected success and error series at 0, got %v", seen)
+	}
+}
+
+// gatherValues flattens reg into "name{label=value,...}" -> value, labels
+// in exposition (sorted) order. Const labels are left out: whether another
+// test in this package initialized gincommon first must not matter.
+func gatherValues(t *testing.T, reg *prometheus.Registry) map[string]float64 {
+	t.Helper()
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]float64{}
+	for _, mf := range mfs {
+		for _, m := range mf.GetMetric() {
+			var labels []string
+			for _, l := range m.GetLabel() {
+				switch l.GetName() {
+				case "service", "version", LabelDomain, LabelEnvironment:
+					continue
+				}
+				labels = append(labels, l.GetName()+"="+l.GetValue())
+			}
+			key := mf.GetName() + "{" + strings.Join(labels, ",")
+			key += "}"
+			switch {
+			case m.GetCounter() != nil:
+				out[key] = m.GetCounter().GetValue()
+			case m.GetGauge() != nil:
+				out[key] = m.GetGauge().GetValue()
+			}
+		}
+	}
+	return out
+}
+
+// TestNoUnprefixedNames pins the end of the group_mapping_* names: every
+// series this package emits is Tier 3 (iam_group_mapping_*). Before the
+// standard the same metrics were also emitted as group_mapping_*; gincommon
+// now refuses a name without the service prefix.
+func TestNoUnprefixedNames(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m, err := NewMetricsOn(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	m.RecordWrite(ctx, "dept", "success")
+	m.RecordResolutionCall(ctx, "error")
+	m.RecordOffboardingCascade(ctx, "success")
+	m.RecordCacheHit(CacheKeyMappings, false)
+	m.RecordUnknownEventAcknowledged("offboarding_consumer", "Other")
+	m.RecordCacheInvalidationFailure()
+	m.SetDBUp(true)
+	m.RecordMessageDeadLettered("q", "T", DLQReasonRetriesExhausted)
+
+	got := gatherValues(t, reg)
+	if len(got) == 0 {
+		t.Fatal("no series gathered")
+	}
+	for key := range got {
+		if !strings.HasPrefix(key, metricPrefix) {
+			t.Errorf("%s is not a Tier 3 %s* name", key, metricPrefix)
+		}
+	}
+}
+
+func TestDeadLetterMetrics(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m, err := NewMetricsOn(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.InitDeadLetterSeries("q", "T")
+	got := gatherValues(t, reg)
+	for _, reason := range DLQReasons {
+		name := "iam_group_mapping_dead_lettered_messages_total{event_type=T,queue=q,reason=" + reason + "}"
+		if g, ok := got[name]; !ok || g != 0 {
+			t.Errorf("after InitDeadLetterSeries %s = %v (present %v), want 0", name, g, ok)
+		}
+	}
+
+	m.RecordMessageDeadLettered("q", "T", DLQReasonRetriesExhausted)
+	got = gatherValues(t, reg)
+	for name, v := range map[string]float64{
+		"iam_group_mapping_dead_lettered_messages_total{event_type=T,queue=q,reason=retries_exhausted}": 1,
+		"iam_group_mapping_dead_lettered_messages_total{event_type=T,queue=q,reason=schema_violation}":  0,
+	} {
+		if got[name] != v {
+			t.Errorf("%s = %v, want %v", name, got[name], v)
+		}
+	}
+}
+
+func TestNormalizeEnvironment(t *testing.T) {
+	for in, want := range map[string]string{
+		"dev": "dev", "development": "dev", "local": "dev",
+		"test": "test", "staging": "staging",
+		"production": "prod", "prod": "prod",
+		"": "unknown", "qa": "unknown",
+	} {
+		if got := NormalizeEnvironment(in); got != want {
+			t.Errorf("NormalizeEnvironment(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

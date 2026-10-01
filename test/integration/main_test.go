@@ -15,8 +15,9 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 	"github.com/bcbp/group-mapping-jit-config/test/testutil"
 )
 
@@ -32,6 +33,9 @@ func TestMain(m *testing.M) {
 }
 
 func runTestMain(m *testing.M) int {
+	// gincommon refuses to build collectors before its metrics identity is
+	// set (observability.NewMetricsOn needs it).
+	observability.InitForTest()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 

@@ -638,7 +638,7 @@ func writesWithResult(t *testing.T, reg *prometheus.Registry, result string) flo
 	}
 	var total float64
 	for _, f := range families {
-		if f.GetName() != "group_mapping_writes_total" {
+		if f.GetName() != "iam_group_mapping_writes_total" {
 			continue
 		}
 		for _, m := range f.GetMetric() {
@@ -681,7 +681,7 @@ func TestReplace_InvalidatesCacheEvenAfterClientCancels(t *testing.T) {
 	if cache.invalidateCalls != 2 {
 		t.Fatalf("expected one retry (2 attempts), got %d", cache.invalidateCalls)
 	}
-	if got := counterValue(t, reg, "group_mapping_cache_invalidation_failures_total"); got != 1 {
+	if got := counterValue(t, reg, "iam_group_mapping_cache_invalidation_failures_total"); got != 1 {
 		t.Fatalf("expected invalidation failure counted once, got %v", got)
 	}
 }
@@ -711,10 +711,10 @@ func TestResolveGroups_CanceledCountsAsCanceled(t *testing.T) {
 	if _, err := svc.ResolveGroups(context.Background(), uuid.New(), []string{"g"}); err == nil {
 		t.Fatal("expected an error")
 	}
-	if got := labeledCounter(t, reg, "group_mapping_resolution_calls_total", "canceled"); got != 1 {
+	if got := labeledCounter(t, reg, "iam_group_mapping_resolution_calls_total", "canceled"); got != 1 {
 		t.Fatalf("expected resolution_calls_total{result=canceled}=1, got %v", got)
 	}
-	if got := labeledCounter(t, reg, "group_mapping_resolution_calls_total", "error"); got != 0 {
+	if got := labeledCounter(t, reg, "iam_group_mapping_resolution_calls_total", "error"); got != 0 {
 		t.Fatalf("a cancellation must not count as an error, got %v", got)
 	}
 }

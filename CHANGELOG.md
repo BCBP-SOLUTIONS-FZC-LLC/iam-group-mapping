@@ -14,6 +14,28 @@ This service has never been deployed and no version has ever been tagged —
 everything to date lives here under `[Unreleased]`.
 
 ### Added
+- Event pipeline hardening, matching iam-org-membership (requires platform-events v1.5.0):
+  - **Permanent rejects go straight to the DLQ.** A schema violation, malformed envelope, `data.tenant_id` mismatch or stale purge is forwarded on its first delivery, instead of after four retries. It goes through platform-events' `DLQPublisher`, to the queue's own `RedrivePolicy` DLQ, resolved at startup. The forwarded message has `dataschema` cleared and carries the `DLQReason`/`EventType` attributes. If resolution or the forward fails, the reject falls back to SQS redrive. New IAM grants: `sqs:GetQueueAttributes` on the queue, and `sqs:GetQueueUrl` + `sqs:SendMessage` on the DLQ, plus `kms:GenerateDataKey` for a CMK-encrypted DLQ.
+  - **Consumed payloads are validated** against the embedded JSON Schema, which `make extract-schemas` (platform-schemagov 0.4) derives from `api/asyncapi.yaml`. `make schema-validate` gates extract drift. There are no Glue calls on the receive path, and a type with no schema passes through. A violation pages the new `GroupMappingConsumedSchemaViolation` alert.
+  - **`platform_dlq_messages_total` gains `event_type` and `reason` labels:** `retries_exhausted`, `schema_violation`, `malformed_envelope`, `payload_mismatch` and `stale_purge`. `GroupMappingPurgeMessageDeadLettered` now excludes `schema_violation`, and a forwarded reject is no longer counted in `platform_retry_total`.
+  - **The consumer is now built by `OffboardingConsumer.Pipeline`**, which replaces `Instrument`. There is also a floci test proving a Glue-framed message never reaches the handler without `GlueDecodeCodec`.
+- Metrics follow the Enterprise Platform Observability Standard
+  (`docs/observability.md`):
+  - Tier 1: `platform_messages_{received,processed,failed}_total`,
+    `platform_retry_total` and `platform_dlq_messages_total{queue}` from the
+    offboarding consumer (`OffboardingConsumer.Instrument`,
+    `DeadLetterHandler`), pre-initialized at 0.
+  - Tier 3: every business metric is renamed `iam_group_mapping_*`.
+  - Every series carries the required `domain`/`environment` labels,
+    injected centrally through gincommon `Config.MetricsConstLabels` and
+    `WrapRegistererWith`. This requires those additions to
+    platform-gincommon v1.4.0.
+  - The contract is `deploy/monitoring/metrics-inventory.yaml`, checked
+    against the registry mirror `deploy/monitoring/metrics-registry.yaml`
+    by the new `make metrics-check` gate (`check-metrics-standard.py`, run
+    by `validate-chart.sh`) and by `cmd/group-mapping/metrics_contract_test.go`.
+  - The Grafana dashboard gains a Tier 1 platform messages panel, and
+    `GroupMappingPurgeMessageDeadLettered` reads `platform_dlq_messages_total`.
 - Deploy-gate cluster credentials via GitHub OIDC (`AWS_DEPLOY_ROLE_ARN`,
   `EKS_CLUSTER_NAME`, `AWS_REGION`, `aws eks update-kubeconfig`) or a
   self-contained `KUBECONFIG_B64`; `DEPLOY_RUNNER` selects a self-hosted
@@ -125,6 +147,20 @@ everything to date lives here under `[Unreleased]`.
 - `preStop` lifecycle hook in the Helm `deployment.yaml`.
 
 ### Changed
+- Metric rename, with a compatibility period (sunset 2026-12-31, pending
+  governance confirmation):
+  - `group_mapping_*` becomes `iam_group_mapping_*`, and the old names are
+    still emitted in parallel with `DEPRECATED` help text.
+  - Recording rules `group_mapping:*` become `iam_group_mapping:*`, and the
+    old names survive as aliases.
+  - The HPA custom metric `group_mapping_requests_per_second` becomes
+    `iam_group_mapping_requests_per_second`, and the adapter serves both.
+    Apply `prometheus-adapter-rule.yaml` before upgrading the chart.
+  - Dashboards, alerts, SLOs, promtool tests and the health gate read only
+    the new names.
+- The ServiceMonitor sets `honorLabels: true`
+  (`serviceMonitor.honorLabels`). Without it, the app's `service` label
+  loses to prometheus-operator's target label.
 - Events, dedup and (future) outbox go through platform-events only
   (requires platform-events v1.5.0): processed-message dedup is
   platform-events' inbox — `inbox.ApplySchema` owns `processed_events`
@@ -276,6 +312,7 @@ everything to date lives here under `[Unreleased]`.
   `deploy/monitoring/app-alerts.yml`.
 
 ### Fixed
+- `api/asyncapi.yaml`'s `TenantMembershipsPurgedPayload` described the envelope (it required `id`/`type`/`time`) instead of `data`. Extracted as-is, it would have rejected every real purge. It now matches the producer's schema exactly, and the envelope is documented as `PlatformEventsEnvelope`. The stale claims that this consumer "never parses `data`" and "validates no schema" are gone.
 - Health gate: the Istio check matched `response_flags="RBAC"`, which Envoy
   never emits (a policy denial has `response_flags="-"`), so it could not
   fire; it now counts `istio 403 − app 4xx` (a lower bound on sidecar

@@ -1,6 +1,6 @@
 package port
 
-// Cache key labels reported on the group_mapping_cache_hit_ratio gauge via
+// Cache key labels reported on the iam_group_mapping_cache_hit_ratio gauge via
 // MetricsRecorder.RecordCacheHit. Intentionally duplicated (same literal
 // values) in internal/observability: outbound adapters like catalogclient
 // aren't allowed to import observability directly, so this package holds

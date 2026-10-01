@@ -1,0 +1,219 @@
+# Observability inventory: every metric family this service's /metrics
+# serves (METRICS_PORT), classified under the Enterprise Platform
+# Observability Standard.
+#
+# This file is part of the observability contract (NAMING RULES 9): names,
+# labels and label values listed here are what dashboards, alerts, recording
+# rules, SLOs and the HPA may rely on. CI enforces it:
+#   - .github/scripts/check-metrics-standard.py (make metrics-check) checks
+#     this file against metrics-registry.yaml, and checks every metric that
+#     the chart, deploy/monitoring, dashboards, the HPA and CI scripts
+#     reference against this file.
+#   - cmd/group-mapping/metrics_contract_test.go scrapes the real /metrics
+#     wiring and checks it against this file (type, labels, required labels,
+#     prohibited labels).
+#
+# tier:    platform | domain | service | legacy | library
+# status:  active | deprecated (legacy, still emitted until sunset) | library
+# registry_status (library platform_* metrics): canonical | proposed, as in
+#          metrics-registry.yaml. Every alert reading a proposed metric
+#          carries the label metric_status: proposed (CI enforces it).
+# labels:  the metric's own labels. The required labels (domain, service,
+#          environment) are const labels, injected centrally for every
+#          metric (see const_labels). version exists only on
+#          platform_build_info.
+service: group-mapping
+domain: iam
+service_prefix: iam_group_mapping_
+# Recording rules follow level:metric:operation with the service prefix as
+# the level. A group_mapping:* rule may exist only as a deprecated alias
+# (group *.slo.deprecated-aliases, expr = the replacement record) until the
+# sunset.
+recording_rule_prefix: 'iam_group_mapping:'
+legacy_recording_rule_prefix: 'group_mapping:'
+
+# Injected once, centrally. Instrumentation code never sets them:
+#   gincommon.Config{Domain, ServiceName, Environment} for gincommon's and
+#   this service's collectors, and the same identity passed to
+#   events.InitMetrics and pgmetrics.InitWithIdentity for the libraries'
+#   (cmd/group-mapping/telemetry.go).
+const_labels: [domain, environment, service]
+
+# Stricter than the registry for this service: identifiers it handles that
+# must never become a label.
+additional_prohibited_labels: [actor_id, group_name, group_key, department_id, trace_id, span_id]
+
+# Compatibility period for the group_mapping_* -> iam_group_mapping_* rename
+# (standard, BACKWARD COMPATIBILITY). The legacy group_mapping_* metric
+# twins are gone: platform-gincommon now refuses a service metric without
+# the iam_group_mapping_ prefix, and no release ever emitted them in dev or
+# production. What remains until the sunset are the legacy recording-rule
+# aliases (group_mapping:*) and the HPA custom-metric alias
+# group_mapping_requests_per_second; delete both at the sunset.
+compatibility:
+  deprecated_since: 2026-09-30
+  # PROPOSED. Governance must confirm the sunset period.
+  sunset: 2026-12-31
+
+metrics:
+  # Tier 1 (platform_*): none emitted by this service itself. Every
+  # platform_* family on /metrics is a shared library's (see Library-owned
+  # below): platform-gincommon refuses platform_* names from a service, and
+  # platform-events' consumer counts the message family itself.
+
+  # Tier 2: none adopted. No IAM domain metric in the registry has this
+  # service's semantics (group-mapping writes, GM-I1 group resolution,
+  # offboarding cascade). A candidate needs governance approval first
+  # (docs/observability.md, "Proposals").
+
+  # Tier 3: iam_group_mapping_*
+  - name: iam_group_mapping_writes_total
+    tier: service
+    type: counter
+    labels: [mapping_type, result]
+    label_values:
+      mapping_type: [dept_role, dept, tenant_role]
+      result: [success, rejected, canceled, error]
+    status: active
+    description: Reconcile writes (GM-2/GM-4/GM-6) by mapping type and result.
+  - name: iam_group_mapping_resolution_calls_total
+    tier: service
+    type: counter
+    labels: [result]
+    label_values: {result: [success, canceled, error]}
+    status: active
+    description: GM-I1 JIT group-resolution calls by result.
+  - name: iam_group_mapping_tenant_offboarding_cascade_total
+    tier: service
+    type: counter
+    labels: [result]
+    label_values: {result: [success, error]}
+    status: active
+    description: TenantMembershipsPurged cascades by result. Pre-initialized at 0.
+  - name: iam_group_mapping_cache_requests_total
+    tier: service
+    type: counter
+    labels: [key, result]
+    label_values:
+      key: ['gm:departments', 'gm:mappings']
+      result: [hit, miss]
+    status: active
+    description: Cache lookups by region and result.
+  - name: iam_group_mapping_cache_hit_ratio
+    tier: service
+    type: gauge
+    labels: [key]
+    label_values: {key: ['gm:departments', 'gm:mappings']}
+    status: active
+    description: Hit ratio since process start, by cache region.
+  - name: iam_group_mapping_cache_invalidation_failures_total
+    tier: service
+    type: counter
+    labels: []
+    status: active
+    description: Post-commit gm:mappings invalidations that failed after retry.
+  - name: iam_group_mapping_unknown_event_acknowledged_total
+    tier: service
+    type: counter
+    labels: [consumer, event_type]
+    label_values: {consumer: [offboarding_consumer]}
+    status: active
+    description: Events acked with no wired handler. event_type is capped at 20 values plus "other".
+  - name: iam_group_mapping_db_up
+    tier: service
+    type: gauge
+    labels: []
+    status: active
+    description: 1 if the last real Postgres readiness ping succeeded, else 0.
+  - name: iam_group_mapping_dead_lettered_messages_total
+    tier: service
+    type: counter
+    labels: [queue, event_type, reason]
+    label_values:
+      queue: [tenant-lifecycle-groupmap-q]
+      reason: [retries_exhausted, malformed_envelope, payload_mismatch, stale_purge, schema_violation]
+    status: active
+    source: internal/adapter/inbound/consumer (DeadLetterHandler, routeRejectsToDLQ)
+    description: >-
+      Messages on their way to the DLQ, under this service's reason.
+      retries_exhausted is the last delivery before SQS's redrive
+      (DeadLetterHandler, observability-only). The other reasons are
+      permanent rejects the consumer forwarded to the DLQ on first delivery
+      through platform-events' DLQPublisher. platform-events counts those
+      forwards in platform_dlq_messages_total too, but only as
+      reason="explicit", and does not count the DeadLetterHandler's
+      observation at all, so the alerts read this metric. Pre-initialized
+      at 0 for TenantMembershipsPurged; event_type is capped at 20 values
+      plus "other".
+
+  # Library-owned. These are emitted by shared libraries on this service's
+  # /metrics under the libraries' own identity (the same domain, service and
+  # environment as this service's), so the service cannot rename them. They
+  # must be in metrics-registry.yaml with the same type and labels.
+  # registry_status proposed: the name awaits governance ratification; the
+  # libraries emit nothing else, so rules use it and carry
+  # metric_status: proposed.
+  - {name: platform_build_info, tier: library, owner: platform-gincommon, type: gauge, labels: [version], status: library, registry_status: proposed}
+  - {name: platform_http_requests_total, tier: library, owner: platform-gincommon, type: counter, labels: [method, route, status_class, error_class], status: library, registry_status: proposed}
+  - {name: platform_http_request_duration_seconds, tier: library, owner: platform-gincommon, type: histogram, labels: [method, route, status_class, error_class], status: library, registry_status: proposed}
+  - {name: platform_http_request_size_bytes, tier: library, owner: platform-gincommon, type: histogram, labels: [method, route, status_class, error_class], status: library, registry_status: proposed}
+  - {name: platform_http_response_size_bytes, tier: library, owner: platform-gincommon, type: histogram, labels: [method, route, status_class, error_class], status: library, registry_status: proposed}
+  - {name: platform_http_active_requests, tier: library, owner: platform-gincommon, type: gauge, labels: [route], status: library, registry_status: proposed}
+  - {name: platform_http_request_timeouts_total, tier: library, owner: platform-gincommon, type: counter, labels: [method, route], status: library, registry_status: proposed}
+  - {name: platform_http_panics_total, tier: library, owner: platform-gincommon, type: counter, labels: [method, route], status: library, registry_status: proposed}
+  - {name: platform_http_rate_limited_requests_total, tier: library, owner: platform-gincommon, type: counter, labels: [method, route], status: library, registry_status: proposed}
+  # platform-events (SQS consumer, inbox, DLQ publisher)
+  - {name: platform_messages_received_total, tier: library, owner: platform-events, type: counter, labels: [queue], status: library, registry_status: canonical}
+  - {name: platform_messages_processed_total, tier: library, owner: platform-events, type: counter, labels: [queue, event_type], status: library, registry_status: canonical}
+  - {name: platform_messages_failed_total, tier: library, owner: platform-events, type: counter, labels: [queue, event_type, reason], status: library, registry_status: canonical, label_values: {reason: [malformed, decode_error, handler_error, handler_panic, dead_letter_error]}}
+  - {name: platform_retry_total, tier: library, owner: platform-events, type: counter, labels: [operation, event_type], status: library, registry_status: canonical, label_values: {operation: [consume, outbox_publish]}}
+  - {name: platform_dlq_messages_total, tier: library, owner: platform-events, type: counter, labels: [operation, event_type, reason], status: library, registry_status: canonical, label_values: {operation: [consume, outbox_publish], reason: [malformed, decode_error, max_receive_count, explicit, max_attempts]}}
+  - {name: platform_duplicate_messages_total, tier: library, owner: platform-events, type: counter, labels: [queue, event_type], status: library, registry_status: proposed}
+  - {name: platform_message_processing_duration_seconds, tier: library, owner: platform-events, type: histogram, labels: [queue, event_type], status: library, registry_status: proposed}
+  - {name: platform_message_timeouts_total, tier: library, owner: platform-events, type: counter, labels: [queue, event_type, operation], status: library, registry_status: proposed}
+  - {name: platform_messages_in_flight, tier: library, owner: platform-events, type: gauge, labels: [queue], status: library, registry_status: proposed}
+  - {name: platform_event_propagation_seconds, tier: library, owner: platform-events, type: histogram, labels: [queue, event_type], status: library, registry_status: proposed}
+  - {name: platform_dependency_request_seconds, tier: library, owner: platform-events, type: histogram, labels: [dependency, operation, outcome], status: library, registry_status: proposed, label_values: {outcome: [success, error]}}
+  - {name: platform_telemetry_label_overflow_total, tier: library, owner: platform-events, type: counter, labels: [label], status: library, registry_status: proposed}
+  - {name: platform_outbox_errors_total, tier: library, owner: platform-events, type: counter, labels: [operation], status: library, registry_status: proposed}
+  - {name: platform_outbox_dead_letter_operations_total, tier: library, owner: platform-events, type: counter, labels: [operation], status: library, registry_status: proposed}
+  - {name: platform_library_info, tier: library, owner: platform-events and platform-pgcommon, type: gauge, labels: [library, library_version], status: library, registry_status: proposed}
+  # platform-pgcommon (pool registered after pgmetrics.InitWithIdentity)
+  - {name: platform_db_queries_total, tier: library, owner: platform-pgcommon, type: counter, labels: [pool, operation, outcome], status: library, registry_status: proposed, label_values: {outcome: [success, error]}}
+  - {name: platform_db_query_duration_seconds, tier: library, owner: platform-pgcommon, type: histogram, labels: [pool, operation], status: library, registry_status: proposed}
+  - {name: platform_db_pool_acquires_total, tier: library, owner: platform-pgcommon, type: counter, labels: [pool, outcome], status: library, registry_status: proposed, label_values: {outcome: [success, error]}}
+  - {name: platform_db_pool_acquire_duration_seconds, tier: library, owner: platform-pgcommon, type: histogram, labels: [pool], status: library, registry_status: proposed}
+  - {name: platform_db_slow_queries_total, tier: library, owner: platform-pgcommon, type: counter, labels: [pool], status: library, registry_status: proposed}
+  - {name: platform_db_transaction_retries_total, tier: library, owner: platform-pgcommon, type: counter, labels: [pool, reason], status: library, registry_status: proposed, label_values: {reason: [deadlock, serialization]}}
+  - {name: platform_db_transaction_retries_exhausted_total, tier: library, owner: platform-pgcommon, type: counter, labels: [pool, reason], status: library, registry_status: proposed, label_values: {reason: [deadlock, serialization]}}
+  - {name: platform_db_pool_connections, tier: library, owner: platform-pgcommon, type: gauge, labels: [pool, state], status: library, registry_status: proposed, label_values: {state: [idle, acquired, constructing]}}
+  - {name: platform_db_pool_max_connections, tier: library, owner: platform-pgcommon, type: gauge, labels: [pool], status: library, registry_status: proposed}
+  - {name: platform_db_pool_empty_acquires_total, tier: library, owner: platform-pgcommon, type: counter, labels: [pool], status: library, registry_status: proposed}
+
+# Custom metrics prometheus-adapter serves to the HPA
+# (deploy/monitoring/prometheus-adapter-rule.yaml). The HPA
+# (templates/hpa.yaml) may use only an active one.
+hpa_metrics:
+  - name: iam_group_mapping_requests_per_second
+    status: active
+    source: platform_http_requests_total
+  - name: group_mapping_requests_per_second
+    status: deprecated
+    replaced_by: iam_group_mapping_requests_per_second
+
+# Labels that Prometheus or the scrape adds (target labels), which rules and
+# dashboards may select on in addition to a metric's own and const labels.
+target_labels: [job, namespace, pod, instance, container, endpoint, le, quantile]
+
+# Families from the Prometheus client's own collectors (Go runtime, process,
+# promhttp), plus the series Prometheus itself synthesizes at scrape time
+# (up, scrape_*) and in recording/alerting (ALERTS). These are never emitted
+# by this code, but rules may reference them.
+runtime_prefixes: [go_, process_, promhttp_]
+synthetic_series: [up, ALERTS, ALERTS_FOR_STATE, scrape_duration_seconds, scrape_samples_scraped]
+
+# Exported by other systems and read by this service's alerts (CloudWatch
+# via YACE, kube-state-metrics). They are not on this service's /metrics.
+external_metrics:
+  - {name_prefix: aws_sqs_, owner: yet-another-cloudwatch-exporter}
+  - {name_prefix: kube_, owner: kube-state-metrics}

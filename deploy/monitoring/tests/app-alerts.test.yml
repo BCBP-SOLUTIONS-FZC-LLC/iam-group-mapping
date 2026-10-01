@@ -1,5 +1,8 @@
-# promtool unit tests for GroupMappingResolutionCanceledHigh and
-# GroupMappingCacheInvalidationFailures. Run by validate-chart.sh:
+# promtool unit tests for GroupMappingResolutionCanceledHigh,
+# GroupMappingCacheInvalidationFailures, the
+# iam_group_mapping_dead_lettered_messages_total arm of
+# GroupMappingPurgeMessageDeadLettered and
+# GroupMappingConsumedSchemaViolation. Run by validate-chart.sh:
 #   promtool test rules deploy/monitoring/tests/*.test.yml
 rule_files:
   - ../app-alerts.yml
@@ -10,9 +13,9 @@ tests:
   # 10% of 1 call/s canceled (0.1/s of 1/s) for > 10m → warns.
   - interval: 1m
     input_series:
-      - series: 'group_mapping_resolution_calls_total{job="group-mapping", pod="a", result="success"}'
+      - series: 'iam_group_mapping_resolution_calls_total{job="group-mapping", pod="a", result="success"}'
         values: '0+54x30'
-      - series: 'group_mapping_resolution_calls_total{job="group-mapping", pod="a", result="canceled"}'
+      - series: 'iam_group_mapping_resolution_calls_total{job="group-mapping", pod="a", result="canceled"}'
         values: '0+6x30'
     alert_rule_test:
       - eval_time: 8m
@@ -30,9 +33,9 @@ tests:
   # Below the 5% ratio (2%) → quiet.
   - interval: 1m
     input_series:
-      - series: 'group_mapping_resolution_calls_total{job="group-mapping", pod="a", result="success"}'
+      - series: 'iam_group_mapping_resolution_calls_total{job="group-mapping", pod="a", result="success"}'
         values: '0+59x30'
-      - series: 'group_mapping_resolution_calls_total{job="group-mapping", pod="a", result="canceled"}'
+      - series: 'iam_group_mapping_resolution_calls_total{job="group-mapping", pod="a", result="canceled"}'
         values: '0+1x30'
     alert_rule_test:
       - eval_time: 25m
@@ -42,9 +45,9 @@ tests:
   # Traffic floor: 50% canceled, but only 0.05 calls/s in total → quiet.
   - interval: 1m
     input_series:
-      - series: 'group_mapping_resolution_calls_total{job="group-mapping", pod="a", result="success"}'
+      - series: 'iam_group_mapping_resolution_calls_total{job="group-mapping", pod="a", result="success"}'
         values: '0+1.5x30'
-      - series: 'group_mapping_resolution_calls_total{job="group-mapping", pod="a", result="canceled"}'
+      - series: 'iam_group_mapping_resolution_calls_total{job="group-mapping", pod="a", result="canceled"}'
         values: '0+1.5x30'
     alert_rule_test:
       - eval_time: 25m
@@ -54,7 +57,7 @@ tests:
   # No GM-I1 traffic at all (denominator 0) → quiet, never NaN-fires.
   - interval: 1m
     input_series:
-      - series: 'group_mapping_resolution_calls_total{job="group-mapping", pod="a", result="success"}'
+      - series: 'iam_group_mapping_resolution_calls_total{job="group-mapping", pod="a", result="success"}'
         values: '5x30'
     alert_rule_test:
       - eval_time: 25m
@@ -65,7 +68,7 @@ tests:
   # clears once the 15m window no longer covers the failure.
   - interval: 1m
     input_series:
-      - series: 'group_mapping_cache_invalidation_failures_total{job="group-mapping", pod="a"}'
+      - series: 'iam_group_mapping_cache_invalidation_failures_total{job="group-mapping", pod="a"}'
         values: '0 0 0 0 0 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2'
     alert_rule_test:
       - eval_time: 3m
@@ -81,4 +84,106 @@ tests:
               runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingcacheinvalidationfailures"
       - eval_time: 30m
         alertname: GroupMappingCacheInvalidationFailures
+        exp_alerts: []
+
+  # One dead-lettered purge on a pre-initialized (0) series pages at once
+  # and clears once the 15m window no longer covers it.
+  - interval: 1m
+    input_series:
+      - series: 'iam_group_mapping_dead_lettered_messages_total{job="group-mapping", pod="a", queue="tenant-lifecycle-groupmap-q", event_type="TenantMembershipsPurged", reason="retries_exhausted", domain="iam", environment="prod", service="group-mapping"}'
+        values: '0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: GroupMappingPurgeMessageDeadLettered
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: GroupMappingPurgeMessageDeadLettered
+        exp_alerts:
+          - exp_labels: {severity: page, service: group-mapping-jit-config, queue: tenant-lifecycle-groupmap-q}
+            exp_annotations:
+              summary: group-mapping purge messages are being dead-lettered or failing to decode
+              description: "TenantMembershipsPurged deliveries on tenant-lifecycle-groupmap-q are exhausting their retries (dead-letter handler invoked) or failing Glue decode. They end up on tenant-lifecycle-groupmap-q-dlq un-applied — the tenant's mappings are still present. Fix the cause, then redrive tenant-lifecycle-groupmap-q-dlq back to tenant-lifecycle-groupmap-q."
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingpurgemessagedeadlettered"
+      - eval_time: 30m
+        alertname: GroupMappingPurgeMessageDeadLettered
+        exp_alerts: []
+
+  # A schema violation pages GroupMappingConsumedSchemaViolation, by
+  # event_type, and NOT GroupMappingPurgeMessageDeadLettered (one page).
+  - interval: 1m
+    input_series:
+      - series: 'iam_group_mapping_dead_lettered_messages_total{job="group-mapping", pod="a", queue="tenant-lifecycle-groupmap-q", event_type="TenantMembershipsPurged", reason="schema_violation", domain="iam", environment="prod", service="group-mapping"}'
+        values: '0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+      - series: 'iam_group_mapping_dead_lettered_messages_total{job="group-mapping", pod="a", queue="tenant-lifecycle-groupmap-q", event_type="TenantMembershipsPurged", reason="retries_exhausted", domain="iam", environment="prod", service="group-mapping"}'
+        values: '0x34'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: GroupMappingConsumedSchemaViolation
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: GroupMappingPurgeMessageDeadLettered
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: GroupMappingConsumedSchemaViolation
+        exp_alerts:
+          - exp_labels: {severity: page, service: group-mapping-jit-config, event_type: TenantMembershipsPurged}
+            exp_annotations:
+              summary: group-mapping rejected consumed events that violate their schema
+              description: "1 TenantMembershipsPurged message(s) failed the embedded schema in the last 15 minutes and were forwarded to tenant-lifecycle-groupmap-q-dlq un-applied (message attribute DLQReason=schema_violation). If any was a TenantMembershipsPurged, that tenant's mappings are still present. Compare the producer's schema with api/asyncapi.yaml before redriving."
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingconsumedschemaviolation"
+      - eval_time: 30m
+        alertname: GroupMappingConsumedSchemaViolation
+        exp_alerts: []
+
+  # GroupMappingSQSReceiveErrors reads platform-events'
+  # platform_dependency_request_seconds_count{dependency="sqs",
+  # operation="receive_message", outcome="error"} (no queue label), grouped
+  # by the identity labels. Successful receives alone stay quiet.
+  - interval: 1m
+    input_series:
+      - series: 'platform_dependency_request_seconds_count{job="group-mapping", pod="a", dependency="sqs", operation="receive_message", outcome="error", domain="iam", environment="prod", service="group-mapping"}'
+        values: '0+1x30'
+      - series: 'platform_dependency_request_seconds_count{job="group-mapping", pod="a", dependency="sqs", operation="receive_message", outcome="success", domain="iam", environment="prod", service="group-mapping"}'
+        values: '0+3x30'
+      - series: 'platform_dependency_request_seconds_count{job="group-mapping", pod="a", dependency="sqs", operation="delete_message", outcome="success", domain="iam", environment="prod", service="group-mapping"}'
+        values: '0+3x30'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: GroupMappingSQSReceiveErrors
+        exp_alerts: []   # pending: for: 10m
+      - eval_time: 20m
+        alertname: GroupMappingSQSReceiveErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, metric_status: proposed, service: group-mapping-jit-config, domain: iam, environment: prod}
+            exp_annotations:
+              summary: group-mapping SQS ReceiveMessage is failing
+              description: "ReceiveMessage on tenant-lifecycle-groupmap-q has been erroring for 10 minutes — TenantMembershipsPurged is not being consumed. Check consumer logs, the IRSA role (deploy/iam/policy.json) and networkPolicy.egress.aws."
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingsqsreceiveerrors"
+      - eval_time: 20m
+        alertname: GroupMappingSQSDeleteErrors
+        exp_alerts: []
+
+  # A malformed body (platform_messages_failed_total{reason="malformed"},
+  # pre-created at 0 by platform-events when the consumer starts) pages on
+  # the first one; a handler error on the same queue does not.
+  - interval: 1m
+    input_series:
+      - series: 'platform_messages_failed_total{job="group-mapping", pod="a", queue="tenant-lifecycle-groupmap-q", event_type="unknown", reason="malformed", domain="iam", environment="prod", service="group-mapping"}'
+        values: '0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+      - series: 'platform_messages_failed_total{job="group-mapping", pod="a", queue="tenant-lifecycle-groupmap-q", event_type="TenantMembershipsPurged", reason="handler_error", domain="iam", environment="prod", service="group-mapping"}'
+        values: '0+1x34'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: GroupMappingPurgeMessageMalformed
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: GroupMappingPurgeMessageMalformed
+        exp_alerts:
+          - exp_labels: {severity: page, service: group-mapping-jit-config, queue: tenant-lifecycle-groupmap-q}
+            exp_annotations:
+              summary: group-mapping dropped a malformed message from tenant-lifecycle-groupmap-q
+              description: "1 message(s) on tenant-lifecycle-groupmap-q failed to parse as an event envelope and were deleted without reaching the DLQ. If any was a TenantMembershipsPurged, that tenant's group mappings were NOT deleted. Recover the body from the consumer's \"failed to unmarshal message body\" log line and re-run the cascade by hand."
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingpurgemessagemalformed"
+      - eval_time: 8m
+        alertname: GroupMappingPurgeMessageDeadLettered
         exp_alerts: []

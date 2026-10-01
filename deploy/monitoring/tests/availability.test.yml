@@ -8,7 +8,7 @@ evaluation_interval: 1m
 
 tests:
   # GroupMappingNotReady: 0 available replicas for > 2m pages; the other
-  # availability alerts are driven by up{} / group_mapping_db_up, which are
+  # availability alerts are driven by up{} / iam_group_mapping_db_up, which are
   # healthy here.
   - interval: 1m
     input_series:
@@ -22,7 +22,7 @@ tests:
         values: '1x6'
       - series: 'up{job="group-mapping", pod="c"}'
         values: '1x6'
-      - series: 'group_mapping_db_up{job="group-mapping", pod="a"}'
+      - series: 'iam_group_mapping_db_up{job="group-mapping", pod="a"}'
         values: '1x6'
     alert_rule_test:
       - eval_time: 3m
@@ -94,9 +94,9 @@ tests:
   # after 3m; one pod still reaching Postgres keeps it quiet.
   - interval: 1m
     input_series:
-      - series: 'group_mapping_db_up{job="group-mapping", pod="a"}'
+      - series: 'iam_group_mapping_db_up{job="group-mapping", pod="a"}'
         values: '1 0 0 0 0 0 0 0'
-      - series: 'group_mapping_db_up{job="group-mapping", pod="b"}'
+      - series: 'iam_group_mapping_db_up{job="group-mapping", pod="b"}'
         values: '1 0 0 0 0 0 0 0'
       - series: 'up{job="group-mapping", pod="a"}'
         values: '1x8'
@@ -109,13 +109,13 @@ tests:
           - exp_labels: {severity: page, team: platform, service: group-mapping-jit-config}
             exp_annotations:
               summary: group-mapping cannot reach Postgres
-              description: "No group-mapping pod has passed its Postgres readiness ping for 3 minutes (group_mapping_db_up is 0 on every pod that reports it). Readiness gates on Postgres, so pods drop out of the Service and GM-I1 fails on every login."
+              description: "No group-mapping pod has passed its Postgres readiness ping for 3 minutes (iam_group_mapping_db_up is 0 on every pod that reports it). Readiness gates on Postgres, so pods drop out of the Service and GM-I1 fails on every login."
               runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingdatabasedown"
   - interval: 1m
     input_series:
-      - series: 'group_mapping_db_up{job="group-mapping", pod="a"}'
+      - series: 'iam_group_mapping_db_up{job="group-mapping", pod="a"}'
         values: '0x8'
-      - series: 'group_mapping_db_up{job="group-mapping", pod="b"}'
+      - series: 'iam_group_mapping_db_up{job="group-mapping", pod="b"}'
         values: '1x8'
     alert_rule_test:
       - eval_time: 8m
@@ -137,7 +137,7 @@ tests:
   # GroupMappingDown's job) does not also page as a database outage.
   - interval: 1m
     input_series:
-      - series: 'group_mapping_db_up{job="group-mapping", pod="a"}'
+      - series: 'iam_group_mapping_db_up{job="group-mapping", pod="a"}'
         values: '0x8'
       - series: 'up{job="group-mapping", pod="a"}'
         values: '0x8'
@@ -154,7 +154,7 @@ tests:
         values: '1x8'
       - series: 'up{job="group-mapping", pod="b"}'
         values: '1x8'
-      - series: 'group_mapping_db_up{job="group-mapping", pod="a"}'
+      - series: 'iam_group_mapping_db_up{job="group-mapping", pod="a"}'
         values: '1x8'
     alert_rule_test:
       - eval_time: 7m
@@ -188,7 +188,7 @@ tests:
         values: '3x10'
       - series: 'up{job="group-mapping", pod="a"}'
         values: '1x10'
-      - series: 'group_mapping_db_up{job="group-mapping", pod="a"}'
+      - series: 'iam_group_mapping_db_up{job="group-mapping", pod="a"}'
         values: '0x10'
     alert_rule_test:
       - eval_time: 8m

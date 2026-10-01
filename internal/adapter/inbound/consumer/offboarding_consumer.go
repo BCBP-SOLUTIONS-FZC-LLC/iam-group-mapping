@@ -16,19 +16,20 @@ package consumer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 
-	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/inbox"
+	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/inbox"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
 	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
 
 // Metrics for the offboarding cascade itself
-// (group_mapping_tenant_offboarding_cascade_total) are recorded by
+// (iam_group_mapping_tenant_offboarding_cascade_total) are recorded by
 // internal/core/service.OffboardingService, not here — this adapter only
 // dedups and delegates.
 //
@@ -40,6 +41,22 @@ import (
 // cmd/group-mapping/main.go, not here at MarkProcessed time.
 
 const tenantMembershipsPurgedEventType = "TenantMembershipsPurged"
+
+// Permanent rejects: the same bytes fail on every redelivery, so the
+// pipeline's DLQ router (dlq.go) forwards them to the DLQ at once instead of
+// burning the queue's retry budget. Handle wraps each with %w; dlqReason
+// maps them to their DLQReason.
+var (
+	// ErrMalformedEnvelope: an empty type, or an id or tenant_id that is not
+	// a UUID.
+	ErrMalformedEnvelope = errors.New("malformed envelope")
+	// ErrPayloadMismatch: data is not a JSON object, or its tenant_id
+	// differs from the envelope's.
+	ErrPayloadMismatch = errors.New("payload does not match its envelope")
+	// ErrStalePurge: a purge older than maxEventAge with no operator
+	// override (STALE_PURGE_OVERRIDE_EVENT_IDS).
+	ErrStalePurge = errors.New("stale purge refused")
+)
 
 // OffboardingConsumer implements a platform-events Handler for
 // tenant-lifecycle-groupmap-q. The envelope's own ID/Type/TenantID fields
@@ -78,6 +95,7 @@ func NewOffboardingConsumer(
 	logger port.Logger,
 	tracer observability.Tracer,
 ) *OffboardingConsumer {
+	metrics.InitDeadLetterSeries(QueueName, tenantMembershipsPurgedEventType)
 	return &OffboardingConsumer{
 		service: service,
 		metrics: metrics,
@@ -85,6 +103,14 @@ func NewOffboardingConsumer(
 		tracer:  tracer,
 	}
 }
+
+// QueueName is the logical name of the queue this consumer reads: the
+// queue label of iam_group_mapping_dead_lettered_messages_total. It is the
+// name, not SQS_QUEUE_URL, so the label stays one bounded value in every
+// account and region. (platform-events labels its platform_messages_* and
+// platform_duplicate_messages_total series queue= with the last segment of
+// SQS_QUEUE_URL, which is this name.)
+const QueueName = "tenant-lifecycle-groupmap-q"
 
 // maxEventAge is the oldest TenantMembershipsPurged this consumer applies
 // automatically. It equals the processed_events retention
@@ -98,7 +124,7 @@ const ConsumerName = "offboarding_consumer"
 
 // WithDedup returns Handle wrapped by platform-events' inbox: a redelivered
 // envelope ID already recorded in processed_events is acknowledged without
-// running Handle (events_inbox_duplicates_total), and an ID is recorded only
+// running Handle (platform-events' platform_duplicate_messages_total), and an ID is recorded only
 // after Handle returns nil — so a crash mid-cascade reprocesses on
 // redelivery, which is safe because the cascade is idempotent. This is how
 // cmd/group-mapping wires the SQS consumer; Handle itself does no dedup.
@@ -123,7 +149,7 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 	// message reach the DLQ where it is visible, instead of either purging
 	// on a guess or vanishing.
 	if env.Type == "" {
-		return fmt.Errorf("offboardingconsumer: envelope %q has no type", env.ID)
+		return fmt.Errorf("offboardingconsumer: envelope %q has no type: %w", env.ID, ErrMalformedEnvelope)
 	}
 	if env.Type != tenantMembershipsPurgedEventType {
 		// Forward-compat (org-membership / realm-provisioner pattern): an
@@ -139,14 +165,14 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 
 	eventID, err := uuid.Parse(env.ID)
 	if err != nil || eventID == uuid.Nil {
-		return fmt.Errorf("offboardingconsumer: envelope has invalid or missing id %q", env.ID)
+		return fmt.Errorf("offboardingconsumer: envelope has invalid or missing id %q: %w", env.ID, ErrMalformedEnvelope)
 	}
 	tenantID, err := uuid.Parse(env.TenantID)
 	if err != nil || tenantID == uuid.Nil {
-		return fmt.Errorf("offboardingconsumer: envelope %s has invalid or missing tenant_id %q", env.ID, env.TenantID)
+		return fmt.Errorf("offboardingconsumer: envelope %s has invalid or missing tenant_id %q: %w", env.ID, env.TenantID, ErrMalformedEnvelope)
 	}
 	if payloadErr := checkPayloadTenant(env.Payload, tenantID); payloadErr != nil {
-		return fmt.Errorf("offboardingconsumer: envelope %s: %w", env.ID, payloadErr)
+		return fmt.Errorf("offboardingconsumer: envelope %s: %w: %w", env.ID, ErrPayloadMismatch, payloadErr)
 	}
 	// A purge older than the processed_events retention can no longer be
 	// reliably deduplicated, so a DLQ redrive or very late redelivery would
@@ -160,8 +186,8 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 	// (docs/runbooks.md). A missing timestamp is accepted, as before.
 	if !env.Timestamp.IsZero() && time.Since(env.Timestamp) > maxEventAge {
 		if _, allowed := c.staleOverrides[eventID]; !allowed {
-			return fmt.Errorf("offboardingconsumer: envelope %s for tenant %s is from %s, older than the %s dedup window — refusing to replay a stale purge; confirm it still applies, then allow it via STALE_PURGE_OVERRIDE_EVENT_IDS and redrive",
-				env.ID, tenantID, env.Timestamp.UTC().Format(time.RFC3339), maxEventAge)
+			return fmt.Errorf("offboardingconsumer: envelope %s for tenant %s is from %s, older than the %s dedup window — refusing to replay a stale purge; confirm it still applies, then allow it via STALE_PURGE_OVERRIDE_EVENT_IDS and redrive: %w",
+				env.ID, tenantID, env.Timestamp.UTC().Format(time.RFC3339), maxEventAge, ErrStalePurge)
 		}
 		c.logger.WarnContext(ctx, "applying stale TenantMembershipsPurged allowed by operator override",
 			observability.LogFieldTenantID, tenantID.String(), "event_id", eventID.String())

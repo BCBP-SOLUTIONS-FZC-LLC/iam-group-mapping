@@ -48,7 +48,7 @@ func (h *handlers) respondDomainError(c *gin.Context, err error) {
 	// latency-driven surge of caller give-ups stays visible; the
 	// GroupMappingResolutionCanceledHigh alert watches the rate). 499 (the nginx
 	// "client closed request" convention) keeps it out of the 5xx
-	// error-rate SLOs while still being visible in http_requests_total.
+	// error-rate SLOs while still being visible in platform_http_requests_total.
 	// Checked before the domain code, since a canceled query can surface
 	// wrapped as db_unavailable.
 	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {

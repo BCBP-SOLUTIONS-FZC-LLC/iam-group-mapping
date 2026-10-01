@@ -404,7 +404,7 @@ func (s *GroupMappingService) loadFullSnapshot(ctx context.Context, tenantID uui
 	return domain.GroupResolution{DeptMappings: dept, DeptRoleMappings: deptRole, TenantRoleMappings: tenantRole}, nil
 }
 
-// writeResult classifies a failed write for group_mapping_writes_total:
+// writeResult classifies a failed write for iam_group_mapping_writes_total:
 // "rejected" for outcomes the caller caused or can retry (validation, 403
 // role_assignment_forbidden, 409 mapping_conflict, 422), "error" only for
 // server-side failures — so the write-path error-rate SLO pages on 5xx

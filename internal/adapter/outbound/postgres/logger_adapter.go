@@ -1,7 +1,7 @@
 package postgres
 
 import (
-	pgdomain "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/domain"
+	pgdomain "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/domain"
 
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
 )

@@ -3,7 +3,8 @@
 # the rollout). Any failed check rolls the release back
 # (release-rollback.sh) and fails the job.
 #
-# Metric: platform-gincommon v1.3.0's http_requests_total{route,status_class}
+# Metric: platform-gincommon's platform_http_requests_total{route,status_class}
+# (metric_status: proposed — awaiting registry ratification)
 # (status bucketed 2xx/4xx/5xx; route = gin FullPath, "unknown" when
 # unmatched). job="group-mapping" = the scraped Service = the release
 # fullname. Checks, in order:
@@ -70,14 +71,14 @@ QFAIL="Prometheus query failed — cannot verify the release"
 sleep "${GATE_SLEEP_S:-$WINDOW_S}"
 
 W="[2m]"
-ALL=$(prom_value "sum(increase(http_requests_total{${SEL}}${W}))") || fail "$QFAIL"
+ALL=$(prom_value "sum(increase(platform_http_requests_total{${SEL}}${W}))") || fail "$QFAIL"
 if ! gt "$ALL" 0; then
-  fail "Prometheus has no http_requests_total data for ${SEL} (not even probes) — scraping is broken or the selector is wrong"
+  fail "Prometheus has no platform_http_requests_total data for ${SEL} (not even probes) — scraping is broken or the selector is wrong"
 fi
 
-TRAFFIC=$(prom_value "sum(increase(http_requests_total{${SEL},${NOPROBE}}${W}))") || fail "$QFAIL"
+TRAFFIC=$(prom_value "sum(increase(platform_http_requests_total{${SEL},${NOPROBE}}${W}))") || fail "$QFAIL"
 TRAFFIC=$(num "$TRAFFIC")
-RESOLUTION=$(prom_value "sum(increase(group_mapping_resolution_calls_total{${SEL}}${W}))") || fail "$QFAIL"
+RESOLUTION=$(prom_value "sum(increase(iam_group_mapping_resolution_calls_total{${SEL}}${W}))") || fail "$QFAIL"
 RESOLUTION=$(num "$RESOLUTION")
 
 # 2. Traffic drop against the pre-deploy baseline.
@@ -115,7 +116,7 @@ else
   #    that lower bound (clamped at 0) is what is counted.
   #  - 503: only with a response flag (UF/UH/NR/URX… — upstream, mTLS or
   #    route failure), which the app's own 503s never carry.
-  ISTIO_BAD=$(prom_value "clamp_min((sum(increase(istio_requests_total{${ISTIO_SEL},response_code=\"403\"}${W})) or vector(0)) - (sum(increase(http_requests_total{${SEL},status_class=\"4xx\"}${W})) or vector(0)), 0) + (sum(increase(istio_requests_total{${ISTIO_SEL},response_code=\"503\",response_flags!=\"-\"}${W})) or vector(0))") || fail "$QFAIL"
+  ISTIO_BAD=$(prom_value "clamp_min((sum(increase(istio_requests_total{${ISTIO_SEL},response_code=\"403\"}${W})) or vector(0)) - (sum(increase(platform_http_requests_total{${SEL},status_class=\"4xx\"}${W})) or vector(0)), 0) + (sum(increase(istio_requests_total{${ISTIO_SEL},response_code=\"503\",response_flags!=\"-\"}${W})) or vector(0))") || fail "$QFAIL"
   ISTIO_BAD=$(num "$ISTIO_BAD")
   ISTIO_RATIO=$(ratio "$ISTIO_BAD" "$ISTIO_TOTAL")
   echo "istio (destination): requests=${ISTIO_TOTAL}, sidecar-originated 403 (lower bound) + flagged 503=${ISTIO_BAD} (${ISTIO_RATIO})"
@@ -131,7 +132,7 @@ if ! gt "$TRAFFIC" 0; then
 fi
 
 # 5. 5xx ratio.
-ERR5=$(prom_value "sum(increase(http_requests_total{${SEL},status_class=\"5xx\",${NOPROBE}}${W})) or vector(0)") || fail "$QFAIL"
+ERR5=$(prom_value "sum(increase(platform_http_requests_total{${SEL},status_class=\"5xx\",${NOPROBE}}${W})) or vector(0)") || fail "$QFAIL"
 ERR5=$(num "$ERR5")
 RATE5=$(ratio "$ERR5" "$TRAFFIC")
 echo "non-probe requests: ${TRAFFIC}; 5xx: ${ERR5} (${RATE5})"
@@ -143,7 +144,7 @@ if ge "$ERR5" "$MIN_EXPECTED" && gt "$RATE5" 0.01; then
 fi
 
 # 6. Misrouted 4xx spike.
-MIS=$(prom_value "sum(increase(http_requests_total{${SEL},${MISROUTED}}${W})) or vector(0)") || fail "$QFAIL"
+MIS=$(prom_value "sum(increase(platform_http_requests_total{${SEL},${MISROUTED}}${W})) or vector(0)") || fail "$QFAIL"
 MIS=$(num "$MIS")
 MIS_RATIO=$(ratio "$MIS" "$TRAFFIC")
 MIS_RATE=$(ratio "$MIS" "$WINDOW_S")

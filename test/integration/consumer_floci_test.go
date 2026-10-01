@@ -20,7 +20,7 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 
-	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
+	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 	consumeradapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/consumer"
 )
 
@@ -148,7 +148,7 @@ func startConsumer(t *testing.T, endpoint, queueURL string, handler events.Handl
 	cons, err := events.NewSQSConsumer(
 		events.SQSConfig{QueueURL: queueURL, Region: "ap-south-1", EndpointURL: endpoint, MaxMessages: 1, WaitSeconds: 1},
 		handler,
-		append(consumeradapter.Options(1, log), events.WithVisibilityTimeout(time.Second))...,
+		append(consumeradapter.Options(1, log, nil), events.WithVisibilityTimeout(time.Second))...,
 	)
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())

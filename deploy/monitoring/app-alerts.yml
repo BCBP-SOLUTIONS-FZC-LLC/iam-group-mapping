@@ -8,21 +8,26 @@
 # compares against that render). Under prometheus-operator, job is the scraped Service's
 # name; with a hand-written scrape config, set job accordingly.
 #
-# Metric sources (names/labels verified against the pinned modules):
-#   platform-gincommon v1.3.0 (gincommon.ObservabilityMiddlewares):
-#     http_requests_total, http_request_duration_seconds
+# Metric sources (names/labels verified against the platform libraries'
+# Enterprise Platform Observability Standard release; every pre-standard
+# name was removed, see docs/observability.md):
+#   platform-gincommon (gincommon.ObservabilityMiddlewares):
+#     platform_http_requests_total, platform_http_request_duration_seconds
 #       {method, route, status_class, error_class}
-#     http_request_timeout_total{method, route}
+#     platform_http_request_timeouts_total{method, route}
 #     route        — gin FullPath template, e.g.
 #                    /internal/tenants/:id/group-resolution ("unknown" if unmatched)
 #     status_class — "2xx" | "4xx" | "5xx" (3xx counts as 2xx) — NOT the raw code
 #     error_class  — "success" | "client_error" | "server_error"
+#     method       — the HTTP verb; non-standard verbs are "OTHER"
 #     Probes (/healthz, /readyz) are counted too.
-#   platform-events v1.4.0: sqs_receive_errors_total{queue=<queue URL>},
-#     events_consumed_total{queue,event_type,status} (status success | error
-#     | malformed | dlq_success | dlq_error), events_codec_decode_total
-#     {queue,event_type,status=success|error}
-#   internal/observability: group_mapping_writes_total,
+#   platform-events: platform_messages_failed_total{queue, event_type,
+#     reason} (reason malformed | decode_error | handler_error |
+#     handler_panic | dead_letter_error), platform_dependency_request_seconds
+#     {dependency="sqs", operation=receive_message|delete_message|...,
+#     outcome=success|error} — no queue label
+#   internal/observability: iam_group_mapping_dead_lettered_messages_total
+#     {queue, event_type, reason}, iam_group_mapping_writes_total,
 #     _tenant_offboarding_cascade_total, _cache_requests_total{key,result},
 #     _db_up (readiness Postgres ping, 1/0), _resolution_calls_total{result},
 #     _cache_invalidation_failures_total, …
@@ -31,8 +36,12 @@
 #     true, so namespace is the Deployment's, not ksm's)
 #   CloudWatch exporter (NOT this app): aws_sqs_*_maximum{queue_name}
 #     (prometheus/cloudwatch_exporter naming; adjust for YACE).
-# All app metrics also carry const labels service/version; under
-# prometheus-operator the app's "service" label is renamed exported_service.
+# All app metrics also carry the const labels domain/service/environment
+# (version only on platform_build_info); under prometheus-operator the app's
+# "service" label is renamed exported_service.
+# Rules on a registry-"proposed" metric (every gincommon HTTP metric and
+# platform_dependency_request_seconds) carry metric_status: proposed: the
+# successor awaits observability-governance ratification.
 #
 # Every alert carries:
 #   severity: page | ticket | warning | critical | info — routes to
@@ -101,7 +110,7 @@ groups:
           )
           unless on()
           (
-            (max(group_mapping_db_up{job="group-mapping"}) == 0 and on() count(up{job="group-mapping"} == 1) > 0)
+            (max(iam_group_mapping_db_up{job="group-mapping"}) == 0 and on() count(up{job="group-mapping"} == 1) > 0)
             or on()
             absent(up{job="group-mapping"} == 1)
           )
@@ -122,14 +131,14 @@ groups:
           runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingnotready"
 
       - alert: GroupMappingDatabaseDown
-        # group_mapping_db_up is set only by a real Postgres ping in each
+        # iam_group_mapping_db_up is set only by a real Postgres ping in each
         # pod's /readyz check (1 ok / 0 failed) — a saturated pool no longer
         # touches it. max()==0: NO reporting pod can reach Postgres; at least
         # one healthy scrape is required so a fleet that is simply down
         # (GroupMappingDown) does not also page as a DB outage. No absent()
         # arm — "no gauge" is not evidence of a Postgres outage.
         expr: |
-          max(group_mapping_db_up{job="group-mapping"}) == 0
+          max(iam_group_mapping_db_up{job="group-mapping"}) == 0
           and on()
           count(up{job="group-mapping"} == 1) > 0
         for: 3m
@@ -141,7 +150,7 @@ groups:
           summary: group-mapping cannot reach Postgres
           description: >-
             No group-mapping pod has passed its Postgres readiness ping for 3
-            minutes (group_mapping_db_up is 0 on every pod that reports it).
+            minutes (iam_group_mapping_db_up is 0 on every pod that reports it).
             Readiness gates on Postgres, so pods drop out of the Service and
             GM-I1 fails on every login.
           runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingdatabasedown"
@@ -156,15 +165,16 @@ groups:
       # read as a 5-20% error rate.
       - alert: GroupMappingHighErrorRate
         expr: |
-          sum(rate(http_requests_total{job="group-mapping", status_class="5xx", route!~"/healthz|/readyz"}[5m]))
+          sum(rate(platform_http_requests_total{job="group-mapping", status_class="5xx", route!~"/healthz|/readyz"}[5m]))
             /
-          sum(rate(http_requests_total{job="group-mapping", route!~"/healthz|/readyz"}[5m]))
+          sum(rate(platform_http_requests_total{job="group-mapping", route!~"/healthz|/readyz"}[5m]))
           > 0.05
           and on()
-          sum(rate(http_requests_total{job="group-mapping", route!~"/healthz|/readyz"}[5m])) > 0.05
+          sum(rate(platform_http_requests_total{job="group-mapping", route!~"/healthz|/readyz"}[5m])) > 0.05
         for: 5m
         labels:
           severity: warning
+          metric_status: proposed
           team: platform
         annotations:
           summary: group-mapping 5xx error rate above 5%
@@ -176,15 +186,16 @@ groups:
 
       - alert: GroupMappingCriticalErrorRate
         expr: |
-          sum(rate(http_requests_total{job="group-mapping", status_class="5xx", route!~"/healthz|/readyz"}[5m]))
+          sum(rate(platform_http_requests_total{job="group-mapping", status_class="5xx", route!~"/healthz|/readyz"}[5m]))
             /
-          sum(rate(http_requests_total{job="group-mapping", route!~"/healthz|/readyz"}[5m]))
+          sum(rate(platform_http_requests_total{job="group-mapping", route!~"/healthz|/readyz"}[5m]))
           > 0.20
           and on()
-          sum(rate(http_requests_total{job="group-mapping", route!~"/healthz|/readyz"}[5m])) > 0.05
+          sum(rate(platform_http_requests_total{job="group-mapping", route!~"/healthz|/readyz"}[5m])) > 0.05
         for: 2m
         labels:
           severity: page
+          metric_status: proposed
           team: platform
         annotations:
           summary: group-mapping 5xx error rate above 20%
@@ -196,7 +207,7 @@ groups:
 
       - alert: GroupMappingCatalogServiceUnavailable
         # domain.ErrCatalogUnavailable (GM-4) surfaces as HTTP 503 on the
-        # department-mapping PUT route. gincommon's http_requests_total only
+        # department-mapping PUT route. gincommon's platform_http_requests_total only
         # carries status_class ("5xx"), not the raw code, so a Postgres
         # outage (503 db_unavailable) or a request timeout on the same
         # route looks identical. GM-4 is the only route that calls the
@@ -206,14 +217,14 @@ groups:
         # also returning 5xx — that is a DB-wide failure, which
         # GroupMappingHighErrorRate / SLO-2 cover.
         expr: |
-          sum(rate(http_requests_total{
+          sum(rate(platform_http_requests_total{
             job="group-mapping",
             method="PUT",
             route="/api/v1/tenants/:id/group-mappings/departments",
             status_class="5xx"
           }[5m])) > 0
           unless on()
-          sum(rate(http_requests_total{
+          sum(rate(platform_http_requests_total{
             job="group-mapping",
             route!~"/api/v1/tenants/:id/group-mappings/departments|/healthz|/readyz",
             status_class="5xx"
@@ -221,6 +232,7 @@ groups:
         for: 5m
         labels:
           severity: warning
+          metric_status: proposed
           team: platform
         annotations:
           summary: group-mapping GM-4 department-mapping writes are failing
@@ -232,14 +244,15 @@ groups:
           runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingcatalogserviceunavailable"
 
       - alert: GroupMappingRequestTimeouts
-        # http_request_timeout_total fires when gincommon.TimeoutMiddleware
+        # platform_http_request_timeouts_total fires when gincommon.TimeoutMiddleware
         # (router.go's requestTimeout, 15s) cancels a request before the
         # handler responds.
         expr: |
-          sum(rate(http_request_timeout_total{job="group-mapping"}[5m])) > 0
+          sum(rate(platform_http_request_timeouts_total{job="group-mapping"}[5m])) > 0
         for: 5m
         labels:
           severity: warning
+          metric_status: proposed
           team: platform
         annotations:
           summary: group-mapping requests are hitting the 15s handler timeout
@@ -255,12 +268,12 @@ groups:
         # floor 0.1 calls/s; the ratio is only compared when the
         # denominator is non-zero.
         expr: |
-          sum(rate(group_mapping_resolution_calls_total{job="group-mapping", result="canceled"}[5m]))
+          sum(rate(iam_group_mapping_resolution_calls_total{job="group-mapping", result="canceled"}[5m]))
             /
-          sum(rate(group_mapping_resolution_calls_total{job="group-mapping"}[5m]))
+          sum(rate(iam_group_mapping_resolution_calls_total{job="group-mapping"}[5m]))
           > 0.05
           and on()
-          sum(rate(group_mapping_resolution_calls_total{job="group-mapping"}[5m])) > 0.1
+          sum(rate(iam_group_mapping_resolution_calls_total{job="group-mapping"}[5m])) > 0.1
         for: 10m
         labels:
           severity: warning
@@ -282,7 +295,7 @@ groups:
         expr: |
           histogram_quantile(0.95,
             sum by (le) (
-              rate(http_request_duration_seconds_bucket{
+              rate(platform_http_request_duration_seconds_bucket{
                 job="group-mapping",
                 route="/internal/tenants/:id/group-resolution"
               }[5m])
@@ -291,6 +304,7 @@ groups:
         for: 5m
         labels:
           severity: warning
+          metric_status: proposed
           team: platform
         annotations:
           summary: GM-I1 group-resolution p95 above 100ms
@@ -305,12 +319,13 @@ groups:
         expr: |
           histogram_quantile(0.99,
             sum by (le) (
-              rate(http_request_duration_seconds_bucket{job="group-mapping"}[5m])
+              rate(platform_http_request_duration_seconds_bucket{job="group-mapping"}[5m])
             )
           ) > 2.0
         for: 10m
         labels:
           severity: warning
+          metric_status: proposed
           team: platform
         annotations:
           summary: group-mapping p99 latency above 2s
@@ -324,12 +339,13 @@ groups:
         expr: |
           histogram_quantile(0.99,
             sum by (le) (
-              rate(http_request_duration_seconds_bucket{job="group-mapping"}[5m])
+              rate(platform_http_request_duration_seconds_bucket{job="group-mapping"}[5m])
             )
           ) > 10.0
         for: 5m
         labels:
           severity: page
+          metric_status: proposed
           team: platform
         annotations:
           summary: group-mapping p99 latency above 10s
@@ -342,7 +358,7 @@ groups:
   - name: group_mapping_cache
     rules:
       - alert: GroupMappingCacheHitRatioLow
-        # Rate-based over group_mapping_cache_requests_total{key,result}
+        # Rate-based over iam_group_mapping_cache_requests_total{key,result}
         # rather than the since-process-start gauge: a gauge ratio never
         # recovers after an early miss burst and reads 0 on an idle pod.
         # The "and ... > 0.05" guard (≈ 1 lookup / 20s per key) keeps idle
@@ -353,15 +369,15 @@ groups:
         expr: |
           (
             (
-              sum by (key) (rate(group_mapping_cache_requests_total{job="group-mapping", result="hit"}[15m]))
+              sum by (key) (rate(iam_group_mapping_cache_requests_total{job="group-mapping", result="hit"}[15m]))
               or
-              sum by (key) (rate(group_mapping_cache_requests_total{job="group-mapping"}[15m])) * 0
+              sum by (key) (rate(iam_group_mapping_cache_requests_total{job="group-mapping"}[15m])) * 0
             )
             /
-            sum by (key) (rate(group_mapping_cache_requests_total{job="group-mapping"}[15m]))
+            sum by (key) (rate(iam_group_mapping_cache_requests_total{job="group-mapping"}[15m]))
           ) < 0.3
           and
-          sum by (key) (rate(group_mapping_cache_requests_total{job="group-mapping"}[15m])) > 0.05
+          sum by (key) (rate(iam_group_mapping_cache_requests_total{job="group-mapping"}[15m])) > 0.05
         for: 30m
         labels:
           severity: warning
@@ -380,7 +396,7 @@ groups:
         # admin GETs for that tenant may be stale for up to the 120s TTL.
         # GM-I1 is never cached, so login-time resolution is unaffected.
         expr: |
-          sum(increase(group_mapping_cache_invalidation_failures_total{job="group-mapping"}[15m])) > 0
+          sum(increase(iam_group_mapping_cache_invalidation_failures_total{job="group-mapping"}[15m])) > 0
         labels:
           severity: warning
           team: platform
@@ -400,7 +416,7 @@ groups:
         # OffboardingService), so a rising error rate means a persistent
         # dependency failure, not transient contention.
         expr: |
-          increase(group_mapping_tenant_offboarding_cascade_total{job="group-mapping", result="error"}[30m]) > 0
+          increase(iam_group_mapping_tenant_offboarding_cascade_total{job="group-mapping", result="error"}[30m]) > 0
         for: 5m
         labels:
           severity: page
@@ -417,62 +433,70 @@ groups:
           runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingoffboardingcascadefailing"
 
       - alert: GroupMappingSQSReceiveErrors
-        # platform-events v1.4.0 increments sqs_receive_errors_total{queue}
-        # on every failed ReceiveMessage (context cancellation excluded).
+        # platform-events times every SQS call in
+        # platform_dependency_request_seconds{dependency="sqs", operation,
+        # outcome}; a failed ReceiveMessage (context cancellation excluded) is
+        # outcome="error". It has no queue label (one consumer queue here).
+        # metric_status: proposed — the successor awaits registry ratification.
         # Sustained errors mean the consumer is not polling at all — IRSA /
         # IAM denial, a wrong SQS_QUEUE_URL, or egress to SQS blocked.
         expr: |
-          sum by (queue) (rate(sqs_receive_errors_total{job="group-mapping"}[5m])) > 0
+          sum by (domain, service, environment) (rate(platform_dependency_request_seconds_count{job="group-mapping", dependency="sqs", operation="receive_message", outcome="error"}[5m])) > 0
         for: 10m
         labels:
           severity: warning
+          metric_status: proposed
           service: group-mapping-jit-config
         annotations:
           summary: "group-mapping SQS ReceiveMessage is failing"
           description: >-
-            ReceiveMessage on {{ $labels.queue }} has been erroring for
+            ReceiveMessage on tenant-lifecycle-groupmap-q has been erroring for
             10 minutes — TenantMembershipsPurged is not being consumed. Check
             consumer logs, the IRSA role (deploy/iam/policy.json) and
             networkPolicy.egress.aws.
           runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingsqsreceiveerrors"
 
       - alert: GroupMappingSQSDeleteErrors
-        # platform-events v1.4.0 sqs_delete_errors_total{queue}: DeleteMessage
+        # platform_dependency_request_seconds{dependency="sqs",
+        # operation="delete_message", outcome="error"} (platform-events; no queue
+        # label; metric_status: proposed): DeleteMessage
         # failed AFTER the handler succeeded, so the message becomes visible
         # again and is redelivered. Harmless per message (processed_events
         # dedups it), but sustained errors mean every purge is processed
         # repeatedly until it burns its receives and is dead-lettered.
         expr: |
-          sum by (queue) (rate(sqs_delete_errors_total{job="group-mapping"}[5m])) > 0
+          sum by (domain, service, environment) (rate(platform_dependency_request_seconds_count{job="group-mapping", dependency="sqs", operation="delete_message", outcome="error"}[5m])) > 0
         for: 10m
         labels:
           severity: warning
+          metric_status: proposed
           service: group-mapping-jit-config
         annotations:
           summary: "group-mapping SQS DeleteMessage is failing"
           description: >-
-            DeleteMessage on {{ $labels.queue }} has been erroring for 10
+            DeleteMessage on tenant-lifecycle-groupmap-q has been erroring for 10
             minutes — successfully processed TenantMembershipsPurged messages
             are being redelivered. Check the IRSA policy (sqs:DeleteMessage),
             the SQS VPC endpoint and consumer logs.
           runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingsqsdeleteerrors"
 
       - alert: GroupMappingPurgeMessageMalformed
-        # platform-events v1.4.0 DELETES a message whose body does not
-        # unmarshal as an envelope (status="malformed", event_type
-        # "unknown") — no retry, no DLQ. On this queue that is a lost
+        # platform-events DELETES a message whose body does not unmarshal as
+        # an envelope (platform_messages_failed_total{reason="malformed",
+        # event_type="unknown"}) — no retry, and no DLQ since this consumer
+        # does not use WithDLQForwarding. On this queue that is a lost
         # TenantMembershipsPurged: a tenant's mappings are never erased
         # (GDPR deletion path), hence severity page on the first one.
         # The "unless ... offset" arm catches the very first occurrence:
         # the labelled series does not exist before it, so increase()
         # alone would read 0 for it.
         expr: |
-          sum by (queue) (increase(events_consumed_total{job="group-mapping", status="malformed"}[15m])) > 0
+          sum by (queue) (increase(platform_messages_failed_total{job="group-mapping", reason="malformed"}[15m])) > 0
           or
           sum by (queue) (
-            events_consumed_total{job="group-mapping", status="malformed"}
+            platform_messages_failed_total{job="group-mapping", reason="malformed"}
             unless
-            events_consumed_total{job="group-mapping", status="malformed"} offset 15m
+            platform_messages_failed_total{job="group-mapping", reason="malformed"} offset 15m
           ) > 0
         labels:
           severity: page
@@ -490,28 +514,27 @@ groups:
 
       - alert: GroupMappingPurgeMessageDeadLettered
         # Two ways a purge heads for tenant-lifecycle-groupmap-q-dlq instead of being
-        # applied: the DeadLetterHandler fired (status dlq_success /
-        # dlq_error, receive count past WithMaxReceiveCount(4)), or the
-        # Glue payload will not decode (events_codec_decode_total
-        # status="error" — left visible, so it burns receives until SQS
-        # redrives it; the DeadLetterHandler never sees it). Pages instead
+        # applied: the DeadLetterHandler fired
+        # (iam_group_mapping_dead_lettered_messages_total{reason=
+        # "retries_exhausted"}, receive count past WithMaxReceiveCount(4);
+        # pre-initialized at 0, so increase() sees the first one), or the
+        # Glue payload will not decode (platform-events'
+        # platform_messages_failed_total{reason="decode_error"} — left visible,
+        # so it burns receives until SQS redrives it; the DeadLetterHandler
+        # never sees it). platform_dlq_messages_total cannot be used: it
+        # records this service's forwards as reason="explicit" and the
+        # observability-only DeadLetterHandler not at all. Pages instead
         # of waiting on GroupMappingOffboardingDLQGrowing, which needs a
         # CloudWatch exporter and lags by minutes.
         expr: |
-          sum by (queue) (increase(events_consumed_total{job="group-mapping", status=~"dlq_.*"}[15m])) > 0
+          sum by (queue) (increase(iam_group_mapping_dead_lettered_messages_total{job="group-mapping", reason!="schema_violation"}[15m])) > 0
           or
-          sum by (queue) (increase(events_codec_decode_total{job="group-mapping", status="error"}[15m])) > 0
-          or
-          sum by (queue) (
-            events_consumed_total{job="group-mapping", status=~"dlq_.*"}
-            unless
-            events_consumed_total{job="group-mapping", status=~"dlq_.*"} offset 15m
-          ) > 0
+          sum by (queue) (increase(platform_messages_failed_total{job="group-mapping", reason="decode_error"}[15m])) > 0
           or
           sum by (queue) (
-            events_codec_decode_total{job="group-mapping", status="error"}
+            platform_messages_failed_total{job="group-mapping", reason="decode_error"}
             unless
-            events_codec_decode_total{job="group-mapping", status="error"} offset 15m
+            platform_messages_failed_total{job="group-mapping", reason="decode_error"} offset 15m
           ) > 0
         labels:
           severity: page
@@ -525,6 +548,30 @@ groups:
             tenant's mappings are still present. Fix the cause, then redrive
             tenant-lifecycle-groupmap-q-dlq back to tenant-lifecycle-groupmap-q.
           runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingpurgemessagedeadlettered"
+
+      - alert: GroupMappingConsumedSchemaViolation
+        # A consumed payload failed its embedded schema (validateConsumed,
+        # internal/adapter/inbound/consumer/schemas/) and was forwarded
+        # straight to the DLQ with DLQReason=schema_violation
+        # (iam_group_mapping_dead_lettered_messages_total). The producer
+        # sent something outside this service's contract (api/asyncapi.yaml),
+        # so the purge was not applied. Pre-initialized at 0, so the first one
+        # pages. Excluded from GroupMappingPurgeMessageDeadLettered so it pages once.
+        expr: |
+          sum by (event_type) (increase(iam_group_mapping_dead_lettered_messages_total{job="group-mapping", reason="schema_violation"}[15m])) > 0
+        labels:
+          severity: page
+          service: group-mapping-jit-config
+        annotations:
+          summary: "group-mapping rejected consumed events that violate their schema"
+          description: >-
+            {{ $value }} {{ $labels.event_type }} message(s) failed the embedded schema in the
+            last 15 minutes and were forwarded to tenant-lifecycle-groupmap-q-dlq un-applied (message
+            attribute DLQReason=schema_violation). If any was a
+            TenantMembershipsPurged, that tenant's mappings are still present.
+            Compare the producer's schema with api/asyncapi.yaml before
+            redriving.
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingconsumedschemaviolation"
       - alert: GroupMappingOffboardingQueueStalled
         # CloudWatch exporter series, not emitted by this application.
         # CloudWatch SQS metrics are 1-5 min delayed, hence the long "for".
