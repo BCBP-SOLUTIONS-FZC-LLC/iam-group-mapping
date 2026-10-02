@@ -143,6 +143,14 @@ func TestE2E_ConfigureThenList_PopulatesAndHitsAdminCache(t *testing.T) {
 		t.Fatal("expected cache to be cold right after GM-2 (invalidated on write)")
 	}
 
+	// GM-2's invalidation leaves a short-lived fence (valkey.Cache
+	// InvalidateMappings) that deliberately stops reads from repopulating
+	// the cache for a few seconds, so a reader holding a pre-write
+	// snapshot cannot re-poison it. Expire it here rather than sleeping.
+	if err := redisC.Del(context.Background(), "gm:mappings:"+tenantID.String()+":local").Err(); err != nil {
+		t.Fatalf("expire invalidation fence: %v", err)
+	}
+
 	// GM-1: first admin read — cache-miss path, must populate the cache.
 	firstRec := doJSON(t, http.MethodGet, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", nil, tenantID, "tenant_admin")
 	if firstRec.Code != http.StatusOK {
@@ -167,5 +175,64 @@ func TestE2E_ConfigureThenList_PopulatesAndHitsAdminCache(t *testing.T) {
 	}
 	if len(secondResp.Mappings) != 1 || secondResp.Mappings[0].KeycloakGroupName != "owners" {
 		t.Fatalf("expected exactly the owners dept role mapping from the cache-hit path, got %+v", secondResp.Mappings)
+	}
+}
+
+// TestE2E_OnlyOwnerManagesOwnerMappings exercises the ownership rule over
+// the full stack (gateway headers → handler → service → real Postgres,
+// guard evaluated under the reconcile lock): a tenant_admin can neither
+// grant tenant_owner nor strip it by omission, while a tenant_owner can.
+func TestE2E_OnlyOwnerManagesOwnerMappings(t *testing.T) {
+	tenantID := uuid.New()
+	path := "/api/v1/tenants/" + tenantID.String() + "/group-mappings/tenant-roles"
+	body := func(entries ...httpadapter.TenantRoleMappingInput) httpadapter.TenantRoleMappingListRequest {
+		return httpadapter.TenantRoleMappingListRequest{Mappings: entries}
+	}
+	owners := httpadapter.TenantRoleMappingInput{KeycloakGroupName: "owners", RoleCode: "tenant_owner"}
+	admins := httpadapter.TenantRoleMappingInput{KeycloakGroupName: "admins", RoleCode: "tenant_admin"}
+
+	if rec := doJSON(t, http.MethodPut, path, body(owners, admins), tenantID, "tenant_owner"); rec.Code != http.StatusOK {
+		t.Fatalf("owner seeding owner mapping: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	escalate := httpadapter.TenantRoleMappingInput{KeycloakGroupName: "admins", RoleCode: "tenant_owner"}
+	if rec := doJSON(t, http.MethodPut, path, body(owners, escalate), tenantID, "tenant_admin"); rec.Code != http.StatusForbidden {
+		t.Fatalf("admin promoting a group to owner: expected 403, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := doJSON(t, http.MethodPut, path, body(admins), tenantID, "tenant_admin"); rec.Code != http.StatusForbidden {
+		t.Fatalf("admin dropping the owner mapping: expected 403, got %d: %s", rec.Code, rec.Body.String())
+	}
+	ops := httpadapter.TenantRoleMappingInput{KeycloakGroupName: "ops", RoleCode: "tender_admin"}
+	if rec := doJSON(t, http.MethodPut, path, body(owners, admins, ops), tenantID, "tenant_admin"); rec.Code != http.StatusOK {
+		t.Fatalf("admin changing non-owner mappings: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := doJSON(t, http.MethodPut, path, body(admins), tenantID, "tenant_owner"); rec.Code != http.StatusOK {
+		t.Fatalf("owner removing the owner mapping: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestE2E_NonASCIIGroupNames_ResolveAcrossCaseAndNormalization verifies a
+// group stored with a decomposed accent ("A" + U+0308) and upper-case is
+// resolved by a login presenting the precomposed, lower-case spelling —
+// case folded by domain.GroupKey (the stored group_key), Unicode by NFC on write
+// and on lookup.
+func TestE2E_NonASCIIGroupNames_ResolveAcrossCaseAndNormalization(t *testing.T) {
+	tenantID := uuid.New()
+	put := httpadapter.DeptRoleMappingListRequest{Mappings: []httpadapter.DeptRoleMappingInput{
+		{KeycloakGroupName: "ÄRZTE", RoleCode: "reviewer"},
+	}}
+	if rec := doJSON(t, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", put, tenantID, "tenant_admin"); rec.Code != http.StatusOK {
+		t.Fatalf("PUT expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec := doJSON(t, http.MethodPost, "/internal/tenants/"+tenantID.String()+"/group-resolution",
+		httpadapter.GroupResolutionRequest{Groups: []string{"ärzte"}}, tenantID, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GM-I1 expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp httpadapter.GroupResolutionResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(resp.DeptRoleMappings) != 1 {
+		t.Fatalf("expected the ÄRZTE mapping to resolve for \"ärzte\", got %+v", resp.DeptRoleMappings)
 	}
 }

@@ -45,11 +45,6 @@ const docTemplate = `{
     "paths": {
         "/api/v1/tenants/{id}/group-mappings/department-roles": {
             "get": {
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
                 "description": "Returns every group→role_code mapping configured for the tenant. Never returns null — an empty tenant gets an empty array.",
                 "produces": [
                     "application/json"
@@ -104,14 +99,14 @@ const docTemplate = `{
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
                     }
-                }
-            },
-            "put": {
+                },
                 "security": [
                     {
                         "BearerAuth": []
                     }
-                ],
+                ]
+            },
+            "put": {
                 "description": "Full-replacement reconcile: the request body is the complete desired state for this tenant. Retains unchanged rows, inserts new ones, deletes removed ones — atomically, transactionally, and idempotently.",
                 "consumes": [
                     "application/json"
@@ -166,6 +161,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
                     },
+                    "409": {
+                        "description": "mapping_conflict — a concurrent write to this tenant's mappings is in progress; retry",
+                        "schema": {
+                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                        }
+                    },
                     "415": {
                         "description": "unsupported_media_type — Content-Type must be application/json",
                         "schema": {
@@ -184,16 +185,16 @@ const docTemplate = `{
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
                     }
-                }
-            }
-        },
-        "/api/v1/tenants/{id}/group-mappings/departments": {
-            "get": {
+                },
                 "security": [
                     {
                         "BearerAuth": []
                     }
-                ],
+                ]
+            }
+        },
+        "/api/v1/tenants/{id}/group-mappings/departments": {
+            "get": {
                 "description": "Returns every group→department mapping configured for the tenant. Never returns null.",
                 "produces": [
                     "application/json"
@@ -248,14 +249,14 @@ const docTemplate = `{
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
                     }
-                }
-            },
-            "put": {
+                },
                 "security": [
                     {
                         "BearerAuth": []
                     }
-                ],
+                ]
+            },
+            "put": {
                 "description": "Full-replacement reconcile, atomic and idempotent. Every referenced department is validated against the Catalog Service (cache-aside, 600s TTL) before any write — see the 422/503 responses.",
                 "consumes": [
                     "application/json"
@@ -310,6 +311,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
                     },
+                    "409": {
+                        "description": "mapping_conflict — a concurrent write to this tenant's mappings is in progress; retry",
+                        "schema": {
+                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                        }
+                    },
                     "415": {
                         "description": "unsupported_media_type — Content-Type must be application/json",
                         "schema": {
@@ -334,16 +341,16 @@ const docTemplate = `{
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
                     }
-                }
-            }
-        },
-        "/api/v1/tenants/{id}/group-mappings/tenant-roles": {
-            "get": {
+                },
                 "security": [
                     {
                         "BearerAuth": []
                     }
-                ],
+                ]
+            }
+        },
+        "/api/v1/tenants/{id}/group-mappings/tenant-roles": {
+            "get": {
                 "description": "Returns every group→tenant_role mapping configured for the tenant. Never returns null.",
                 "produces": [
                     "application/json"
@@ -398,14 +405,14 @@ const docTemplate = `{
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
                     }
-                }
-            },
-            "put": {
+                },
                 "security": [
                     {
                         "BearerAuth": []
                     }
-                ],
+                ]
+            },
+            "put": {
                 "description": "Full-replacement reconcile, atomic and idempotent. role_code must not be \"member\" — every tenant member already holds it implicitly, so assigning it via a group mapping is rejected with invalid_role.",
                 "consumes": [
                     "application/json"
@@ -455,7 +462,13 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "Forbidden",
+                        "description": "forbidden (caller lacks tenant_admin/tenant_owner, or another tenant) or role_assignment_forbidden (a non-owner added, changed, or removed a tenant_owner mapping)",
+                        "schema": {
+                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "mapping_conflict — a concurrent write to this tenant's mappings is in progress; retry",
                         "schema": {
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
@@ -478,7 +491,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ]
             }
         },
         "/healthz": {
@@ -571,7 +589,7 @@ const docTemplate = `{
         },
         "/readyz": {
             "get": {
-                "description": "Checks Postgres, Valkey, and the Catalog Service. Returns 503 if any dependency is unreachable.",
+                "description": "Returns 503 only if Postgres is unreachable. Valkey and the Catalog Service are reported as \"degraded\" in checks but never fail readiness.",
                 "produces": [
                     "application/json"
                 ],
@@ -659,9 +677,13 @@ const docTemplate = `{
         },
         "http.DeptMappingListRequest": {
             "type": "object",
+            "required": [
+                "mappings"
+            ],
             "properties": {
                 "mappings": {
                     "type": "array",
+                    "maxItems": 500,
                     "items": {
                         "$ref": "#/definitions/http.DeptMappingInput"
                     }
@@ -722,9 +744,13 @@ const docTemplate = `{
         },
         "http.DeptRoleMappingListRequest": {
             "type": "object",
+            "required": [
+                "mappings"
+            ],
             "properties": {
                 "mappings": {
                     "type": "array",
+                    "maxItems": 500,
                     "items": {
                         "$ref": "#/definitions/http.DeptRoleMappingInput"
                     }
@@ -744,9 +770,13 @@ const docTemplate = `{
         },
         "http.GroupResolutionRequest": {
             "type": "object",
+            "required": [
+                "groups"
+            ],
             "properties": {
                 "groups": {
                     "type": "array",
+                    "maxItems": 1000,
                     "items": {
                         "type": "string"
                     }
@@ -819,9 +849,13 @@ const docTemplate = `{
         },
         "http.TenantRoleMappingListRequest": {
             "type": "object",
+            "required": [
+                "mappings"
+            ],
             "properties": {
                 "mappings": {
                     "type": "array",
+                    "maxItems": 500,
                     "items": {
                         "$ref": "#/definitions/http.TenantRoleMappingInput"
                     }

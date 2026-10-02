@@ -16,7 +16,7 @@ Department/role mapping-by-group is configuration that changes rarely but is rea
 
 ## API overview
 
-Base path for tenant-admin endpoints: `/api/v1/tenants/{id}/group-mappings`. `{id}` is the tenant UUID. All six require the `tenant_admin` or `owner` role (RBAC via `platform-gincommon`, JWT already validated upstream by the gateway).
+Base path for tenant-admin endpoints: `/api/v1/tenants/{id}/group-mappings`. `{id}` is the tenant UUID. All six require the `tenant_admin` or `tenant_owner` role (RBAC via `platform-gincommon`, JWT already validated upstream by the gateway).
 
 ### Department-role mappings (GM-1 / GM-2)
 
@@ -36,21 +36,21 @@ Base path for tenant-admin endpoints: `/api/v1/tenants/{id}/group-mappings`. `{i
 
 | Method | Path | Purpose |
 |---|---|---|
-| `PUT` | `/tenant-roles` | Full-replacement reconcile. `role_code` ∈ `tenant_owner`, `tenant_admin`, `tender_admin` — **`member` is always rejected** (`invalid_role`, 422): every tenant member already holds it implicitly, so mapping a group to it is meaningless |
+| `PUT` | `/tenant-roles` | Full-replacement reconcile. `role_code` ∈ `tenant_owner`, `tenant_admin`, `tender_admin` — **`member` is always rejected** (`invalid_role`, 400): every tenant member already holds it implicitly, so mapping a group to it is meaningless. Group mappings follow the same authorization rules as direct role assignments: only a `tenant_owner` may add, change, or remove a `tenant_owner` mapping — a `tenant_admin` may manage `tenant_admin`/`tender_admin` mappings but must leave every `tenant_owner` mapping exactly as it is (`403 role_assignment_forbidden` otherwise), since each PUT is a full replacement |
 | `GET` | `/tenant-roles` | List every `group → tenant_role` mapping for the tenant |
 
 ### Internal JIT resolution (GM-I1)
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/internal/tenants/{id}/group-resolution` | mTLS-only, no RBAC (tenant isolation is enforced by RLS alone). Body: `{"groups": [...]}`. Returns the subset of the tenant's configured mappings whose `keycloak_group_name` matches (case-insensitively) one of the supplied names — always a live read, deliberately never cached (see [ARCHITECTURE.md § Cache strategy](ARCHITECTURE.md#cache-strategy)) |
+| `POST` | `/internal/tenants/{id}/group-resolution` | Served **only** on `INTERNAL_HTTP_PORT` (default `8081`) — `HTTP_PORT` does not serve `/internal/*`. mTLS-only, no RBAC (tenant isolation is enforced by RLS alone). Body: `{"groups": [...]}` (required, ≤ 1000 names). Returns the subset of the tenant's configured mappings whose `keycloak_group_name` matches (case-insensitively, by `domain.GroupKey`) one of the supplied names — all three tables read in one transaction on one pooled connection, always a live read, deliberately never cached (see [ARCHITECTURE.md § Cache strategy](ARCHITECTURE.md#cache-strategy)) |
 
 ### Infra (unauthenticated)
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/healthz` | Liveness — never inspects dependencies |
-| `GET` | `/readyz` | Readiness — checks Postgres, Valkey, and the Catalog Service; 503 if any is unreachable |
+| `GET` | `/healthz` | Liveness — never inspects dependencies (`HTTP_PORT` only, like `/readyz` and the docs surface) |
+| `GET` | `/readyz` | Readiness — 503 only if Postgres is unreachable; Valkey/Catalog failures report `"degraded"` with a 200 |
 | `GET` | `/metrics` | Prometheus exposition, on a **separate** port (`METRICS_PORT`, default `9090`) |
 
 ### Docs surface
@@ -62,18 +62,19 @@ Base path for tenant-admin endpoints: `/api/v1/tenants/{id}/group-mappings`. `{i
 | `GET` | `/asyncapi` | Browsable AsyncAPI event catalog (same theme), grouped into Published/Consumed Messages — only Consumed has content (the one event this service consumes) |
 | `GET` | `/asyncapi.yaml` | Raw AsyncAPI 3.0 spec |
 
-Outside production the docs surface is always on; in production it's off by default (`DOCS_ENABLED=true` to enable) and optionally gated behind `Authorization: Bearer <DOCS_AUTH_TOKEN>`.
+Outside production the docs surface is always on; in production it's off by default (`DOCS_ENABLED=true` to enable) and must then be gated behind `Authorization: Bearer <DOCS_AUTH_TOKEN>` (startup refuses `DOCS_ENABLED=true` without it).
 
 ## Input validation
 
 | Field | Rule |
 |---|---|
-| `keycloak_group_name` | Required, non-empty after trimming |
+| `mappings` (GM-2/GM-4/GM-5 body) | Required — a missing, misspelled, or `null` key is `400` (send an explicit `[]` to clear); at most 500 entries. Unknown fields are ignored (so GET DTOs can be round-tripped) |
+| `keycloak_group_name` | Required, non-empty after trimming; stored trimmed. Duplicates within one body are rejected case-insensitively (`400`) |
 | `department_id` (GM-3/GM-4 only) | Required, a valid UUID; must also exist and be active in the Catalog Service |
 | `role_code` (dept role) | Must be one of `preparator`, `reviewer`, `approver` |
 | `role_code` (tenant role) | Must be one of `tenant_owner`, `tenant_admin`, `tender_admin` — `member` is rejected with `invalid_role` |
 
-Domain errors carry a stable `code` (`invalid_role`, `invalid_request`, `department_not_in_catalog`, `catalog_service_unavailable`, `db_unavailable`, `internal_server_error`, plus the literal `unauthorized`/`forbidden`/`unsupported_media_type` codes the middleware writes directly) alongside a human-readable `message`, mapped to an HTTP status by `respondDomainError` (`internal/adapter/inbound/http/errors.go`) — see `internal/core/domain/errors.go` for the sentinels.
+Domain errors carry a stable `code` (`invalid_role`, `invalid_request`, `department_not_in_catalog`, `mapping_conflict` (409 — a concurrent write to the same tenant+table; retryable), `role_assignment_forbidden` (403 — a non-owner changed a `tenant_owner` mapping), `catalog_service_unavailable`, `db_unavailable`, `request_timeout` (503 — statement timeout or request deadline), `internal_server_error`, plus the literal `unauthorized`/`forbidden`/`unsupported_media_type`/`not_found`/`method_not_allowed` codes the router writes directly, and `client_closed_request` (499 — the client canceled; logged at debug, never a 500)), mapped to an HTTP status by `respondDomainError` (`internal/adapter/inbound/http/errors.go`) — see `internal/core/domain/errors.go` for the sentinels.
 
 ```json
 {
@@ -91,9 +92,10 @@ Domain errors carry a stable `code` (`invalid_role`, `invalid_request`, `departm
 | `tenant_id` in the `:id` path parameter is never trusted for authorization on its own | `requireOwnTenant` middleware (`router.go`) requires it to equal the gateway-verified `X-Tenant-Id` before RLS ever binds a GUC — a mismatch is `403 forbidden`, not distinguishable from a plain role failure |
 | A tenant-role reconcile (GM-5) can never assign `member` | `chk_gtrm_no_member` CHECK, backstopped by service-layer validation (`400`/`422 invalid_role`) — every tenant member already holds `member` implicitly, so mapping a group to it would be meaningless |
 | A department mapping (GM-4) can never reference an unknown or inactive department | Every `department_id` is validated against the Catalog Service (cache-aside, `gm:departments`) before the write; any invalid id fails the **whole** request, not just that row |
-| Concurrent `PUT`s for the same tenant and mapping type never race | `SELECT ... FOR UPDATE` row-locks the tenant's current rows for the duration of the reconcile transaction — the second writer simply waits, rather than computing a diff against a stale snapshot |
+| Concurrent `PUT`s for the same tenant and mapping type never race | A transaction-scoped advisory lock per tenant+table (`pg_advisory_xact_lock`) serializes them — including a tenant's first PUT, when there are no rows to lock. The second writer waits up to `PG_LOCK_TIMEOUT` (3s), then gets `409 mapping_conflict` (as does a deadlock/serialization failure that exhausted the write retries) |
+| A group name is unique per tenant regardless of case | `0001_init`'s unique `(tenant_id, group_key[, department_id])` indexes, where `group_key` is computed in Go by `domain.GroupKey` (NFC + Unicode case folding — never Postgres `lower()`, whose result depends on `LC_CTYPE`) — `Admins` and `admins` are the same group, matching GM-I1's case-insensitive resolution |
 | Full-replacement, not merge | A `PUT` body is the tenant's complete desired state; omitting a row deletes it. Re-submitting the same body twice is a no-op the second time (`Reconcile` returns an empty insert/delete set) |
-| No optimistic locking | `record_version` exists purely as an audit column (bumped by the `touch_row()` trigger) — there is no `409 optimistic_lock_conflict` here, since every write is a full-replacement reconcile, not a targeted row edit |
+| No optimistic locking | `record_version` exists purely as an audit column (bumped by the `touch_row()` trigger) — there is no `If-Match`/version check, since every write is a full-replacement reconcile, not a targeted row edit (the only 409 is `mapping_conflict` above) |
 
 ## Architecture
 
@@ -120,27 +122,69 @@ Full design — request/write/event-consumer flows, RLS + GUC injection, cache s
 
 - **PostgreSQL**, three tenant-scoped tables with `FORCE ROW LEVEL SECURITY`, fail-closed on a missing tenant GUC, safe under PgBouncer-style transaction pooling. A fourth table, `processed_events`, is a global (non-tenant-scoped) idempotency ledger with no RLS policy.
 - **Valkey**, cache-aside for the tenant-admin read snapshot backing GM-1/GM-3/GM-6 (`gm:mappings:{tenant}:local`, 120s TTL — GM-I1's JIT resolution deliberately never reads or populates this) and the Catalog Service's department list (`gm:departments`, 600s TTL).
-- **AWS SQS**, receive-only: consumes `TenantMembershipsPurged` from `tenant-lifecycle-groupmap-q`; a DLQ (`tenant-lifecycle-groupmap-q-dlq`, `maxReceiveCount=5`, 8-day retention) catches messages that fail repeatedly.
+- **AWS SQS**: consumes `TenantMembershipsPurged` from `tenant-lifecycle-groupmap-q`. Its DLQ (`tenant-lifecycle-groupmap-q-dlq`, `maxReceiveCount=5`, 8-day retention) catches messages that fail repeatedly. The consumer also forwards permanent rejects there on first delivery, with a `DLQReason` attribute: a `data` payload that fails the embedded schema, a malformed envelope, a tenant mismatch, or a stale purge.
 - **Catalog Service**, HTTP, for GM-4 department validation only.
 
 ### Shared library dependencies
 
-Real private `github.com/BCBP-SOLUTIONS-FZC-LLC` Go modules: `platform-gincommon` (tenant identity/RBAC, the full HTTP observability bundle — panic recovery, request-id, OTel tracing, Prometheus `http_*` metrics, structured request logging — via `gincommon.ObservabilityMiddlewares`, tracing SDK bootstrap via `gincommon.InitTracing`, and the shared Zap-backed logger via `pkg/logger.NewLogger`, threaded through every layer of this service), `platform-pgcommon` (`ConfigFromEnv`/`NewPool` for DSN assembly and pool config, `RunInTx`/`WithGUCSet` — the only way any tenant-scoped query binds `app.tenant_id`, wrapped by `internal/adapter/outbound/postgres.withTenantTx` — per-query OTel spans/metrics via `Config.Tracer`, slow-query logging via `Config.Logger`, and `pkg/migrate.Runner` for this service's own embedded, in-process-at-startup schema migration), `platform-events` (SQS consumer framework — `pkg/events`, plus `events.Init` for its own consume-side Prometheus metrics; no outbox usage — this service publishes zero events). `go mod download` needs read access to that private org (see `.github/dependabot.yml` and the Dockerfile's `go_private_token` build secret).
+Real private `github.com/BCBP-SOLUTIONS-FZC-LLC` Go modules: `platform-gincommon` (tenant identity/RBAC, the full HTTP observability bundle — panic recovery, request-id, OTel tracing, Prometheus `http_*` metrics, structured request logging — via `gincommon.ObservabilityMiddlewares`, tracing SDK bootstrap via `gincommon.InitTracing`, and the shared Zap-backed logger via `pkg/logger.NewLogger`, threaded through every layer of this service), `platform-pgcommon` (`ConfigFromEnv`/`NewPool` for DSN assembly and pool config, `RunInTx`/`WithGUCSet` — the only way any tenant-scoped query binds `app.tenant_id`, wrapped by `internal/adapter/outbound/postgres.withTenantTx` — per-query OTel spans/metrics via `Config.Tracer`, slow-query logging via `Config.Logger`, and `pkg/migrate.Runner` for this service's own embedded, in-process-at-startup schema migration), `platform-events` (SQS consumer framework — `pkg/events`, plus `events.Init` for its own consume-side Prometheus metrics; no outbox usage — this service publishes zero events). `go mod download` needs read access to that private org (see `.github/dependabot.yml.disabled` (Dependabot is currently disabled) and the Dockerfile's `go_private_token` build secret).
 
 ## Integrating with other services
 
 ### 1. Prerequisites
 
-`/api/v1/tenants/:id/group-mappings/*` (GM-1..GM-6) requires a gateway-validated `x-tenant-id`/`x-user-id`/`x-roles` — there is no JWT parsing in this service, the gateway has already done it. `/internal/tenants/:id/group-resolution` (GM-I1) requires no headers and no RBAC at all — it must run on the internal service mesh (mTLS + NetworkPolicy); the network boundary is its only trust boundary.
+`/api/v1/tenants/:id/group-mappings/*` (GM-1..GM-6) requires a gateway-validated `x-tenant-id`/`x-user-id`/`x-tenant-roles` — there is no JWT parsing in this service, the gateway has already done it. `/internal/tenants/:id/group-resolution` (GM-I1) requires no headers and no RBAC at all — it must run on the internal service mesh (mTLS + NetworkPolicy); the network boundary is its only trust boundary.
 
 ### 2. Org & Membership — the only caller, and the only event producer
 
 | Direction | Call | Notes |
 |---|---|---|
 | Org & Membership (I-10) → this | `POST /internal/tenants/:id/group-resolution` (GM-I1) | JIT resolution on a SAML/OIDC group-claim login. Fails open on Org & Membership's side — a resolution-call failure defers a login's *new* group grant, it never blocks the login itself |
-| Org & Membership → events → this | `TenantMembershipsPurged` on `tenant-lifecycle-groupmap-q` | Tenant offboarding — cascades a delete across all three mapping tables. Core may publish it Glue-encoded (`dataschema` set); the consumer's registry-free `GlueDecoder` strips the header before `Handle` |
+| Org & Membership → events → this | `TenantMembershipsPurged` on `tenant-lifecycle-groupmap-q` | Tenant offboarding — cascades a delete across all three mapping tables. Core may publish it Glue-encoded (`dataschema` set); the consumer's registry-free `GlueDecodeCodec` strips the header before `Handle` |
 
 Org & Membership is this service's **only** caller of any kind, and its **only** event producer. There is no other inbound relationship in this codebase.
+
+#### GM-I1 caller contract (for the calling team)
+
+**Endpoint:** `POST http://<release>.<ns>.svc.cluster.local:8081/internal/tenants/{tenant_id}/group-resolution`
+
+- Use port **8081** (`INTERNAL_HTTP_PORT`). Port 8080 answers 404 for `/internal/*`.
+- Set `Content-Type: application/json`.
+- No identity headers are needed.
+
+**Request:** `{"groups": ["<IdP group name>", ...]}`
+- `groups` is required and holds 1–1000 items. Names are trimmed and
+  NFC-normalized, and matched case-insensitively (Unicode case folding).
+- Blank names and names longer than 255 bytes are ignored.
+- An empty list after normalization returns empty results.
+
+**Response (200):** all three arrays are always present, `[]` when empty:
+```json
+{
+  "dept_mappings":        [{"id": "…", "tenant_id": "…", "keycloak_group_name": "…", "department_id": "…", "record_version": 1, "created_at": "…", "updated_at": "…"}],
+  "dept_role_mappings":   [{"id": "…", "tenant_id": "…", "keycloak_group_name": "…", "role_code": "preparator|reviewer|approver", "record_version": 1, "created_at": "…", "updated_at": "…"}],
+  "tenant_role_mappings": [{"id": "…", "tenant_id": "…", "keycloak_group_name": "…", "role_code": "tenant_owner|tenant_admin|tender_admin", "record_version": 1, "created_at": "…", "updated_at": "…"}]
+}
+```
+
+**Errors:** `400 invalid_request` (malformed UUID or body, over 1000 groups),
+`503 db_unavailable` / `request_timeout` (server-side; retry with backoff),
+`404` (wrong port or path). Results are never cached, so a mapping change
+is visible on the next call. Keep the caller's own timeout at or above 1s,
+and **fail open**: defer the new grants, don't block the login.
+
+**What the caller must set up** (the chart enforces its side):
+1. The caller's pods must be **Istio-injected**. Port 8081 is STRICT mTLS,
+   and a plaintext caller is rejected.
+2. Give this team the caller's SPIFFE principal
+   (`cluster.local/ns/<caller-ns>/sa/<caller-sa>`). It goes in
+   `mesh.authorizationPolicy.internalCallerPrincipals`.
+3. The caller's namespace and pod labels must match
+   `networkPolicy.internalCallers`, and the caller's own egress policy must
+   allow TCP 8081 to this service.
+
+**This service's own identity**, for peers that authorize it (e.g. the
+Catalog Service): `cluster.local/ns/<ns>/sa/group-mapping-jit-config`.
 
 ### 3. Catalog Service — GM-4 department validation only
 
@@ -152,18 +196,26 @@ Every non-2xx response is the flat envelope shown above. See `docs/lld/iam-lld-g
 
 ### 5. Rate limits
 
-None. No generic per-caller/per-endpoint rate limiter exists in `internal/adapter/inbound/http/` — every public route already requires `tenant_admin`/`owner` (a low-cardinality, low-frequency caller population by construction), and GM-I1 is mesh-only, called by exactly one caller at a rate bounded by SSO login volume. If a future caller population changes either assumption, a limiter should be added at that point.
+- **Gateway:** in production, a per-tenant budget on `/api/v1`, one bucket per
+  verified `x-tenant-id` (`ingress.securityPolicy.rateLimit`, an Envoy Gateway
+  global rate limit, required under `strictProduction`).
+- **In-process:** tenant-admin writes are capped at `WRITE_CONCURRENCY`
+  concurrent reconciles per pod (default 4). Writes beyond that wait without
+  holding a database connection, so writes can never exhaust the pool that
+  GM-I1 needs.
+- **GM-I1:** no per-caller limit. It is mesh-only with one caller, and is
+  bounded per call (1000 groups, 5s statement timeout).
 
 ### 6. Background jobs you may observe
 
-There is **no CronJob** in this service's Helm chart. The only periodic work — pruning `processed_events` past its 8-day retention — runs as an in-process goroutine (`runProcessedEventsCleanup`, `cmd/group-mapping/main.go`) on an hourly ticker inside the same pod as the HTTP server and the SQS consumer, not as a separately-scheduled job.
+There is **no CronJob** in this service's Helm chart. The only periodic work — pruning `processed_events` past its 8-day retention — runs as an in-process goroutine (`runProcessedEventsCleanup`, `cmd/group-mapping/main.go`) once shortly after startup (after up to 1 minute of jitter) and then on an hourly ticker inside the same pod as the HTTP server and the SQS consumer, not as a separately-scheduled job.
 
 ## Local development
 
 ### Prerequisites
 
 - Go 1.26.6+ (matches `go.mod`)
-- Docker (required for Postgres/Valkey integration+RLS tests via `testcontainers-go`, and for LocalStack SQS emulation)
+- Docker (required for Postgres/Valkey integration+RLS tests via `testcontainers-go`, and for the floci SQS emulator)
 - `golangci-lint`, `swag`, and `govulncheck` are managed as Go tools — no separate install needed
 
 ### Setup
@@ -172,8 +224,8 @@ There is **no CronJob** in this service's Helm chart. The only periodic work —
 git clone <this-repo>
 cd iam-group-mapping
 make setup       # copies .env.example -> .env, installs .githooks/pre-commit
-make docker-up   # start PostgreSQL + Valkey + LocalStack
-make run          # start the service on :8080 (sources .env automatically;
+make docker-up   # start PostgreSQL + Valkey + floci + floci-ui
+make run          # start the service on HTTP_PORT (8085 via .env.example, 8080 default; sources .env automatically;
                   # migrations run in-process at startup, see "Migrations" below)
 ```
 
@@ -201,19 +253,20 @@ go test ./test/rls/... -tags=rls -run TestRLS_NoGUCLeakageAcrossPooledConnection
 ### Calling the API locally
 
 ```bash
-# After make docker-up and make run:
-curl -H "X-Tenant-Id: <tenant-uuid>" -H "X-User-Id: <user-uuid>" -H "X-Roles: tenant_admin" \
-  http://localhost:8080/api/v1/tenants/<tenant-uuid>/group-mappings/department-roles
+# After make docker-up and make run (HTTP_PORT=8085 from .env.example):
+curl -H "X-Tenant-Id: <tenant-uuid>" -H "X-User-Id: <user-uuid>" -H "X-Tenant-Roles: tenant_admin" \
+  http://localhost:8085/api/v1/tenants/<tenant-uuid>/group-mappings/department-roles
 
-curl -X PUT -H "X-Tenant-Id: <tenant-uuid>" -H "X-User-Id: <user-uuid>" -H "X-Roles: tenant_admin" \
+curl -X PUT -H "X-Tenant-Id: <tenant-uuid>" -H "X-User-Id: <user-uuid>" -H "X-Tenant-Roles: tenant_admin" \
   -H "Content-Type: application/json" \
   -d '{"mappings":[{"keycloak_group_name":"finance-approvers","role_code":"approver"}]}' \
-  http://localhost:8080/api/v1/tenants/<tenant-uuid>/group-mappings/department-roles
+  http://localhost:8085/api/v1/tenants/<tenant-uuid>/group-mappings/department-roles
 
-# GM-I1 — internal JIT resolution (normally called only by Org & Membership, over the mesh):
+# GM-I1 — internal JIT resolution, on INTERNAL_HTTP_PORT (8081), not HTTP_PORT
+# (normally called only by Org & Membership, over the mesh):
 curl -X POST -H "Content-Type: application/json" \
   -d '{"groups":["finance-approvers"]}' \
-  http://localhost:8080/internal/tenants/<tenant-uuid>/group-resolution
+  http://localhost:8081/internal/tenants/<tenant-uuid>/group-resolution
 ```
 
 ### Developer tools
@@ -222,7 +275,7 @@ Interactive Swagger UI (custom BCBP theme, Try-it-out) is served at `/swagger/*a
 
 ```bash
 make docs-serve   # runs the service and prints every doc URL
-open http://localhost:8080/swagger/index.html
+open http://localhost:8085/swagger/index.html
 ```
 
 ## Testing domain events locally
@@ -235,25 +288,40 @@ This service is **receive-only** — there is no outbox and nothing to publish, 
 make docker-up
 ```
 
-`scripts/init-localstack.sh` runs automatically and provisions `tenant-lifecycle-groupmap-q` plus its DLQ (`maxReceiveCount=5`) — `SERVICES=sqs` only, since this service never publishes and Glue Schema Registry (Pro-only) is unused here.
+`scripts/init-floci.sh` runs automatically as floci's ready-hook and provisions `tenant-lifecycle-groupmap-q` plus its DLQ `tenant-lifecycle-groupmap-q-dlq` (`maxReceiveCount=5`). Only SQS is provisioned — this service never publishes, so there are no SNS topics or Glue schemas to create. floci's healthcheck waits for the queue itself, so once `docker compose ps` shows `floci` healthy the queue exists.
+
+floci is reachable from the host at `http://localhost:4568` (the value of `AWS_ENDPOINT_URL` / `SQS_QUEUE_URL` in `.env.example`) and from other containers at `http://floci:4566`. The `-compat` image bundles the `aws` CLI, so every command below runs inside the container with no local AWS CLI install needed. Always pass `--region us-east-1` — floci treats region as an isolation boundary.
 
 ### Step 2 — Verify the queue exists
 
 ```bash
-docker compose exec localstack awslocal sqs list-queues --region us-east-1
+docker compose exec floci aws --region us-east-1 sqs list-queues
+docker compose exec floci aws --region us-east-1 sqs get-queue-attributes \
+  --queue-url http://floci:4566/000000000000/tenant-lifecycle-groupmap-q \
+  --attribute-names RedrivePolicy ApproximateNumberOfMessages
 ```
+
+### Step 2b — Browse queues in the browser (floci-ui)
+
+`make docker-up` also starts **floci-ui**, a web console for floci, at **http://localhost:4501** (host `4501`, not `4500`, so it coexists with `iam-org-membership`'s floci-ui):
+
+1. Open **http://localhost:4501** → sidebar → **Integration → SQS**. You'll see `tenant-lifecycle-groupmap-q` and `tenant-lifecycle-groupmap-q-dlq`, each with a **Messages** column.
+2. Send a message (Step 3) with the service **stopped** — the count on `tenant-lifecycle-groupmap-q` goes to `1`. Start `make run` and refresh — it drops back to `0` once the consumer processes and deletes it.
+3. A message that keeps failing shows up on `tenant-lifecycle-groupmap-q-dlq` after its 5th delivery.
+
+floci-ui shows queue metadata (message counts, ARN, retention, redrive policy) only — it has no message-body browser yet, so use Step 3b to read a payload.
 
 ### Step 3 — Send a message and watch the cascade
 
 ```bash
 make run
 # in another shell:
-docker compose exec localstack awslocal sqs send-message \
-  --queue-url http://localhost:4566/000000000000/tenant-lifecycle-groupmap-q \
+docker compose exec floci aws --region us-east-1 sqs send-message \
+  --queue-url http://floci:4566/000000000000/tenant-lifecycle-groupmap-q \
   --message-body '{"id":"018f4c3e-a1b2-7000-9d3e-4f8c1a2b3d4e","type":"TenantMembershipsPurged","source":"iam-org-membership","specversion":"1","tenant_id":"<tenant-uuid>","time":"2026-08-14T03:15:00Z","data":{"tenant_id":"<tenant-uuid>"}}'
 ```
 
-Use the real `platform-events` `Envelope[T]` field names — `id`/`type`/`tenant_id`/`time` — not a made-up shape; `api/asyncapi.yaml`'s own example payload uses exactly this. Confirm the cascade ran:
+Use the real `platform-events` `Envelope[T]` field names — `id`/`type`/`tenant_id`/`time` — not a made-up shape (`api/asyncapi.yaml`, `components/schemas/PlatformEventsEnvelope`). Include `data` with at least `{"tenant_id": "<same tenant>"}`: the consumer validates `data` against the embedded schema, and a message without it is forwarded to the DLQ as `schema_violation`. Set `time` to something recent (or omit it): an envelope older than 8 days (the `processed_events` retention) is refused and ends in the DLQ rather than replayed, and a fixed example timestamp eventually crosses that line. Confirm the cascade ran:
 
 ```bash
 docker compose exec postgres psql -U group_mapping -d group_mapping -c \
@@ -263,13 +331,38 @@ docker compose exec postgres psql -U group_mapping -d group_mapping -c \
   "SELECT event_id, consumer, processed_at FROM processed_events ORDER BY processed_at DESC LIMIT 5;"
 ```
 
+### Step 3b — Read a message body (CLI)
+
+With the service stopped (otherwise the consumer deletes it first), peek at a message without consuming it — `--visibility-timeout 0` returns it to the queue immediately:
+
+```bash
+docker compose exec floci aws --region us-east-1 sqs receive-message \
+  --queue-url http://floci:4566/000000000000/tenant-lifecycle-groupmap-q \
+  --attribute-names All --visibility-timeout 0 \
+  | jq '.Messages[].Body | fromjson'
+```
+
+Inspect or drain the DLQ the same way:
+
+```bash
+docker compose exec floci aws --region us-east-1 sqs receive-message \
+  --queue-url http://floci:4566/000000000000/tenant-lifecycle-groupmap-q-dlq \
+  --attribute-names All --visibility-timeout 0
+docker compose exec floci aws --region us-east-1 sqs purge-queue \
+  --queue-url http://floci:4566/000000000000/tenant-lifecycle-groupmap-q-dlq
+```
+
 ### Troubleshooting events
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | Message never disappears from the queue | The consumer errored (check logs) — a non-nil error leaves the message for redelivery | Fix the underlying error; on the 5th delivery `DeadLetterHandler` logs `message exhausted retries` and SQS then moves the message to `tenant-lifecycle-groupmap-q-dlq` |
-| A message with `dataschema` set always fails with a codec decode error | The consumer was built without `events.WithConsumerCodec(GlueDecoder{})` | Build the consumer with `consumer.Options(...)` — it includes the decoder |
+| A message with `dataschema` set always fails with a codec decode error | The consumer was built without `events.WithConsumerCodec(events.GlueDecodeCodec{})` | Build the consumer with `consumer.Options(...)` — it includes the decoder |
+| A test purge lands in the DLQ at once with `DLQReason=schema_violation` | Its `data` is missing or has no `tenant_id` | Send `data: {"tenant_id": "<envelope tenant_id>"}`; see `make extract-schemas` for the schema |
+| Startup logs `DLQ routing disabled` | The queue has no `RedrivePolicy`, or the role lacks `sqs:GetQueueAttributes` | Configure the redrive policy / grant (`deploy/iam/policy.json`). Until then, permanent rejects wait for SQS's redrive |
 | Mappings still present after a successful-looking send | Wrong field names in `--message-body` (e.g. `event_id`/`event_type`/`occurred_at` instead of `id`/`type`/`tenant_id`/`time`) | `offboarding_consumer.go` validates `Type`/`ID`/`TenantID` up front and errors on a malformed envelope — check the container logs for the exact rejection |
+| `make run` logs SQS `connection refused` / `AWS.SimpleQueueService.NonExistentQueue` | floci not started or not yet healthy, or `.env` points at the wrong port | `docker compose ps floci` should be `healthy`; `.env`'s `AWS_ENDPOINT_URL`/`SQS_QUEUE_URL` must use host port `4568`. `make docker-down && make docker-up` re-runs `init-floci.sh` |
+| floci-ui shows "Not connected" or queues with empty attributes | `FLOCI_ENDPOINT` / `FLOCI_HOSTNAME` not set as in `docker-compose.yml` | Keep both compose env vars pointing at `floci` — see the comments on the `floci`/`floci-ui` services |
 | Redelivering the same `id` re-runs the cascade | It shouldn't — this is exactly what `processed_events` prevents | Check `IsProcessed`/`MarkProcessed` ordering wasn't bypassed; see `TestHandle_DuplicateEvent_SkipsCascade` |
 
 ## Testing
@@ -290,60 +383,79 @@ make cover-func    # per-function coverage summary
 
 - **`test/rls/rls_test.go`'s `TestRLS_NoGUCLeakageAcrossPooledConnection`** — the critical case: two transactions back-to-back on one pooled connection, the second with no GUC bound at all, proving the `NULLIF(current_setting(...), '')` fail-closed cast actually holds under PgBouncer-style connection reuse, not just in theory.
 - **`internal/adapter/inbound/consumer/offboarding_consumer_test.go`'s `TestHandle_CascadeFailure_DoesNotMarkProcessed_AllowsRetry`** — the check-then-mark-last ordering invariant: a crash or error mid-cascade must leave the event unmarked, so redelivery reruns the (idempotent) cascade to completion rather than silently skipping it forever.
-- **`internal/adapter/outbound/postgres/tenanttx_test.go`** — SQLSTATE classification, including `TestWrapConnErr_QueryCanceledPassesThrough` (a `PG_STATEMENT_TIMEOUT` cancellation must never be reported as `db_unavailable`) and `TestWrapConnErr_ClassifiesByStructuredCodeNotMessageText` (classification uses the structured `*pgconn.PgError.Code`, never the formatted error text).
+- **`test/load/k6-group-mapping.js`** — k6 load test of GM-I1 (plus admin reads/writes) with SLO-1 thresholds; baseline in `test/load/README.md`: one pod (`PG_MAX_CONNS=20`) serves 200 GM-I1/s at p99 6 ms and saturates around 800/s (p99 158 ms, zero errors) — size replicas for ≤ ~400/s per pod.
+- **`test/integration/hardening_test.go`** — concurrent first PUTs serialize on the advisory lock, the case-insensitive unique indexes, `23505` and the reconcile-lock `55P03` → `409 mapping_conflict`, `lock_timeout` enforcement, and the cache invalidation fence.
+- **`internal/adapter/outbound/postgres/tenanttx_test.go`** — SQLSTATE classification, including `TestWrapConnErr_QueryCanceledPassesThrough` (a statement-timeout cancellation must never be reported as `db_unavailable`) and `TestWrapConnErr_ClassifiesByStructuredCodeNotMessageText` (classification uses the structured `*pgconn.PgError.Code`, never the formatted error text).
 
 ### Coverage
 
-`.github/scripts/coverage-gate.sh` reads `go tool cover -func=coverage.out`'s total and fails below `COVERAGE_THRESHOLD` (default **95%**, matching the sibling `iam-org-membership` service's convention and not overridden in this repo's `validate-test.yml`). Coverage is measured over `./internal/...` (`COVER_PKG_LIST` in the Makefile, computed dynamically via `go list`), merged across the unit/integration/RLS suites via `scripts/merge_coverage.py`. The current merged total is **97.5%**, comfortably above the enforced floor — unlike a sibling service whose own gate sits unmet against its actual coverage, this repo's `make test-ci` genuinely passes the gate rather than needing an explicit downward pin to match reality.
+`.github/scripts/coverage-gate.sh` reads `go tool cover -func=coverage.out`'s total and fails below `COVERAGE_THRESHOLD` (default **95%**, matching the sibling `iam-org-membership` service's convention and not overridden in this repo's `validate-test.yml`). Coverage is measured over `./internal/...` (`COVER_PKG_LIST` in the Makefile, computed dynamically via `go list`), merged across the unit/integration/RLS suites via `scripts/merge_coverage.py`. The current merged total is **~95.2%**, above the enforced floor — unlike a sibling service whose own gate sits unmet against its actual coverage, this repo's `make test-ci` genuinely passes the gate rather than needing an explicit downward pin to match reality.
 
 ## Environment variables
 
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
-| `HTTP_PORT` | No | `8080` | REST API port |
-| `METRICS_PORT` | No | `9090` | `/metrics` port, separate from `HTTP_PORT` |
+| `HTTP_PORT` | No | `8080` | Tenant-admin API (GM-1..GM-6), `/healthz`, `/readyz`, docs — never `/internal/*` |
+| `INTERNAL_HTTP_PORT` | No | `8081` | GM-I1 only (`POST /internal/tenants/:id/group-resolution`), on its own listener so network policy can grant internal callers this port without the header-trusting tenant-admin API |
+| `METRICS_PORT` | No | `9090` | `/metrics` port. `HTTP_PORT`, `INTERNAL_HTTP_PORT` and `METRICS_PORT` must all differ (startup fails otherwise) |
 | `DATABASE_URL` | Yes | — | Runtime app-role DSN (`group_mapping_app`, `NOBYPASSRLS`); overrides the individual `PG_*` vars below. Parsed by `platform-pgcommon.ConfigFromEnv()`, not this service's own code |
 | `PG_HOST` / `PG_PORT` / `PG_USER` / `PG_PASSWORD` / `PG_DBNAME` / `PG_SSLMODE` | No | `localhost` / `5432` / — / — / — / `require` | DSN parts used only when `DATABASE_URL` is unset |
-| `PG_MAX_CONNS` / `PG_MIN_CONNS` | No | `10` / `2` | Pool sizing (LLD §3.3.2) |
+| `PG_MAX_CONNS` / `PG_MIN_CONNS` | No | `10` / `2` (Helm: `20` / `2`) | Pool sizing (LLD §3.3.2) — each GM-I1 call holds one connection for one transaction |
 | `PG_SLOW_QUERY_THRESHOLD` | No | `200ms` | Queries slower than this are logged at WARN through the same Zap-backed logger as everything else |
-| `PG_BOUNCER_MODE` | No | `true` (this service's default; the library's own default is `false`) | Transaction-local vs. session-scoped RLS GUC binding — see `cmd/group-mapping/main.go` |
-| `PG_STATEMENT_TIMEOUT` | No | — | Server-side `statement_timeout` layered onto a `PG_*`-assembled DSN (ignored when `DATABASE_URL` is set). Go duration, e.g. `5s` |
-| `MIGRATION_DATABASE_URL` | No (falls back to `DATABASE_URL`/`PG_*`) | — | DSN for the schema migrations this service applies to itself at startup (`internal/adapter/outbound/postgres`, via `platform-pgcommon/pkg/migrate.Runner`). Must bypass PgBouncer (session-scoped advisory lock) and point at a role with DDL privileges — never the runtime `group_mapping_app` role |
+| `PG_BOUNCER_MODE` | No | `true` (forced; the library's own default is `false`) | Transaction-local RLS GUC binding — `false` is **rejected** at startup (session-scoped binding would leak a tenant GUC across pooled connections); see `cmd/group-mapping/main.go` |
+| `PG_STATEMENT_TIMEOUT` / `PG_LOCK_TIMEOUT` | No | `5s` / `3s` | Per-transaction `statement_timeout` / `lock_timeout` (`set_config(..., true)` at the start of every repository transaction) — honored with `DATABASE_URL` and behind PgBouncer. Go durations; malformed → startup fails, as does a `PG_LOCK_TIMEOUT` that is `0` or ≥ `PG_STATEMENT_TIMEOUT`. Reconcile-lock timeout expiry → `409 mapping_conflict` |
+| `MIGRATION_DATABASE_URL` | No (falls back to `DATABASE_URL`/`PG_*`) | — | DSN for the schema migrations this service applies to itself (`internal/adapter/outbound/postgres`, via `platform-pgcommon/pkg/migrate.Runner`). Must bypass PgBouncer (session-scoped advisory lock) and point at a role with DDL privileges — never the runtime `group_mapping_app` role. Used verbatim; `PG_STATEMENT_TIMEOUT` is never applied to migrations. Under Helm it is given only to the migration Job |
+| `MIGRATE_ONLY` | No | `false` | Apply migrations and exit (the Helm migration Job's mode); `CATALOG_SERVICE_BASE_URL`/`SQS_QUEUE_URL` not required |
+| `RUN_MIGRATIONS` | No | `true` | Migrate in-process at server startup; the chart sets `false` when its migration Job is enabled |
 | `VALKEY_ADDR` | No | `localhost:6379` | Valkey/Redis address |
 | `VALKEY_PASSWORD` | No | — | Valkey auth |
+| `VALKEY_USERNAME` | No | — | Valkey ACL user (ElastiCache RBAC) |
+| `VALKEY_TLS` | No | `false` | In-transit TLS to Valkey (ElastiCache transit encryption) |
 | `CATALOG_SERVICE_BASE_URL` | Yes | — | Catalog Service base URL (GM-4 department validation) |
 | `SQS_QUEUE_URL` | Yes | — | `tenant-lifecycle-groupmap-q` URL |
 | `AWS_REGION` | No | `us-east-1` | AWS region for the SQS client |
-| `AWS_ENDPOINT_URL` | No | — | Override for LocalStack in local dev |
-| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | No | — | Static creds for LocalStack; production uses IRSA (see `deploy/iam/`) |
-| `CONSUMER_CONCURRENCY` | No | `4` | SQS consumer goroutine concurrency |
+| `AWS_ENDPOINT_URL` | No | — | Override for floci in local dev (`http://localhost:4568`) |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | No | — | Dummy static creds (`test`/`test`) for floci; production uses IRSA (see `deploy/iam/`) |
+| `WRITE_CONCURRENCY` | No | `4` | Concurrent tenant-admin writes per pod (1..64). Excess writes wait without holding a DB connection, so writes can't starve GM-I1 of the pool |
+| `VALKEY_ALLOW_NO_AUTH` | No | `false` | Production requires `VALKEY_PASSWORD` + `VALKEY_TLS=true`; set true only for a cache no other workload can reach |
+| `CONSUMER_CONCURRENCY` | No | `4` | SQS consumer goroutine concurrency, 1..64 (non-integer or out of range fails startup) |
+| `STALE_PURGE_OVERRIDE_EVENT_IDS` | No | — | Comma-separated `TenantMembershipsPurged` event UUIDs allowed through the 8-day stale-purge guard after an operator confirmed them (docs/runbooks.md); empty in normal operation, a malformed UUID fails startup |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | No | — | OTLP/gRPC trace export target (bare `host:port`, no scheme); metrics are scraped via Prometheus, not exported here |
 | `OTEL_EXPORTER_OTLP_INSECURE` | No | `false` outside `APP_ENV=dev` | Set `true` for a plaintext (non-TLS) collector |
-| `OTEL_TRACES_SAMPLER_RATIO` | No | `0.1` outside `APP_ENV=dev` | Trace sampling ratio in `[0,1]`; this service sets `1` to preserve always-sample |
-| `ENVIRONMENT` | No | `production` | Gates the docs surface (anything other than `production` always enables it) and selects the logger's dev-console vs. production-JSON format (`dev`/`development`/`local` → console) |
+| `OTEL_TRACES_SAMPLER_RATIO` | No | `0.1` outside `APP_ENV=dev` | Trace sampling ratio in `[0,1]`; the Helm chart also sets `0.1` (GM-I1 is on every login path) |
+| `ENVIRONMENT` | No | `production` | One of `dev`/`development`/`local`/`test`/`staging`/`production` — anything else fails startup. Gates the docs surface (anything other than `production` always enables it) and selects the logger's dev-console vs. production-JSON format (`dev`/`development`/`local` → console) |
 | `DOCS_ENABLED` | No | `false` | Force-enable the docs surface in production |
-| `DOCS_AUTH_TOKEN` | No | — | If set (and `ENVIRONMENT=production`), the docs surface requires `Authorization: Bearer <token>` |
+| `DOCS_AUTH_TOKEN` | No (required in production when `DOCS_ENABLED=true`) | — | In production, the docs surface requires `Authorization: Bearer <token>` (constant-time compare) |
+
+Booleans (`MIGRATE_ONLY`, `RUN_MIGRATIONS`, `VALKEY_TLS`, `DOCS_ENABLED`, `PG_BOUNCER_MODE`) are parsed with `strconv.ParseBool` — an unrecognized value fails startup rather than silently meaning `false`. All config errors are reported together (`errors.Join`).
 
 See [`.env.example`](.env.example) for the full, current list with local-dev defaults.
 
 ## Security
 
 - **Row-Level Security** on all three mapping tables, `FORCE`d, fail-closed on a missing tenant GUC — see [ARCHITECTURE.md § Row-Level Security](ARCHITECTURE.md#row-level-security-rls-and-guc-injection).
-- **`group_mapping_app`** (the runtime role) is `NOBYPASSRLS` and only ever granted `SELECT, INSERT, UPDATE, DELETE` — never `BYPASSRLS`, never DDL.
+- **`group_mapping_app`** (the runtime role) is `NOBYPASSRLS` and only ever granted `SELECT, INSERT, UPDATE, DELETE` — never `BYPASSRLS`, never DDL. Migration `0001_init` creates it `NOLOGIN` with no password (the login password is provisioned out of band; for docker-compose, `deploy/local/postgres-init/01-app-role.sql`), refuses to proceed if an existing role is `SUPERUSER` or `BYPASSRLS`, and revokes `CREATE` on schema `public` from `PUBLIC`.
 - **`member` cannot be assigned via a group mapping** — enforced at the domain layer before any DB call, so it can't be bypassed by a repository bug.
-- **GM-I1 is mTLS-only** — no RBAC check in-process; the network boundary (service mesh / mTLS) is the control.
+- **GM-I1 is mTLS-only, on its own port** — no RBAC check in-process; the network boundary (service mesh / mTLS) is the control. It listens only on `INTERNAL_HTTP_PORT`, because the tenant-admin API trusts gateway identity headers: on a shared port, any caller allowed to reach GM-I1 could also reach `/api/v1` and forge `x-tenant-roles`.
+- **Startup guards:** always refuses an unknown `ENVIRONMENT`, an invalid boolean, and `PG_BOUNCER_MODE=false`; in production also refuses `DOCS_ENABLED=true` without `DOCS_AUTH_TOKEN`, and a `DATABASE_URL`/`PG_PASSWORD` still carrying the dev `group_mapping_app_dev_password`.
+- **Gateway / network (Helm):** the HTTPRoute requires `ingress.gateway.jwt.providers` (`claimToHeaders` for `x-user-id`/`x-tenant-id`/`x-tenant-roles`; Envoy strips client-supplied copies) unless `allowUnauthenticated`; NetworkPolicy admits GM-I1 callers only from the `networkPolicy.internalCallers` allowlist, and only to `service.internalPort` (render fails when empty unless `allowNoInternalCallers=true`); ingress/HTTPRoute paths must start with `/api/`; Istio `AuthorizationPolicy`/`PeerAuthentication` (`mesh.*`) — required under `strictProduction` unless `mesh.acknowledgeNoMesh=true`; app credentials only via `existingSecret` under `strictProduction`.
 - **Docs surface** carries CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` on every response, and is off by default in production.
-- **Dependency scanning**: `govulncheck` (`make vuln-check`), Trivy CVE scan in CI, Dependabot on the root module (including the private `platform-*` modules, via the `github-bcbp` registry credential).
+- **Dependency scanning**: `govulncheck` (`make vuln-check`), Trivy CVE scan in CI, a nightly re-scan (`scheduled-security.yml`: govulncheck + Trivy of the released and `main` images), Dependabot on the root module (including the private `platform-*` modules, via the `github-bcbp` registry credential).
 
 ## Observability
 
 ### Metrics
 
-`group_mapping_`-prefixed (`internal/observability/metrics.go`): `writes_total{mapping_type,result}`, `resolution_calls_total{result}`, `tenant_offboarding_cascade_total{result}`, `unknown_event_acknowledged_total{consumer,event_type}`, `processed_events_duplicates_total{consumer}`, plus the gauge `cache_hit_ratio{key}` (`gm:departments`/`gm:mappings`). Passthrough `http_requests_total`/`http_request_duration_seconds`/`http_request_timeout_total` (`platform-gincommon`), `events_consumed_total`/`sqs_*_errors_total` (`platform-events`), and `pgcommon_query_total`/`_duration_seconds` (`platform-pgcommon`) round out the surface — there are no `outbox_*` collectors populated here, since this service publishes zero events.
+Metrics follow the Enterprise Platform Observability Standard. [`docs/observability.md`](docs/observability.md) explains how; the contract is [`deploy/monitoring/metrics-inventory.yaml`](deploy/monitoring/metrics-inventory.yaml), and `make metrics-check` gates it. Every series carries the required `domain="iam"`, `environment` and `service` labels, injected centrally.
+
+- **Tier 1 (`platform_*`, registry-canonical):** `platform_messages_{received,processed,failed}_total`, `platform_retry_total` and `platform_dlq_messages_total`, all `{queue}`, from the offboarding consumer.
+- **Tier 3 (`iam_group_mapping_`-prefixed, `internal/observability/metrics.go`):** `writes_total{mapping_type,result}`, `resolution_calls_total{result}`, `tenant_offboarding_cascade_total{result}`, `unknown_event_acknowledged_total{consumer,event_type}`, `cache_requests_total{key,result}`, and `cache_invalidation_failures_total` (a post-commit invalidation that failed after its retry). Plus the gauges `cache_hit_ratio{key}` (`gm:departments`/`gm:mappings`; not pre-initialized, so idle pods report no ratio) and `db_up` (the `/readyz` Postgres check, 1/0). `writes_total`/`resolution_calls_total` count a client-canceled request as `result="canceled"`, not `error`.
+- **Deprecated names still emitted:** the pre-standard `group_mapping_*` names are emitted in parallel until the sunset in the inventory. Nothing in this repo reads them.
+- **Library-owned passthrough metrics:** `platform_http_requests_total`/`platform_http_request_duration_seconds`/`platform_http_request_timeouts_total` (`platform-gincommon`), `platform_messages_*`/`platform_dependency_request_seconds`/`platform_duplicate_messages_total{consumer}` (`platform-events`, the last from its inbox dedup), and `platform_db_queries_total`/`_duration_seconds` (`platform-pgcommon`). No `outbox_*` collectors are populated here, since this service publishes zero events.
 
 ### Tracing and logs
 
-`gincommon.InitTracing` (`cmd/group-mapping/telemetry.go`), gated on `OTEL_EXPORTER_OTLP_ENDPOINT`, plus a `db.query` span per query via `pgcommon.Config.Tracer` (`postgres.NewOTelTracer`). Structured Zap logs never carry a credential or GUC value — only identifiers (`trace_id`, `request_id`, `tenant_id`, `user_id`).
+`gincommon.InitTracing` (`cmd/group-mapping/telemetry.go`), gated on `OTEL_EXPORTER_OTLP_ENDPOINT`, plus a `db.query` span per query via `pgcommon.Config.Tracer` (`observability.NewPgTracer`). Logs, metrics and traces all go through platform-gincommon: No production code imports OpenTelemetry, Prometheus, `log/slog` or Zap: `internal/observability` forwards to platform-gincommon v1.4.0's logging, tracing and metrics APIs, and golangci `depguard` enforces it. Structured Zap logs never carry a credential or GUC value — only identifiers (`trace_id`, `request_id`, `tenant_id`, `user_id`).
 
 ## Deployment
 
@@ -351,22 +463,24 @@ See [`.env.example`](.env.example) for the full, current list with local-dev def
 
 Unlike a sibling service that ships a separate CronJob-dispatched binary, this repo produces exactly one image: `cmd/group-mapping` is both the `ENTRYPOINT` and the process running the HTTP server, the in-process SQS consumer, and the hourly `processed_events` cleanup goroutine — there is no second binary.
 
-Two-stage `Dockerfile`: `golang:1.26.6-bookworm` builder (base image pinned to a SHA digest), runtime is `gcr.io/distroless/static-debian12:nonroot` (no shell, non-root) — only the compiled binary is copied in. `EXPOSE 8080 9090`.
+Two-stage `Dockerfile`: `golang:1.26.6-bookworm` builder (base image pinned to a SHA digest), runtime is `gcr.io/distroless/static-debian13:nonroot` (no shell, non-root) — only the compiled binary is copied in. `EXPOSE 8080 8081 9090`.
 
 ### Helm chart
 
-`deploy/helm/group-mapping/` renders one `Deployment` and, deliberately, **no `CronJob`** — see [Background jobs you may observe](#6-background-jobs-you-may-observe) above. HPA: `minReplicas: 2` / `maxReplicas: 10`, CPU 70% / memory 80% (plus an optional RPS-based scaling metric, off by default). PDB `minAvailable: 1`. Resources: CPU `250m`/`1`, Memory `256Mi`/`512Mi`. `terminationGracePeriodSeconds: 80` (a 5s `preStop` sleep plus the HTTP/metrics/SQS-consumer/DB-pool shutdown sequence in `main.go`). `startupProbe` budget is 60s before liveness/readiness take over.
+`deploy/helm/group-mapping/` renders one `Deployment` and, deliberately, **no `CronJob`** — see [Background jobs you may observe](#6-background-jobs-you-may-observe) above. HPA: `minReplicas: 2` / `maxReplicas: 10`, CPU 70% (memory scaling opt-in, off by default; plus an optional RPS-based scaling metric, off by default). PDB `maxUnavailable: 1`. Preferred per-hostname anti-affinity plus zone/hostname topology spread (`ScheduleAnyway`). `image.digest` pins the image by digest. Resources: CPU `250m`/`1`, Memory `256Mi`/`512Mi`. `terminationGracePeriodSeconds: 80` (a 5s `preStop` sleep plus the shutdown sequence in `main.go`: HTTP + internal servers concurrently, 20s — longer than the 15s request timeout — then metrics, SQS consumer, DB pool). `startupProbe` budget is 60s before liveness/readiness take over.
 
 ### Migration safety
 
-Since this service has never been deployed, the schema is one consolidated `0001_init` migration (`internal/adapter/outbound/postgres/migrations/`) rather than an incremental history with dead expand/contract steps to carry forward.
+Migrations (`internal/adapter/outbound/postgres/migrations/0001_init`, the single pre-deploy migration) run as a Helm **pre-install/pre-upgrade hook Job** (`templates/migration-job.yaml`, same image with `MIGRATE_ONLY=true`, its own ServiceAccount/Secret/NetworkPolicy; `values.migration.*`), so a failed migration fails the release before any pod rolls and the DDL-role DSN never lives in app pods (`RUN_MIGRATIONS=false` there). Supply it via `migration.existingSecret` (production) or `migration.databaseURL`. The service has never been deployed, so schema changes are still folded into `0001_init`; once a real environment exists, migrations become additive only.
 
 ## CI
 
 - **`validate-quality.yml`** — fmt/tidy/vet/lint/vuln/mod-verify.
+- **`validate-chart.yml`** — Helm lint/render, kubeconform, promtool, monitoring drift, runbook-anchor and `fail()`-guard checks (`.github/scripts/validate-chart.sh`, runnable locally). Every alert links to a section of [`docs/runbooks.md`](docs/runbooks.md).
 - **`validate-test.yml`** — race detector (unit · integration · rls) + coverage gate (**≥ 95%**, `.github/scripts/coverage-gate.sh`) + architecture lint (`go-arch-lint`) + Swagger staleness check (`make swag-check`) + end-to-end tests.
-- **`ci.yml`** — orchestrates the above on every push/PR, then builds and pushes a multi-stage, digest-pinned Docker image on `main`.
-- **`release.yml`** — on a `v*` tag: validate → build binary (5 platforms) → Docker image (Trivy CVE scan + CycloneDX SBOM + Cosign keyless signing + SLSA provenance) → **non-skippable** deploy-gate (live Helm deploy + Prometheus error-rate check + auto-rollback) → GitHub Release publish. See [VERSIONING.md](VERSIONING.md) for the full tagging procedure.
+- **`ci.yml`** — orchestrates the above on every push/PR, then on `main` pushes the image by digest, Trivy-scans that digest, and tags exactly the scanned digest.
+- **`release.yml`** — on a `v*` tag: validate → build binary (5 platforms) → Docker image (pushed by digest, Trivy-scanned, then tagged + CycloneDX SBOM + Cosign keyless signing + SLSA provenance; all actions SHA-pinned) → deploy-gate (digest-pinned Helm deploy with the migration Job; app and migration credentials only from pre-provisioned Secrets named by `vars.APP_EXISTING_SECRET`/`vars.MIGRATION_EXISTING_SECRET` or the overlay — no credential passes through the workflow; Prometheus 5xx check on non-probe `platform_http_requests_total` + auto-rollback, which fails on an unset `PROMETHEUS_URL` unless explicitly skipped via `skip_health_gate`/`ALLOW_SKIP_HEALTH_GATE`, and passes with a warning when there was no non-probe traffic) → promote (applies `X.Y.Z`/`X.Y`/`X`/`latest` only after deploy-gate; never overwrites an existing version tag) → GitHub Release publish. Validate jobs run with `secrets: inherit`.
+- **`scheduled-security.yml`** — nightly govulncheck + Trivy re-scan of the released (`latest`) and `main` images. See [VERSIONING.md](VERSIONING.md) for the full tagging procedure.
 - **`changelog-check.yml`** — requires a `[Unreleased]` entry in `CHANGELOG.md` for any PR touching `cmd/`, `internal/`, `api/`, or `deploy/`.
 
 **Required GitHub Actions repository secret: `GO_PRIVATE_TOKEN`** — every workflow that runs `go mod download` needs it to fetch the private `platform-events`/`platform-gincommon`/`platform-pgcommon` modules.
@@ -374,20 +488,21 @@ Since this service has never been deployed, the schema is one consolidated `0001
 ## Docker
 
 ```bash
-make docker-up     # start Postgres + Valkey + LocalStack
+make docker-up     # start Postgres + Valkey + floci + floci-ui
 make build           # compile bin/group-mapping
 make run             # run against the local stack, sourcing .env (migrations run in-process at startup)
 ```
 
 ### What the bundled `docker-compose.yml` starts
 
-`make docker-up` only starts `postgres`/`valkey`/`localstack`, not `group-mapping` itself — local dev typically still runs the service via `make run` for fast rebuilds:
+`make docker-up` only starts `postgres`/`valkey`/`floci`/`floci-ui`, not `group-mapping` itself — local dev typically still runs the service via `make run` for fast rebuilds:
 
 | Container | Image | Host port(s) | Purpose |
 |---|---|---|---|
 | `postgres` | `postgres:16-alpine` | `5535 → 5432` | Primary store (offset from sibling services' ports so stacks can coexist) |
 | `valkey` | `valkey/valkey:7-alpine` | `6379` | Advisory cache |
-| `localstack` | `localstack/localstack:4.4.0` | `4568 → 4566` | SQS only (`SERVICES: sqs`) — no SNS, since this service publishes zero events; Glue Schema Registry (Pro-only) is unused |
+| `floci` | `floci/floci:2.1.0-compat` | `4568 → 4566` | AWS emulator — only SQS is provisioned (`init-floci.sh`); no SNS/Glue, since this service publishes zero events |
+| `floci-ui` | `floci/floci-ui:0.5.0` | `4501 → 4500` | Web console for `floci` — http://localhost:4501 |
 | `group-mapping` | built from local `Dockerfile` | `8080` (HTTP), `9090` (metrics) | The service itself, only via `make compose-up`, not `make docker-up` |
 
 To run the whole stack containerized, including the service itself:
@@ -410,7 +525,7 @@ docker build -t group-mapping:local --secret id=go_private_token,src=<(echo "$GO
 | Endpoint | Returns | Checks |
 |---|---|---|
 | `GET /healthz` | `200 {"status":"ok"}` | Pure liveness — never inspects a dependency |
-| `GET /readyz` | `200`/`503` | Postgres, Valkey, and the Catalog Service, each via a shared `Pinger` interface with a 3s timeout |
+| `GET /readyz` | `200`/`503` | `503` only if Postgres fails. A saturated pool still acquiring connections counts as ready without pinging; one making no progress is pinged (and fails if the database is hung). Valkey and the Catalog Service are reported `"degraded"` (status `"degraded"`, still `200`), cached 30s; the Catalog check answers without I/O if a fetch succeeded in the last 10 minutes and none failed since, and treats any non-200 (incl. 401/403) as unhealthy. Checks run concurrently within 2s |
 
 ### Minimum required environment variables
 

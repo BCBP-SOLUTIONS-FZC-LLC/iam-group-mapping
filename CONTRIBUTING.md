@@ -5,9 +5,9 @@ This is an internal IAM microservice for the XpertPMS platform. This guide cover
 ## Prerequisites
 
 - Go 1.26.6+ (matches `go.mod`)
-- Docker (required for PostgreSQL + Valkey integration/RLS tests via `testcontainers-go`, and for LocalStack SQS emulation)
+- Docker (required for PostgreSQL + Valkey integration/RLS tests via `testcontainers-go`, and for floci SQS emulation)
 - `golangci-lint`, `swag`, and `govulncheck` are managed as Go tools (`go.mod`'s `tool` directive) — no separate install needed
-- No private-registry credentials needed: `third_party/platform-*` are vendored stand-ins consumed via `replace` directives in `go.mod`, not fetched over the network
+- Read access to the private `platform-*` modules (`github.com/BCBP-SOLUTIONS-FZC-LLC/*`, fetched over the network — there are no `replace` directives or vendored copies). Locally: `export GOPRIVATE=github.com/BCBP-SOLUTIONS-FZC-LLC/* GONOSUMDB=github.com/BCBP-SOLUTIONS-FZC-LLC/*` plus git credentials for github.com. Docker builds take the token as a BuildKit secret (`docker build --secret id=go_private_token,src=<token-file> .`; CI passes `GO_PRIVATE_TOKEN`) — the Dockerfile fails fast without it
 
 ## Development setup
 
@@ -16,10 +16,10 @@ git clone <this-repo>
 cd iam-group-mapping
 make setup          # copies .env.example -> .env, installs .githooks/pre-commit
 make tidy            # go mod tidy
-make docker-up       # start PostgreSQL + Valkey + LocalStack
+make docker-up       # start PostgreSQL + Valkey + floci + floci-ui
 make lint             # verify the linter passes
 make test             # run all tests (requires Docker)
-make run              # start the server on :8080 — migrations run in-process at startup
+make run              # start the server on HTTP_PORT (8085 via .env.example) — migrations run in-process at startup (RUN_MIGRATIONS defaults to true)
 ```
 
 To run only unit tests (no Docker required):
@@ -80,14 +80,14 @@ For full design detail see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ### Adding a new repository migration
 
-Migrations are embedded into the binary from `internal/adapter/outbound/postgres/migrations/` and applied in-process at startup via `platform-pgcommon/pkg/migrate.Runner` (see `cmd/group-mapping/main.go`) — matching `iam-user-profile`'s and `iam-org-membership`'s own wiring. There is no separate `make migrate-up`/`migrate-down` step.
+Migrations are embedded into the binary from `internal/adapter/outbound/postgres/migrations/` and applied via `platform-pgcommon/pkg/migrate.Runner` (see `cmd/group-mapping/main.go`) — in-process at startup locally, and by the Helm chart's pre-install/pre-upgrade Job (`MIGRATE_ONLY=true`) in deployed environments. There is no separate `make migrate-up`/`migrate-down` step.
 
-1. Add `NNNN_description.up.sql` and `NNNN_description.down.sql` to `internal/adapter/outbound/postgres/migrations/`. **Numbering is monotonic** — the latest is `0001` (this service has not been deployed anywhere yet, so history was squashed to a single init migration; see `0001_init.up.sql`), so the next new migration starts at `0002`. Never reuse a number and never re-order existing ones. Once this service has a real deployed environment, stop squashing — from that point on, migrations are additive only.
+1. Add `NNNN_description.up.sql` and `NNNN_description.down.sql` to `internal/adapter/outbound/postgres/migrations/`. **Until the first real deployment, fold schema changes into `0001_init` instead** — the service has never been deployed, so there is no environment holding migration history to preserve. After that, numbering is monotonic (next is `0002`), never reuse, re-order, or squash — migrations become additive only; if one can fail on existing data, document the pre-check query and the dirty-state recovery in its SQL header.
 2. Verify: `make docker-up && make run` — the app applies the new migration on startup; check the log for `migrations: applied up to version N`.
 3. If the migration adds a tenant-scoped table, it **must** have both `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY`, plus a fail-closed policy using the `NULLIF(current_setting('app.tenant_id', true), '')::uuid` pattern (see `0001_init.up.sql`) — not a bare `current_setting(...)::uuid`, which raises on an empty GUC instead of failing closed.
 4. Add or update RLS policy tests in `test/rls/` if the migration touches a tenant-scoped table.
 5. Grant only what `group_mapping_app` actually needs (`SELECT, INSERT, UPDATE, DELETE`) — **never** `BYPASSRLS`, and never via `ALTER ROLE` in a migration that also creates the role (see `0001_init.up.sql`'s comment on why the migration/superuser role is provisioned externally, via `MIGRATION_DATABASE_URL`).
-6. New indexes on the mapping tables **must** use `CREATE INDEX CONCURRENTLY`, run outside a transaction (the SQL file must contain no explicit `BEGIN`/`COMMIT` — golang-migrate handles this automatically when none is present). A plain `CREATE INDEX` takes an `AccessExclusiveLock` and stalls writes on a large table.
+6. A plain `CREATE INDEX` blocks writes to the table for its duration. The runner sends each file as one multi-statement query (an implicit transaction), so a `CREATE INDEX CONCURRENTLY` must be the only statement in its own migration file. Use it for any index on a table large enough for the write stall to matter.
 
 ### Extending the event consumer
 
@@ -101,7 +101,7 @@ This service is receive-only — it consumes `TenantMembershipsPurged` and publi
 ### Adding a new environment variable
 
 1. Add it to `.env.example` with an inline comment explaining purpose and accepted values.
-2. Add it to `config.go`'s `loadConfig`, with a fail-fast check if it's required at startup.
+2. Add it to `config.go`'s `loadConfig`, with a fail-fast check if it's required at startup (append to the `errs` slice — malformed values must fail startup, never silently fall back), plus a case in `cmd/group-mapping/config_test.go`.
 3. Update the Environment variables table in `README.md`.
 
 ## Testing requirements
@@ -110,7 +110,8 @@ This service is receive-only — it consumes `TenantMembershipsPurged` and publi
 |---|---|---|---|
 | Unit | beside production code | No | Fully isolated; mock all dependencies |
 | RLS | `test/rls/` | Yes | Real Postgres via testcontainers; `FORCE ROW LEVEL SECURITY`, fail-closed, and no-GUC-leak-across-pooled-connection cases |
-| Integration | `test/integration/` | Yes | Cross-layer (Postgres + Valkey via testcontainers) |
+| Integration | `test/integration/` | Yes | Cross-layer (Postgres + Valkey via testcontainers); `hardening_test.go` covers concurrent-PUT serialization, the case-insensitive unique indexes, 409 mapping, `lock_timeout`, and the cache invalidation fence |
+| Load | `test/load/` (k6) | No — run manually | `k6-group-mapping.js`: GM-I1 at a configurable rate plus GM-1 reads and GM-2 writes, thresholds = SLO-1. See `test/load/README.md` for the isolated-stack recipe and the recorded baseline |
 | E2E | `test/e2e/` | Yes | Full HTTP-stack request flows against a live stack |
 
 All unit tests must pass without Docker (`make test-unit`). RLS, integration, and e2e tests spin up real containers automatically via testcontainers-go.
@@ -123,7 +124,7 @@ make race
 
 ### Coverage gate
 
-CI enforces a statement-coverage gate of **≥ 70%** on the merged `coverage.out` (unit + integration + rls). The gate lives in `.github/scripts/coverage-gate.sh` and runs as part of the `validate-test` workflow. This is a starting baseline, not an aspiration — ratchet it up over time as coverage genuinely improves; never lower it to make a failing PR pass.
+CI enforces a statement-coverage gate of **≥ 95%** on the merged `coverage.out` (unit + integration + rls); actual merged coverage is ~96.0%. The gate lives in `.github/scripts/coverage-gate.sh` and runs as part of the `validate-test` workflow. Ratchet it up over time as coverage genuinely improves; never lower it to make a failing PR pass.
 
 ```bash
 make cover-func   # per-function summary in terminal
@@ -151,7 +152,7 @@ When your change touches a public contract or internal data flow, update the fol
 | New HTTP endpoint | `README.md` API overview table · handler Swaggo annotation · run `make swag` |
 | Changed request/write flow | `ARCHITECTURE.md` sequence diagram + the matching `docs/architecture/mermaid/*.mmd` source |
 | New or renamed package | `ARCHITECTURE.md` layer model + `docs/architecture/mermaid/layer-model.mmd` |
-| Changed event contract | `api/asyncapi.yaml` (single source of truth, embedded via `api/embed.go`) · confirm the AsyncAPI catalog renders correctly (`make run`, open `http://localhost:8080/asyncapi`) |
+| Changed event contract | `api/asyncapi.yaml` (single source of truth, embedded via `api/embed.go`) · confirm the AsyncAPI catalog renders correctly (`make run`, open `http://localhost:/asyncapi`) |
 | Changed REST contract | Update the handler's Swaggo annotation · run `make swag` (there is no hand-maintained OpenAPI spec) |
 | New environment variable | `.env.example` (inline comment) · `README.md` Environment variables table · `config.go` |
 | New repository migration | `CHANGELOG.md` `[Unreleased]` with a short schema-change description |
@@ -197,12 +198,12 @@ fix(consumer): mark event processed only after cascade succeeds
 This service is deployed as a containerized microservice via Helm (`deploy/helm/group-mapping/`). Releases are handled via the CI/CD pipeline:
 
 **On push to `main`:**
-1. `validate-test` (race detector + ≥ 70% coverage gate + architecture lint + Swagger staleness check + e2e) and `validate-quality` (fmt/tidy/vet/lint/vuln/mod-verify) run in parallel.
+1. `validate-test` (race detector + ≥ 95% coverage gate + architecture lint + Swagger staleness check + e2e) and `validate-quality` (fmt/tidy/vet/lint/vuln/mod-verify) run in parallel.
 2. A digest-pinned, multi-stage Docker image is built.
 3. Trivy CVE scan and smoke tests run, gated on the checks above.
 4. On success the image is pushed to the registry and signed with Cosign keyless signing.
-5. The Helm chart in `deploy/helm/` is applied by the platform CD pipeline.
+5. The Helm chart in `deploy/helm/` is applied by the platform CD pipeline. Its pre-install/pre-upgrade migration Job applies migrations before any pod rolls; it needs `migration.existingSecret` (or `migration.databaseURL`) holding the DDL-role DSN.
 
-**On a `v*` tag (release):** validate → build the `group-mapping` binary → Docker (CVE scan + CycloneDX SBOM + Cosign sign + SLSA provenance) → GitHub Release with `checksums.txt`.
+**On a `v*` tag (release):** validate → build the `group-mapping` binary → Docker (push by digest → Trivy CVE scan → tag the scanned digest → CycloneDX SBOM + Cosign sign + SLSA provenance) → deploy gate (`helm upgrade --atomic` pinned by digest; needs `RELEASE_MIGRATION_DATABASE_URL` or `MIGRATION_EXISTING_SECRET`; post-deploy 5xx gate fails when Prometheus is unset/empty unless explicitly skipped) → GitHub Release with `checksums.txt`.
 
 Notify the platform team if a migration or breaking env-var change requires coordinated rollout — particularly anything touching `app.tenant_id` binding or the `group_mapping_app` role's grants.

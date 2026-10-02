@@ -1,9 +1,19 @@
 {{- $httpRouteEnabled := and .Values.ingress.enabled (eq (.Values.ingress.type | default "Ingress") "HTTPRoute") }}
-{{- $anyPolicyEnabled := or .Values.ingress.securityPolicy.cors.enabled .Values.ingress.securityPolicy.rateLimit.enabled }}
-{{- if and $httpRouteEnabled .Values.ingress.securityPolicy.enabled $anyPolicyEnabled }}
-# Envoy Gateway SecurityPolicy — attaches CORS and/or rate limiting to the
-# HTTPRoute at the gateway layer. Requires Envoy Gateway v0.6+
-# (gateway.envoyproxy.io/v1alpha1 CRD).
+{{- $sp := .Values.ingress.securityPolicy }}
+{{- $jwtProviders := .Values.ingress.gateway.jwt.providers }}
+{{- $corsEnabled := and $sp.enabled $sp.cors.enabled }}
+{{- if and $httpRouteEnabled (or $jwtProviders $corsEnabled) }}
+# Envoy Gateway SecurityPolicy — attaches JWT validation (always, whenever
+# ingress.gateway.jwt.providers is set; httproute.yaml refuses to render
+# without it unless allowUnauthenticated) and optional CORS to the HTTPRoute.
+# Requires Envoy Gateway v1.1+ (gateway.envoyproxy.io/v1alpha1, targetRefs).
+#
+# Trusted-header forgery: Envoy's jwt_authn filter removes every
+# claimToHeaders header name from the incoming request (for every
+# configured provider, even on paths that bypass verification) and then
+# sets it from the verified claim. No separate "strip" step is added: a
+# route-level RequestHeaderModifier runs in the router filter, AFTER
+# jwt_authn, and would delete the verified claim headers as well.
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy
 metadata:
@@ -11,30 +21,59 @@ metadata:
   labels:
     {{- include "group-mapping.labels" . | nindent 4 }}
 spec:
-  targetRef:
-    group: gateway.networking.k8s.io
-    kind: HTTPRoute
-    name: {{ include "group-mapping.fullname" . }}
-  {{- if .Values.ingress.securityPolicy.cors.enabled }}
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ include "group-mapping.fullname" . }}
+  {{- with $jwtProviders }}
+  jwt:
+    # Never optional: a request without a valid token is rejected (401)
+    # instead of reaching the app with no identity headers.
+    optional: false
+    providers:
+      {{- toYaml . | nindent 6 }}
+  {{- end }}
+  {{- if $corsEnabled }}
   cors:
     allowOrigins:
-      {{- range .Values.ingress.securityPolicy.cors.allowOrigins }}
-      - type: Exact
-        value: {{ . | quote }}
+      {{- range $sp.cors.allowOrigins }}
+      - {{ . | quote }}
       {{- end }}
     allowMethods:
-      {{- toYaml .Values.ingress.securityPolicy.cors.allowMethods | nindent 6 }}
+      {{- toYaml $sp.cors.allowMethods | nindent 6 }}
     allowHeaders:
-      {{- toYaml .Values.ingress.securityPolicy.cors.allowHeaders | nindent 6 }}
-    maxAge: {{ .Values.ingress.securityPolicy.cors.maxAge | quote }}
+      {{- toYaml $sp.cors.allowHeaders | nindent 6 }}
+    maxAge: {{ $sp.cors.maxAge | quote }}
   {{- end }}
-  {{- if .Values.ingress.securityPolicy.rateLimit.enabled }}
+{{- end }}
+{{- if and $httpRouteEnabled $sp.enabled $sp.rateLimit.enabled }}
+---
+# Envoy Gateway BackendTrafficPolicy — gateway-level global rate limit.
+# (Rate limiting lives on BackendTrafficPolicy, not SecurityPolicy.) Global
+# limits require Envoy Gateway's rate-limit service to be enabled.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: {{ include "group-mapping.fullname" . }}
+  labels:
+    {{- include "group-mapping.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ include "group-mapping.fullname" . }}
   rateLimit:
     type: Global
     global:
       rules:
-        - limit:
-            requests: {{ .Values.ingress.securityPolicy.rateLimit.requestsPerUnit }}
-            unit: {{ .Values.ingress.securityPolicy.rateLimit.unit }}
-  {{- end }}
+        # One bucket PER tenant (the JWT-derived x-tenant-id; jwt_authn
+        # runs before the rate-limit filter), not one shared bucket that a
+        # single tenant could exhaust for everyone.
+        - clientSelectors:
+            - headers:
+                - name: {{ $sp.rateLimit.perHeader | default "x-tenant-id" }}
+                  type: Distinct
+          limit:
+            requests: {{ $sp.rateLimit.requestsPerUnit }}
+            unit: {{ $sp.rateLimit.unit }}
 {{- end }}

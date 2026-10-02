@@ -2,6 +2,17 @@ group-mapping-jit-config {{ .Chart.Version }} deployed.
 
 ━━ REQUIRED ACTIONS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
+⚠  The runtime DB role must be able to log in BEFORE app pods start. The
+   migration creates group_mapping_app NOLOGIN (no password) if absent and
+   refuses an existing role with SUPERUSER or BYPASSRLS. Infra must run, out of band, once
+   per environment (and on every password rotation) as a DBA role:
+     ALTER ROLE group_mapping_app LOGIN PASSWORD '<secret>';
+   and put the same password in the DATABASE_URL of
+   {{ if .Values.existingSecret }}Secret {{ .Values.existingSecret }}{{ else }}the app Secret{{ end }}. Until then every pod exits at startup
+   (CrashLoopBackOff: "connect to postgres ... password authentication failed
+   for user group_mapping_app"). Behind PgBouncer / RDS Proxy, also register
+   the role with the pooler.
+
 {{ if not .Values.existingSecret -}}
 ⚠  Credentials are stored in Helm release history (base64, not encrypted).
    Migrate to External Secrets Operator or AWS Secrets Manager CSI:
@@ -17,16 +28,37 @@ group-mapping-jit-config {{ .Chart.Version }} deployed.
      ingressControllerNamespaceSelector: {{ .Values.networkPolicy.ingressControllerNamespaceSelector | toJson }}
 
 {{ end -}}
+{{ if .Values.migration.enabled -}}
+ℹ  Schema migrations ran as the pre-install/pre-upgrade hook Job
+   {{ include "group-mapping.fullname" . }}-migrate (deleted on success). App pods run with
+   RUN_MIGRATIONS=false. On failure: kubectl logs job/{{ include "group-mapping.fullname" . }}-migrate
+
+{{ end -}}
+{{ if and .Values.networkPolicy.enabled (not .Values.networkPolicy.internalCallers) -}}
+ℹ  networkPolicy.internalCallers is empty — no pod can reach the internal
+   GM-I1 listener (:{{ .Values.service.internalPort }}); the gateway only reaches :{{ .Values.service.httpPort }}.
+   Add each caller (e.g. iam-org-membership) as a podSelector/namespaceSelector entry.
+
+{{ end -}}
+ℹ  GM-I1 callers must use the internal port:
+     http://{{ include "group-mapping.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.internalPort }}/internal/tenants/<id>/group-resolution
+   :{{ .Values.service.httpPort }} no longer serves /internal/* (404).
+
+{{ if not (and .Values.mesh.authorizationPolicy.enabled .Values.mesh.peerAuthentication.enabled) -}}
+⚠  mesh.authorizationPolicy / mesh.peerAuthentication are not both enabled:
+   GM-I1 callers are NOT authenticated (NetworkPolicy L4 only).
+
+{{ end -}}
 {{ if .Values.ingress.enabled -}}
-⚠  Ingress is enabled. Only /api/v1 (GM-1..GM-6) is routed — the internal
-   GM-I1 group-resolution endpoint must never be exposed this way; it is
-   mTLS-only and reached solely via the service mesh. :9090/metrics is not
-   referenced by this Ingress, but remains reachable cluster-wide unless
+⚠  Ingress is enabled. Only /api/... (GM-1..GM-6) is routed (the chart
+   rejects any other path) — the internal GM-I1 listener
+   (:{{ .Values.service.internalPort }}) is never referenced; it is reached solely in-cluster.
+   :9090/metrics is not referenced by this Ingress, but remains reachable cluster-wide unless
    networkPolicy.enabled=true.
 
 {{ end -}}
 {{ if eq (int .Values.autoscaling.targetRPSPerReplica) 0 -}}
-ℹ  autoscaling.targetRPSPerReplica is 0 — HPA is scaling on CPU/memory only.
+ℹ  autoscaling.targetRPSPerReplica is 0 — HPA is scaling on CPU{{ if .Values.autoscaling.targetMemoryUtilizationPercentage }}/memory{{ end }} only.
    To scale on request rate instead (recommended for this I/O-bound
    service), set targetRPSPerReplica and apply
    deploy/monitoring/prometheus-adapter-rule.yaml.
@@ -37,5 +69,7 @@ group-mapping-jit-config {{ .Chart.Version }} deployed.
   kubectl rollout status deployment/{{ include "group-mapping.fullname" . }} -n {{ .Release.Namespace }}
   kubectl get pods -l {{ include "group-mapping.selectorLabels" . | replace ": " "=" | replace "\n" "," }}
 
-Readiness: https://{{ if .Values.ingress.hosts }}{{ (first .Values.ingress.hosts).host }}{{ else }}<host>{{ end }}/readyz
+Readiness: (cluster-internal only; ingress routes /api/ only)
+  kubectl -n {{ .Release.Namespace }} port-forward deploy/{{ include "group-mapping.fullname" . }} {{ .Values.service.httpPort }}:{{ .Values.service.httpPort }} &
+  curl -s localhost:{{ .Values.service.httpPort }}/readyz
 Metrics:   (cluster-internal only) http://<pod-ip>:{{ .Values.service.metricsPort }}/metrics

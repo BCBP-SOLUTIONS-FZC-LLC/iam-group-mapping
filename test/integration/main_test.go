@@ -15,13 +15,16 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
+	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 	"github.com/bcbp/group-mapping-jit-config/test/testutil"
 )
 
 var (
 	pgPool  *pgcommon.Pool
 	adminDB *pgcommon.Pool
+	appDSN  string
 	redisC  *redis.Client
 )
 
@@ -30,6 +33,9 @@ func TestMain(m *testing.M) {
 }
 
 func runTestMain(m *testing.M) int {
+	// gincommon refuses to build collectors before its metrics identity is
+	// set (observability.NewMetricsOn needs it).
+	observability.InitForTest()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
@@ -51,12 +57,17 @@ func runTestMain(m *testing.M) int {
 		DSN:           pg.AppDSN,
 		GUCProvider:   pgcommon.GUCSetFromContext,
 		PGBouncerMode: true,
+		// The production defaults (cmd/group-mapping finalizePgConfig),
+		// applied per transaction by pgcommon.
+		StatementTimeout: 5 * time.Second,
+		LockTimeout:      3 * time.Second,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "connect app pool:", err)
 		return 1
 	}
 	pgPool = pool
+	appDSN = pg.AppDSN
 	defer pgPool.Close()
 
 	admin, err := testutil.NewPool(ctx, pg.AdminDSN)
@@ -72,3 +83,7 @@ func runTestMain(m *testing.M) int {
 
 	return m.Run()
 }
+
+// testOwner is the Actor used where a test exercises the reconcile itself,
+// not the role-assignment rules: a tenant_owner may change every mapping.
+var testOwner = domain.Actor{UserID: "test-owner", Roles: []string{"tenant_owner"}}

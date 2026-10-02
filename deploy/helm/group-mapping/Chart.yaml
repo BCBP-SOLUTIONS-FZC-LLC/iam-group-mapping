@@ -4,7 +4,9 @@ description: Keycloak-group to department/tenant role JIT provisioning service f
 type: application
 version: 0.1.0
 appVersion: "1.0.0"
-kubeVersion: ">=1.28.0"
+# >=1.30: the preStop hook uses the native lifecycle sleep action (see
+# templates/deployment.yaml) — the distroless image has no sleep binary.
+kubeVersion: ">=1.30.0-0"
 keywords:
   - iam
   - group-mapping

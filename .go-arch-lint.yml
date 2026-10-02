@@ -29,9 +29,10 @@ components:
   service:
     in: internal/core/service
 
-  # Cross-cutting OpenTelemetry metrics + slog field-name constants. Imported
-  # by both inbound adapters (HTTP request metrics) and the service layer
-  # (write/resolution/cache/offboarding counters).
+  # Cross-cutting observability facade over platform-gincommon: business
+  # metrics on gincommon's registerer, the /metrics handler, tracers and
+  # trace-context injection from gincommon's TracerProvider, and the
+  # gincommon-logger-backed slog-style wrapper.
   observability:
     in: internal/observability
 
@@ -81,9 +82,14 @@ deps:
       - port
       - observability
 
-  # observability: instrumentation only.
+  # observability: thin forwarding layer over platform-gincommon's logging,
+  # tracing and metrics APIs (no OpenTelemetry / Prometheus / slog / Zap —
+  # golangci depguard bans them in all production code). port: the Logger
+  # interface its slog-style wrapper adapts.
   observability:
     anyVendorDeps: true
+    mayDependOn:
+      - port
 
   # inbound adapters: service (via the port.GroupMappingService /
   # port.TenantOffboardingService interfaces) + port + domain +
@@ -99,11 +105,14 @@ deps:
       - api
 
   # outbound adapters: port (interfaces they implement) + domain (entities
-  # they persist/cache/validate).
+  # they persist/cache/validate) + observability (the gincommon-backed
+  # logging/tracing facade — catalogclient's spans, trace propagation and
+  # logs).
   adapters_outbound:
     mayDependOn:
       - port
       - domain
+      - observability
 
   # docs_swagger: pure generated assets, no internal deps.
   docs_swagger:

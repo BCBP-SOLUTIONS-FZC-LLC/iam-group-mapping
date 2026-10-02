@@ -10,19 +10,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
-	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
-	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
+	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/inbox"
 	gincommonlogger "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/logger"
-	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
-	pgmetrics "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgmetrics"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"golang.org/x/sync/errgroup"
 
 	httpadapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/http"
@@ -42,7 +40,9 @@ var buildVersion = "dev"
 
 func main() {
 	if err := run(); err != nil {
-		slog.Error("group-mapping exited with error", "error", err.Error())
+		// Through gincommon's logger even when run() failed before building
+		// its own (a config error): never a second logging stack.
+		observability.ReportFatal("group-mapping exited with error", err)
 		os.Exit(1)
 	}
 }
@@ -74,23 +74,27 @@ func run() error {
 	baseCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// MIGRATE_ONLY: the Helm pre-install/pre-upgrade Job's mode — apply
+	// the embedded migrations with the DDL-privileged migration DSN, then
+	// exit, so that credential never lives in the long-running app pods.
+	if cfg.MigrateOnly {
+		if migErr := postgres.RunMigrations(baseCtx, pgcommon.MigrationDSNFromEnv(), logger); migErr != nil {
+			return fmt.Errorf("run migrations: %w", migErr)
+		}
+		logger.Info("migrations applied, exiting (MIGRATE_ONLY=true)", nil)
+		return nil
+	}
+
 	// Tracing + metrics init through platform-gincommon, matching
 	// iam-realm-provisioner / iam-org-membership line-for-line. See
 	// setupTelemetry in telemetry.go.
-	ginCfg, tracer, shutdownTelemetry := setupTelemetry(logger)
+	ginCfg, tracer, shutdownTelemetry := setupTelemetry(logger, cfg.Environment)
 	defer shutdownTelemetry()
 
-	metrics, err := observability.NewMetrics()
+	metrics, err := initMetrics(ginCfg, logger)
 	if err != nil {
-		return fmt.Errorf("build metrics: %w", err)
+		return err
 	}
-
-	// platform-events consume-side collectors and platform-pgcommon
-	// query/pool metrics share gincommon's registerer so a single
-	// /metrics scrape (promhttp on METRICS_PORT) serves HTTP + business
-	// + events + pg collectors together.
-	events.InitWithRegisterer(ginCfg.ServiceName, ginCfg.BuildVersion, gincommon.MetricsRegisterer())
-	pgmetrics.InitWithRegisterer(ginCfg.ServiceName, ginCfg.BuildVersion, gincommon.MetricsRegisterer())
 
 	// pgCfg — pgcommon.ConfigFromEnv() reads DATABASE_URL/PG_* directly so
 	// DSN assembly and pool sizing have exactly one implementation instead
@@ -98,24 +102,17 @@ func run() error {
 	// iam-org-membership's own wiring. Warnings describe invalid/insecure
 	// env values that were replaced by safe defaults.
 	pgCfg, pgWarnings := pgcommon.ConfigFromEnv()
+	if pgErr := finalizePgConfig(&pgCfg, pgWarnings); pgErr != nil {
+		return fmt.Errorf("postgres config: %w", pgErr)
+	}
 	for _, w := range pgWarnings {
 		logger.Warn("postgres config warning", map[string]any{"key": w.Key, "reason": w.Reason})
 	}
-	// DSNFromEnv (not a bare pgCfg.DSN) so the DATABASE_URL bypass applies
-	// here too: PG_STATEMENT_TIMEOUT must be ignored when DATABASE_URL is
-	// set verbatim, per DSNFromEnv/ApplyStatementTimeout's own contract.
-	pgCfg.DSN = postgres.DSNFromEnv()
 	pgCfg.GUCProvider = pgcommon.GUCSetFromContext
-	// PG_BOUNCER_MODE's library default is false; this service's RLS test
-	// suite (TestRLS_NoGUCLeakageAcrossPooledConnection) and its
-	// migrations' fail-closed design both depend on transaction-local GUC
-	// binding, so the safe choice has to be the default here, with
-	// PG_BOUNCER_MODE=false available only as a deliberate, explicit
-	// opt-out — see .env.example/values.yaml, which both set it to true
-	// explicitly for exactly this reason.
-	if os.Getenv("PG_BOUNCER_MODE") == "" {
-		pgCfg.PGBouncerMode = true
-	}
+	// PGBouncerMode is forced on by finalizePgConfig (loadConfig refuses
+	// PG_BOUNCER_MODE=false): pgcommon then binds app.tenant_id
+	// transaction-locally on every RunInTx — the fail-closed invariant
+	// TestRLS_NoGUCLeakageAcrossPooledConnection depends on.
 	// pgcommon v1.2.0 retyped Config.Logger against a public domain.Logger
 	// (previously typed against an internal, externally-unimplementable
 	// interface) — slow-query warnings now route through the same
@@ -125,37 +122,47 @@ func run() error {
 	// db.query spans export through the TracerProvider
 	// gincommon.InitTracingFromEnv installed above — same OTLP pipeline as
 	// HTTP spans from ObservabilityMiddlewares.
-	pgCfg.Tracer = postgres.NewOTelTracer(ginCfg.ServiceName)
+	pgCfg.Tracer = observability.NewPgTracer(ginCfg.ServiceName)
 
-	// Migrations MUST run before pgcommon.NewPool below opens the app pool.
-	// This service's own migration creates the runtime group_mapping_app
-	// role from scratch (CREATE ROLE ... IF NOT EXISTS); pgcommon.NewPool
-	// eagerly Pings the pool it opens, so on a genuinely fresh database
-	// opening the app pool first would fail every time — group_mapping_app
-	// wouldn't exist yet for it to authenticate as. Migrations ship
-	// embedded in this binary (internal/adapter/outbound/postgres/
-	// migrations) and run here via platform-pgcommon's migrate.Runner,
-	// matching iam-user-profile's and iam-org-membership's own wiring —
-	// replacing the external golang-migrate CLI step this service
-	// previously required before every deploy. MigrationDSNFromEnv bypasses
-	// PgBouncer (the runner's advisory lock is session-scoped) and should
-	// point at a role with DDL privileges, never the runtime
-	// group_mapping_app role. Concurrent callers (two pods starting during
-	// a rolling deploy) serialize on the advisory lock; the runner's own
-	// 30s lock_timeout keeps a stuck deploy from blocking indefinitely.
-	if migErr := postgres.RunMigrations(baseCtx, postgres.MigrationDSNFromEnv(), logger); migErr != nil {
-		return fmt.Errorf("run migrations: %w", migErr)
+	// Migrations MUST run before pgcommon.NewPool below opens the app pool:
+	// the migration creates the runtime group_mapping_app role if it is
+	// absent (NOLOGIN — its login is provisioned out of band), and
+	// pgcommon.NewPool eagerly Pings the pool it opens, so on a fresh
+	// database the app pool cannot open before the schema and role exist.
+	// Migrations ship embedded in this binary (internal/adapter/outbound/
+	// postgres/migrations) and run here via platform-pgcommon's
+	// migrate.Runner, matching iam-user-profile's and iam-org-membership's
+	// own wiring. MigrationDSNFromEnv bypasses PgBouncer (the runner's
+	// advisory lock is session-scoped) and should point at a role with DDL
+	// privileges, never the runtime group_mapping_app role. Concurrent
+	// callers (two pods starting during a rolling deploy) serialize on the
+	// advisory lock; the runner's own 30s lock_timeout keeps a stuck deploy
+	// from blocking indefinitely.
+	//
+	// RUN_MIGRATIONS=false skips this when a separate migration Job
+	// (MIGRATE_ONLY above, the Helm chart's pre-upgrade hook) owns it.
+	if cfg.RunMigrations {
+		if migErr := postgres.RunMigrations(baseCtx, pgcommon.MigrationDSNFromEnv(), logger); migErr != nil {
+			return fmt.Errorf("run migrations: %w", migErr)
+		}
 	}
 
 	pgPool, err := pgcommon.NewPool(baseCtx, pgCfg)
 	if err != nil {
-		return fmt.Errorf("connect to postgres: %w", err)
+		// On a fresh database this is most often the app role still being
+		// NOLOGIN: the migration creates it without a password, and its
+		// login is provisioned out of band.
+		return fmt.Errorf("connect to postgres (if the role cannot log in, provision it: docs/runbooks.md \"Required before the first release\"): %w", err)
 	}
 	defer func() {
-		// DrainAndClose, not Close: waits for in-flight WithConn/RunInTx
-		// callbacks (an active request's transaction) to finish before
-		// closing the pool, rather than abruptly terminating them. Bounded
-		// so shutdown can't hang forever on a stuck query.
+		// DrainAndClose waits (bounded by drainCtx) for in-flight
+		// Pool.WithConn callbacks, then closes the pool. Repository
+		// transactions go through pgcommon.RunInTx, which pgcommon does not
+		// track, so this does not wait for them: they are bounded instead by
+		// HTTP shutdown finishing first (httpShutdownTimeout > the 15s
+		// request timeout), the SQS consumer's Stop draining its handlers,
+		// and the per-transaction statement_timeout. pgxpool's own Close
+		// then waits for any connection still checked out.
 		drainCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if drainErr := pgPool.DrainAndClose(drainCtx); drainErr != nil {
@@ -163,7 +170,13 @@ func run() error {
 		}
 	}()
 
-	valkeyClient := valkey.NewClient(valkey.ClientConfig{Addr: cfg.ValkeyAddr, Password: cfg.ValkeyPassword})
+	// Refuse to serve on a role RLS does not apply to, or on a schema this
+	// binary was not built against — see postgres.VerifyRuntime.
+	if verifyErr := postgres.VerifyRuntime(baseCtx, pgPool); verifyErr != nil {
+		return verifyErr
+	}
+
+	valkeyClient := valkey.NewClient(valkey.ClientConfig{Addr: cfg.ValkeyAddr, Username: cfg.ValkeyUsername, Password: cfg.ValkeyPassword, TLS: cfg.ValkeyTLS})
 	defer func() {
 		if closeErr := valkeyClient.Close(); closeErr != nil {
 			logger.Error("valkey client close failed", map[string]any{"error": closeErr.Error()})
@@ -176,12 +189,20 @@ func run() error {
 	deptRoleRepo := postgres.NewGroupDeptRoleRepository(pgPool)
 	tenantRoleRepo := postgres.NewGroupTenantRoleRepository(pgPool)
 	deptRepo := postgres.NewGroupDeptRepository(pgPool)
-	processedEvents := postgres.NewProcessedEventsRepository(pgPool)
+	resolver := postgres.NewGroupResolutionRepository(pgPool)
+	// platform-events' inbox: the processed_events dedup ledger for the SQS
+	// consumer (schema applied by postgres.RunMigrations via
+	// inbox.ApplySchema).
+	inboxStore, err := inbox.NewStore(pgPool, consumeradapter.ConsumerName)
+	if err != nil {
+		return fmt.Errorf("inbox store: %w", err)
+	}
 
-	groupMappingService := service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, catalogClient, metrics, logger, tracer)
+	groupMappingService := service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, resolver, cache, catalogClient, metrics, logger, tracer)
+	groupMappingService.SetWriteConcurrency(cfg.WriteConcurrency)
 	offboardingService := service.NewOffboardingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, metrics, logger, tracer)
 
-	router := httpadapter.NewRouter(groupMappingService, pgPool, cache, catalogClient, logger, tracer, ginCfg.BuildVersion, httpadapter.DocsConfig{
+	router := httpadapter.NewRouter(groupMappingService, newDBReadiness(pgPool, metrics), cache, catalogClient, logger, tracer, ginCfg.BuildVersion, httpadapter.DocsConfig{
 		Environment: cfg.Environment,
 		Enabled:     cfg.DocsEnabled,
 		AuthToken:   cfg.DocsAuthToken,
@@ -190,12 +211,29 @@ func run() error {
 		Addr:              ":" + cfg.HTTPPort,
 		Handler:           router.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
+		// ReadTimeout bounds the whole request read, body included —
+		// ReadHeaderTimeout alone lets a client trickle a (<=1 MiB) body
+		// indefinitely, and the 15s TimeoutMiddleware context does not
+		// interrupt a blocked body read.
+		ReadTimeout:  10 * time.Second,
+		WriteTimeout: 30 * time.Second,
+		IdleTimeout:  120 * time.Second,
+	}
+
+	// GM-I1 only, on its own port — see httpadapter.Router.
+	internalServer := &http.Server{
+		Addr:              ":" + cfg.InternalHTTPPort,
+		Handler:           router.InternalHandler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
 
 	metricsMux := http.NewServeMux()
-	metricsMux.Handle("/metrics", promhttp.Handler())
+	// gincommon's registry (gincommon.MetricsRegisterer): http_* plus every
+	// business / events / pgcommon collector registered onto it.
+	metricsMux.Handle("/metrics", observability.MetricsHandler())
 	metricsServer := &http.Server{
 		Addr:              ":" + cfg.MetricsPort,
 		Handler:           metricsMux,
@@ -204,7 +242,29 @@ func run() error {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	offboardingConsumer := consumeradapter.NewOffboardingConsumer(offboardingService, processedEvents, metrics, logger, tracer)
+	offboardingConsumer := consumeradapter.NewOffboardingConsumer(offboardingService, metrics, logger, tracer)
+	if len(cfg.StalePurgeOverrideEventIDs) > 0 {
+		offboardingConsumer.AllowStaleEvents(cfg.StalePurgeOverrideEventIDs)
+		logger.Warn("stale-purge override active", map[string]any{"event_ids": fmt.Sprint(cfg.StalePurgeOverrideEventIDs)})
+	}
+	// Consumed payloads are validated against the embedded schemas
+	// (make extract-schemas) and permanent rejects are forwarded to the
+	// queue's own RedrivePolicy DLQ at once, through platform-events'
+	// DLQPublisher. A queue whose RedrivePolicy cannot be resolved logs a
+	// warning and falls back to SQS redrive (consumer.Pipeline).
+	schemaValidator, err := consumeradapter.NewSchemaValidator()
+	if err != nil {
+		return fmt.Errorf("load consumed event schemas: %w", err)
+	}
+	dlqPublisher, err := events.NewSQSDLQPublisher(events.DLQConfig{
+		Region:       cfg.AWSRegion,
+		EndpointURL:  cfg.AWSEndpointURL,
+		ConsumerName: consumeradapter.ConsumerName,
+		Logger:       logger,
+	})
+	if err != nil {
+		return fmt.Errorf("create DLQ publisher: %w", err)
+	}
 	eventsConsumer, err := events.NewSQSConsumer(events.SQSConfig{
 		QueueURL:    cfg.SQSQueueURL,
 		Region:      cfg.AWSRegion,
@@ -212,8 +272,13 @@ func run() error {
 		MaxMessages: 10,
 		WaitSeconds: 20,
 		Logger:      logger,
-	}, offboardingConsumer.Handle,
-		consumeradapter.Options(getEnvInt("CONSUMER_CONCURRENCY", 4), logger)...,
+	}, offboardingConsumer.Pipeline(baseCtx, consumeradapter.PipelineConfig{
+		Ledger:    inboxStore,
+		Validator: schemaValidator,
+		DLQ:       dlqPublisher,
+		QueueURL:  cfg.SQSQueueURL,
+	}),
+		consumeradapter.Options(cfg.ConsumerConcurrency, logger, metrics)...,
 	)
 	if err != nil {
 		return fmt.Errorf("create events consumer: %w", err)
@@ -225,6 +290,14 @@ func run() error {
 		logger.Info("http server listening", map[string]any{"addr": httpServer.Addr})
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return fmt.Errorf("http server: %w", err)
+		}
+		return nil
+	})
+
+	group.Go(func() error {
+		logger.Info("internal http server listening", map[string]any{"addr": internalServer.Addr})
+		if err := internalServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return fmt.Errorf("internal http server: %w", err)
 		}
 		return nil
 	})
@@ -245,20 +318,26 @@ func run() error {
 	})
 
 	group.Go(func() error {
-		runProcessedEventsCleanup(gctx, processedEvents, cfg.ProcessedEventsCleanupInterval, logger)
+		runProcessedEventsCleanup(gctx, inboxStore, cfg.ProcessedEventsCleanupInterval, logger)
 		return nil
 	})
 
-	group.Go(func() error {
+	group.Go(func() error { //nolint:contextcheck // shutdown deliberately uses a fresh context; see below
 		<-gctx.Done()
 		// Deliberately derived from context.Background(), not gctx: gctx
 		// is already canceled at this point, so shutdown needs its own
 		// bounded deadline rather than inheriting a context that's already
-		// done.
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		// done. httpShutdownTimeout outlasts the 15s request timeout, so an
+		// in-flight request finishes before the pool is drained under it.
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), httpShutdownTimeout)
 		defer cancel()
-		if err := httpServer.Shutdown(shutdownCtx); err != nil { //nolint:contextcheck // see above
-			logger.Error("http server shutdown failed", map[string]any{"error": err.Error()})
+		shutdownErrs := make(chan error, 2)
+		go func() { shutdownErrs <- httpServer.Shutdown(shutdownCtx) }()
+		go func() { shutdownErrs <- internalServer.Shutdown(shutdownCtx) }()
+		for range 2 {
+			if err := <-shutdownErrs; err != nil {
+				logger.Error("http server shutdown failed", map[string]any{"error": err.Error()})
+			}
 		}
 		if err := metricsServer.Shutdown(shutdownCtx); err != nil { //nolint:contextcheck // see above
 			logger.Error("metrics server shutdown failed", map[string]any{"error": err.Error()})
@@ -277,11 +356,49 @@ func run() error {
 // before it becomes eligible for cleanup (LLD EVENTS section: 8 days),
 // matching the SQS DLQ's own message retention so a dedup record never
 // expires while a redelivery could still plausibly arrive. Applied at
-// CleanupExpired time as a batched-delete cutoff against processed_at, not
+// inbox.Store.Prune time as a batched-delete cutoff against processed_at, not
 // stored as a per-row expires_at.
 const processedEventRetention = 8 * 24 * time.Hour
 
-func runProcessedEventsCleanup(ctx context.Context, repo *postgres.ProcessedEventsRepository, interval time.Duration, logger port.Logger) {
+// httpShutdownTimeout bounds graceful HTTP shutdown. It must exceed the
+// router's 15s per-request timeout: shorter, and a slow in-flight request
+// outlived Shutdown, reaching Postgres after the deferred DrainAndClose had
+// closed the pool. The whole shutdown (5s preStop + this + 35s SQS drain +
+// 10s pool drain) stays inside the chart's 80s termination grace period.
+const httpShutdownTimeout = 20 * time.Second
+
+// cleanupStartupJitterMax spreads the first processed_events sweep across
+// replicas that start together (a rollout).
+const cleanupStartupJitterMax = time.Minute
+
+// runProcessedEventsCleanup sweeps expired processed_events rows once
+// shortly after startup and then every interval. The startup sweep matters:
+// with only the ticker, a pod that never lived a full interval (frequent
+// deploys, autoscaler scale-in) never swept at all, and the table grew
+// without bound.
+func runProcessedEventsCleanup(ctx context.Context, store *inbox.Store, interval time.Duration, logger port.Logger) {
+	sweep := func() {
+		deleted, err := store.Prune(ctx, processedEventRetention, 0)
+		if err != nil {
+			if ctx.Err() == nil {
+				logger.Error("processed_events cleanup failed", map[string]any{"error": err.Error()})
+			}
+			return
+		}
+		if deleted > 0 {
+			logger.Info("processed_events cleanup complete", map[string]any{"deleted": deleted})
+		}
+	}
+
+	jitter := time.NewTimer(rand.N(cleanupStartupJitterMax)) //nolint:gosec // scheduling jitter, not security-sensitive
+	defer jitter.Stop()
+	select {
+	case <-ctx.Done():
+		return
+	case <-jitter.C:
+		sweep()
+	}
+
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -289,14 +406,7 @@ func runProcessedEventsCleanup(ctx context.Context, repo *postgres.ProcessedEven
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			deleted, err := repo.CleanupExpired(ctx, processedEventRetention)
-			if err != nil {
-				logger.Error("processed_events cleanup failed", map[string]any{"error": err.Error()})
-				continue
-			}
-			if deleted > 0 {
-				logger.Info("processed_events cleanup complete", map[string]any{"deleted": deleted})
-			}
+			sweep()
 		}
 	}
 }

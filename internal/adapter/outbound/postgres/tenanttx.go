@@ -3,17 +3,13 @@ package postgres
 import (
 	"context"
 	"errors"
-	"strings"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/puddle/v2"
 
-	pgdomain "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/domain"
-	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
+	pgdomain "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/domain"
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
 )
 
@@ -30,6 +26,27 @@ var writeRetryOpts = pgcommon.RetryOptions{
 	JitterFraction: 0.25,
 }
 
+// lockTenantTable serializes full-replacement reconciles of one table for
+// one tenant. SELECT ... FOR UPDATE alone does not: on a tenant with no
+// rows it locks nothing, and under READ COMMITTED a waiter never sees rows
+// a concurrent transaction inserted — two concurrent PUTs would either
+// merge their desired states or fail with a unique violation. The lock is
+// transaction-scoped (released at COMMIT/ROLLBACK), so it is safe under
+// PgBouncer transaction pooling, and it is taken before the current-state
+// read so that read's snapshot sees the previous writer's committed rows.
+func lockTenantTable(ctx context.Context, tx pgcommon.Tx, table string, tenantID uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, table+":"+tenantID.String()); err != nil {
+		// lock_timeout expiring here means another reconcile of the same
+		// tenant+table is in flight — a retryable conflict (409), unlike a
+		// lock wait anywhere else (see wrapConnErr).
+		if pgcommon.IsLockNotAvailable(err) {
+			return domain.WithCause(domain.ErrCodeConflict, "another write to this tenant's mappings is in progress", err)
+		}
+		return fmt.Errorf("lock %s for tenant: %w", table, err)
+	}
+	return nil
+}
+
 // withTenantTx runs fn inside a single PostgreSQL transaction with
 // app.tenant_id bound, transaction-locally, to tenantID via platform-pgcommon's
 // RLS GUC injection (see cmd/group-mapping/main.go's PGBouncerMode:true pool
@@ -38,35 +55,40 @@ var writeRetryOpts = pgcommon.RetryOptions{
 // depends on). This is the ONLY sanctioned way for this codebase's
 // repositories to execute tenant-scoped statements.
 //
-// Contended writes retry via pgcommon.RunInTxWithRetryOpts. Connectivity
-// and resource SQLSTATEs are remapped to domain.ErrDBUnavailable so HTTP
-// never inspects a raw *pgconn.PgError.
-func withTenantTx(ctx context.Context, pool *pgcommon.Pool, tenantID uuid.UUID, fn func(ctx context.Context, tx pgx.Tx) error) error {
+// Contended writes retry via pgcommon.RunInTxWithRetryOpts, which also
+// applies the pool's statement_timeout / lock_timeout to the transaction
+// (pgcommon.Config.StatementTimeout / LockTimeout, SET LOCAL semantics).
+// Failures are classified by wrapConnErr.
+func withTenantTx(ctx context.Context, pool *pgcommon.Pool, tenantID uuid.UUID, fn func(ctx context.Context, tx pgcommon.Tx) error) error {
 	ctx = pgcommon.WithGUCSet(ctx, pgdomain.GUCSet{TenantID: tenantID.String()})
-	return wrapConnErr(pgcommon.RunInTxWithRetryOpts(ctx, pool, pgx.TxOptions{}, writeRetryOpts, fn))
+	return wrapConnErr(pgcommon.RunInTxWithRetryOpts(ctx, pool, pgcommon.TxOptions{}, writeRetryOpts, fn))
 }
 
 // withPool runs fn inside a transaction with no tenant GUC bound. Used by
 // processed_events (RLS-exempt, no tenant_id column) so those statements
 // still go through pgcommon.RunInTx rather than Pool.WithConn, matching
 // iam-realm-provisioner's ProcessedEventsRepository.
-func withPool(ctx context.Context, pool *pgcommon.Pool, fn func(pgx.Tx) error) error {
-	return wrapConnErr(pgcommon.RunInTx(ctx, pool, pgx.TxOptions{}, func(_ context.Context, tx pgx.Tx) error {
+func withPool(ctx context.Context, pool *pgcommon.Pool, fn func(pgcommon.Tx) error) error {
+	return wrapConnErr(pgcommon.RunInTx(ctx, pool, pgcommon.TxOptions{}, func(_ context.Context, tx pgcommon.Tx) error {
 		return fn(tx)
 	}))
 }
 
-// wrapConnErr converts Postgres connectivity/resource failures into
-// domain.ErrDBUnavailable (HTTP 503) so handlers never inspect a raw
-// *pgconn.PgError. SQL-protocol errors that are not connectivity/resource
-// classes pass through unchanged — matching iam-realm-provisioner.
+// wrapConnErr converts Postgres failures into domain errors so handlers
+// never inspect a raw driver error. Every classification is pgcommon's
+// (pgcommon.Is*): this service never imports pgx / pgconn / pgerrcode.
 //
-// SQLSTATE class 08 (connection exception), 53 (insufficient resources),
-// 57 (operator intervention) and 58 (system error) are remapped here.
-// puddle.ErrClosedPool (surfaced by pgxpool on a closed pool —
-// pgcommon's own ErrPoolClosed wraps the same underlying value but is
-// unexported outside that module) is the other positively-identifiable
-// connectivity failure.
+//   - 23505 unique_violation → 409 mapping_conflict: lockTenantTable makes it
+//     unreachable for concurrent PUTs, so one here is a genuinely
+//     conflicting write.
+//   - 40P01 deadlock / 40001 serialization failure → 409 mapping_conflict:
+//     reaching here, RunInTxWithRetryOpts already exhausted its attempts.
+//   - 57014 query_canceled (statement_timeout) or the request deadline →
+//     503 request_timeout: a slow request, not an outage.
+//   - classes 08 / 53 / 57 (except 57014) / 58, a 55P03 lock wait OTHER than
+//     the reconcile lock (lockTenantTable maps its own to 409 — e.g. a read
+//     stuck behind a migration's ACCESS EXCLUSIVE lock), or a closed pool →
+//     503 db_unavailable.
 //
 // Everything else — including a plain Go error a callback returns for its
 // own business reasons — passes through unchanged. Defaulting the
@@ -80,33 +102,76 @@ func wrapConnErr(err error) error {
 	if errors.As(err, &de) {
 		return err
 	}
-	if pgcommon.IsConnectionException(err) || pgcommon.IsInsufficientResources(err) || isOperatorOrSystemErrorSQLState(err) || errors.Is(err, puddle.ErrClosedPool) {
-		return domain.NewError(domain.ErrCodeDBUnavailable, "database unavailable")
+	switch {
+	case pgcommon.IsUniqueViolation(err):
+		return domain.WithCause(domain.ErrCodeConflict, "conflicting concurrent write", err)
+	case pgcommon.IsDeadlock(err) || pgcommon.IsSerializationFailure(err):
+		return domain.WithCause(domain.ErrCodeConflict, "concurrent writes kept conflicting", err)
+	case pgcommon.IsQueryCanceled(err) || errors.Is(err, context.DeadlineExceeded):
+		return domain.WithCause(domain.ErrCodeTimeout, "request timed out", err)
+	case pgcommon.IsConnectionException(err), pgcommon.IsInsufficientResources(err),
+		pgcommon.IsOperatorIntervention(err), pgcommon.IsSystemError(err),
+		pgcommon.IsLockNotAvailable(err), pgcommon.IsPoolClosed(err):
+		return domain.WithCause(domain.ErrCodeDBUnavailable, "database unavailable", err)
 	}
 	return err
 }
 
-// isOperatorOrSystemErrorSQLState reports whether err is a Postgres error in
-// SQLSTATE class 57 (operator intervention) or 58 (system error), other than
-// query_canceled (57014). pgcommon v1.3.0 has dedicated helpers for classes
-// 08/53 but not these two, so this inspects the structured
-// *pgconn.PgError.Code directly — matching pgcommon.IsPgError's own doc
-// recommendation — rather than substring-matching the formatted error text,
-// which would also match an unrelated PgError whose server-supplied Message
-// happens to mention "SQLSTATE 57" or "SQLSTATE 58".
-//
-// query_canceled is excluded deliberately: it is what Postgres reports when
-// PG_STATEMENT_TIMEOUT (dsn.go) cancels an otherwise-healthy query. That is
-// a slow-query signal, not a connectivity/resource failure, and remapping
-// it to db_unavailable would make an ordinary timeout indistinguishable
-// from a real outage in monitoring/alerting.
-func isOperatorOrSystemErrorSQLState(err error) bool {
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) {
-		return false
+// storedGroupKeysSQL holds one fixed query per mapping table, so no table
+// name is ever interpolated into SQL.
+var storedGroupKeysSQL = map[string]string{
+	"group_dept_role_mappings":   `SELECT id, group_key FROM group_dept_role_mappings WHERE tenant_id = $1`,
+	"group_tenant_role_mappings": `SELECT id, group_key FROM group_tenant_role_mappings WHERE tenant_id = $1`,
+	"group_dept_mappings":        `SELECT id, group_key FROM group_dept_mappings WHERE tenant_id = $1`,
+}
+
+// storedGroupKeys returns each row's stored group_key for tenantID in table
+// (a fixed, package-internal table name). Reconcile recomputes keys from
+// names with the current domain.GroupKey; comparing against what is stored
+// lets a retained row whose key would now fold differently (a
+// golang.org/x/text Unicode-table change) be rewritten by the UPDATE pass,
+// instead of silently no longer matching GM-I1 lookups.
+func storedGroupKeys(ctx context.Context, tx pgcommon.Tx, table string, tenantID uuid.UUID) (map[uuid.UUID]string, error) {
+	query, ok := storedGroupKeysSQL[table]
+	if !ok {
+		return nil, fmt.Errorf("stored group keys: unknown table %q", table)
 	}
-	if pgErr.Code == pgerrcode.QueryCanceled {
-		return false
+	rows, err := tx.Query(ctx, query, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("read stored group keys: %w", err)
 	}
-	return strings.HasPrefix(pgErr.Code, "57") || strings.HasPrefix(pgErr.Code, "58")
+	defer rows.Close()
+	keys := make(map[uuid.UUID]string)
+	for rows.Next() {
+		var id uuid.UUID
+		var key string
+		if err := rows.Scan(&id, &key); err != nil {
+			return nil, fmt.Errorf("scan stored group key: %w", err)
+		}
+		keys[id] = key
+	}
+	return keys, rows.Err()
+}
+
+// preferRequestedSpelling stably moves current rows whose stored name
+// exactly matches a desired row's name to the front. domain.Reconcile (and
+// each repository's currentByKey) keeps the first of several rows sharing a
+// key, so when a Unicode-table change makes two stored rows fold together,
+// the survivor is the one the request actually names — not merely the
+// oldest.
+func preferRequestedSpelling[T any](current, desired []T, name func(T) string) []T {
+	wanted := make(map[string]struct{}, len(desired))
+	for _, d := range desired {
+		wanted[name(d)] = struct{}{}
+	}
+	out := make([]T, 0, len(current))
+	var rest []T
+	for _, c := range current {
+		if _, ok := wanted[name(c)]; ok {
+			out = append(out, c)
+		} else {
+			rest = append(rest, c)
+		}
+	}
+	return append(out, rest...)
 }

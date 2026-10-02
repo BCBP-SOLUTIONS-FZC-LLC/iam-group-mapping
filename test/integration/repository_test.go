@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/inbox"
 	"sort"
 	"testing"
 	"time"
@@ -43,7 +44,7 @@ func TestGroupDeptRoleRepository_FullReplacementReconcile(t *testing.T) {
 
 	// Seed A, B, C. GDRM-1: at most one role per group, no department
 	// component on this table at all (LLD §4.2.1).
-	seeded, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
+	seeded, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "A", RoleCode: domain.Preparator},
 		{KeycloakGroupName: "B", RoleCode: domain.Reviewer},
 		{KeycloakGroupName: "C", RoleCode: domain.Approver},
@@ -60,7 +61,7 @@ func TestGroupDeptRoleRepository_FullReplacementReconcile(t *testing.T) {
 	}
 
 	// Reconcile to A, C, D: retain A, retain C, insert D, delete B.
-	result, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
+	result, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "A", RoleCode: domain.Preparator},
 		{KeycloakGroupName: "C", RoleCode: domain.Approver},
 		{KeycloakGroupName: "D", RoleCode: domain.Reviewer},
@@ -105,7 +106,7 @@ func TestGroupDeptRoleRepository_ReplaceMappings_UpdatesRoleCodeForRetainedGroup
 	ctx := context.Background()
 	tenantID := uuid.New()
 
-	seeded, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
+	seeded, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "senior-engineers", RoleCode: domain.Reviewer},
 	})
 	if err != nil {
@@ -113,7 +114,7 @@ func TestGroupDeptRoleRepository_ReplaceMappings_UpdatesRoleCodeForRetainedGroup
 	}
 	originalID := seeded[0].ID
 
-	result, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
+	result, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "senior-engineers", RoleCode: domain.Approver},
 	})
 	if err != nil {
@@ -150,12 +151,12 @@ func TestGroupDeptRoleRepository_ReplaceMappings_IsIdempotent(t *testing.T) {
 		{KeycloakGroupName: "reviewers", RoleCode: domain.Reviewer},
 	}
 
-	first, err := repo.ReplaceMappings(ctx, tenantID, desired)
+	first, _, err := repo.ReplaceMappings(ctx, tenantID, desired)
 	if err != nil {
 		t.Fatalf("first replace: %v", err)
 	}
 
-	second, err := repo.ReplaceMappings(ctx, tenantID, desired)
+	second, _, err := repo.ReplaceMappings(ctx, tenantID, desired)
 	if err != nil {
 		t.Fatalf("second replace: %v", err)
 	}
@@ -179,7 +180,7 @@ func TestGroupDeptRoleRepository_ResolveGroups_CaseInsensitive(t *testing.T) {
 	ctx := context.Background()
 	tenantID := uuid.New()
 
-	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
+	if _, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "Senior-Engineers", RoleCode: domain.Reviewer},
 		{KeycloakGroupName: "junior-engineers", RoleCode: domain.Preparator},
 	}); err != nil {
@@ -200,7 +201,7 @@ func TestGroupDeptRoleRepository_DeleteTenantMappings(t *testing.T) {
 	ctx := context.Background()
 	tenantID := uuid.New()
 
-	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
+	if _, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "a", RoleCode: domain.Preparator},
 		{KeycloakGroupName: "b", RoleCode: domain.Reviewer},
 	}); err != nil {
@@ -254,7 +255,7 @@ func TestGroupDeptRoleRepository_ResolveGroups_PermissionDeniedError(t *testing.
 func TestGroupDeptRoleRepository_ReplaceMappings_LockQuery_PermissionDeniedError(t *testing.T) {
 	repo := postgres.NewGroupDeptRoleRepository(pgPool)
 	withRevokedPrivilege(t, "group_dept_role_mappings", "SELECT", func() {
-		if _, err := repo.ReplaceMappings(context.Background(), uuid.New(), []domain.GroupDeptRoleMapping{
+		if _, _, err := repo.ReplaceMappings(context.Background(), uuid.New(), []domain.GroupDeptRoleMapping{
 			{KeycloakGroupName: "x", RoleCode: domain.Reviewer},
 		}); err == nil {
 			t.Fatal("expected a permission-denied error")
@@ -281,14 +282,14 @@ func TestGroupDeptRoleRepository_ReplaceMappings_InternalDelete_PermissionDenied
 	// internal DELETE — unlike the lock/reselect SELECTs, whose errors
 	// pgx v5 always defers to rows.Err() on the first Next() call instead
 	// of returning them from Query() itself.
-	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
+	if _, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "will-be-deleted", RoleCode: domain.Reviewer},
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
 	withRevokedPrivilege(t, "group_dept_role_mappings", "DELETE", func() {
-		_, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
+		_, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
 			{KeycloakGroupName: "replacement", RoleCode: domain.Reviewer},
 		})
 		if err == nil {
@@ -307,7 +308,7 @@ func TestGroupDeptRoleRepository_ReplaceMappings_DuplicateNaturalKeyInDesired_Re
 	// current, not against itself, so both are queued for insert and the
 	// second INSERT collides with UNIQUE(tenant_id, keycloak_group_name) —
 	// a real, reachable error path for a malformed request body.
-	_, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
+	_, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "dup", RoleCode: domain.Reviewer},
 		{KeycloakGroupName: "dup", RoleCode: domain.Reviewer},
 	})
@@ -321,13 +322,13 @@ func TestGroupTenantRoleRepository_FullReplacementReconcile(t *testing.T) {
 	ctx := context.Background()
 	tenantID := uuid.New()
 
-	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
+	if _, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
 		{KeycloakGroupName: "tender-admins", RoleCode: domain.TenderAdmin},
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
-	result, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
+	result, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
 		{KeycloakGroupName: "owners", RoleCode: domain.TenantOwner},
 	})
 	if err != nil {
@@ -348,7 +349,7 @@ func TestGroupTenantRoleRepository_ReplaceMappings_UpdatesRoleCodeForRetainedGro
 	ctx := context.Background()
 	tenantID := uuid.New()
 
-	seeded, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
+	seeded, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
 		{KeycloakGroupName: "leadership", RoleCode: domain.TenantAdmin},
 	})
 	if err != nil {
@@ -356,7 +357,7 @@ func TestGroupTenantRoleRepository_ReplaceMappings_UpdatesRoleCodeForRetainedGro
 	}
 	originalID := seeded[0].ID
 
-	result, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
+	result, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
 		{KeycloakGroupName: "leadership", RoleCode: domain.TenantOwner},
 	})
 	if err != nil {
@@ -386,7 +387,7 @@ func TestGroupTenantRoleRepository_ResolveGroups_CaseInsensitive(t *testing.T) {
 	ctx := context.Background()
 	tenantID := uuid.New()
 
-	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
+	if _, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
 		{KeycloakGroupName: "Owners-Group", RoleCode: domain.TenantOwner},
 		{KeycloakGroupName: "admins-group", RoleCode: domain.TenantAdmin},
 	}); err != nil {
@@ -407,7 +408,7 @@ func TestGroupTenantRoleRepository_DeleteTenantMappings(t *testing.T) {
 	ctx := context.Background()
 	tenantID := uuid.New()
 
-	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
+	if _, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
 		{KeycloakGroupName: "a", RoleCode: domain.TenantAdmin},
 		{KeycloakGroupName: "b", RoleCode: domain.TenderAdmin},
 	}); err != nil {
@@ -450,7 +451,7 @@ func TestGroupTenantRoleRepository_ReplaceMappings_DuplicateNaturalKeyInDesired_
 	// itself, so both are queued for insert and the second INSERT collides
 	// with UNIQUE(tenant_id, keycloak_group_name) — a real, reachable error
 	// path for a malformed request body.
-	_, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
+	_, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
 		{KeycloakGroupName: "dup", RoleCode: domain.TenantAdmin},
 		{KeycloakGroupName: "dup", RoleCode: domain.TenantAdmin},
 	})
@@ -480,7 +481,7 @@ func TestGroupTenantRoleRepository_ResolveGroups_PermissionDeniedError(t *testin
 func TestGroupTenantRoleRepository_ReplaceMappings_LockQuery_PermissionDeniedError(t *testing.T) {
 	repo := postgres.NewGroupTenantRoleRepository(pgPool)
 	withRevokedPrivilege(t, "group_tenant_role_mappings", "SELECT", func() {
-		if _, err := repo.ReplaceMappings(context.Background(), uuid.New(), []domain.GroupTenantRoleMapping{
+		if _, _, err := repo.ReplaceMappings(context.Background(), uuid.New(), []domain.GroupTenantRoleMapping{
 			{KeycloakGroupName: "x", RoleCode: domain.TenantAdmin},
 		}); err == nil {
 			t.Fatal("expected a permission-denied error")
@@ -502,14 +503,14 @@ func TestGroupTenantRoleRepository_ReplaceMappings_InternalDelete_PermissionDeni
 	ctx := context.Background()
 	tenantID := uuid.New()
 
-	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
+	if _, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
 		{KeycloakGroupName: "will-be-deleted", RoleCode: domain.TenantAdmin},
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
 	withRevokedPrivilege(t, "group_tenant_role_mappings", "DELETE", func() {
-		_, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
+		_, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
 			{KeycloakGroupName: "replacement", RoleCode: domain.TenantAdmin},
 		})
 		if err == nil {
@@ -524,7 +525,7 @@ func TestGroupDeptRepository_FullReplacementReconcile(t *testing.T) {
 	tenantID := uuid.New()
 	financeID := uuid.New()
 
-	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
+	if _, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
 		{KeycloakGroupName: "finance-team", DepartmentID: financeID},
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
@@ -546,11 +547,11 @@ func TestGroupDeptRepository_ReplaceMappings_IsIdempotent(t *testing.T) {
 
 	desired := []domain.GroupDeptMapping{{KeycloakGroupName: "finance-team", DepartmentID: uuid.New()}}
 
-	first, err := repo.ReplaceMappings(ctx, tenantID, desired)
+	first, _, err := repo.ReplaceMappings(ctx, tenantID, desired)
 	if err != nil {
 		t.Fatalf("first replace: %v", err)
 	}
-	second, err := repo.ReplaceMappings(ctx, tenantID, desired)
+	second, _, err := repo.ReplaceMappings(ctx, tenantID, desired)
 	if err != nil {
 		t.Fatalf("second replace: %v", err)
 	}
@@ -565,14 +566,14 @@ func TestGroupDeptRepository_ReplaceMappings_ReconcileDeletesStaleRows(t *testin
 	tenantID := uuid.New()
 	financeID, engineeringID := uuid.New(), uuid.New()
 
-	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
+	if _, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
 		{KeycloakGroupName: "finance-team", DepartmentID: financeID},
 		{KeycloakGroupName: "eng-team", DepartmentID: engineeringID},
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
-	result, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
+	result, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
 		{KeycloakGroupName: "eng-team", DepartmentID: engineeringID},
 	})
 	if err != nil {
@@ -588,7 +589,7 @@ func TestGroupDeptRepository_ResolveGroups_CaseInsensitive(t *testing.T) {
 	ctx := context.Background()
 	tenantID := uuid.New()
 
-	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
+	if _, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
 		{KeycloakGroupName: "Finance-Team", DepartmentID: uuid.New()},
 		{KeycloakGroupName: "eng-team", DepartmentID: uuid.New()},
 	}); err != nil {
@@ -609,7 +610,7 @@ func TestGroupDeptRepository_DeleteTenantMappings(t *testing.T) {
 	ctx := context.Background()
 	tenantID := uuid.New()
 
-	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
+	if _, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
 		{KeycloakGroupName: "a", DepartmentID: uuid.New()},
 		{KeycloakGroupName: "b", DepartmentID: uuid.New()},
 	}); err != nil {
@@ -647,7 +648,7 @@ func TestGroupDeptRepository_ReplaceMappings_DuplicateNaturalKeyInDesired_Return
 	tenantID := uuid.New()
 	financeID := uuid.New()
 
-	_, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
+	_, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
 		{KeycloakGroupName: "dup", DepartmentID: financeID},
 		{KeycloakGroupName: "dup", DepartmentID: financeID},
 	})
@@ -677,7 +678,7 @@ func TestGroupDeptRepository_ResolveGroups_PermissionDeniedError(t *testing.T) {
 func TestGroupDeptRepository_ReplaceMappings_LockQuery_PermissionDeniedError(t *testing.T) {
 	repo := postgres.NewGroupDeptRepository(pgPool)
 	withRevokedPrivilege(t, "group_dept_mappings", "SELECT", func() {
-		if _, err := repo.ReplaceMappings(context.Background(), uuid.New(), []domain.GroupDeptMapping{
+		if _, _, err := repo.ReplaceMappings(context.Background(), uuid.New(), []domain.GroupDeptMapping{
 			{KeycloakGroupName: "x", DepartmentID: uuid.New()},
 		}); err == nil {
 			t.Fatal("expected a permission-denied error")
@@ -699,14 +700,14 @@ func TestGroupDeptRepository_ReplaceMappings_InternalDelete_PermissionDeniedErro
 	ctx := context.Background()
 	tenantID := uuid.New()
 
-	if _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
+	if _, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
 		{KeycloakGroupName: "will-be-deleted", DepartmentID: uuid.New()},
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
 	withRevokedPrivilege(t, "group_dept_mappings", "DELETE", func() {
-		_, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
+		_, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupDeptMapping{
 			{KeycloakGroupName: "replacement", DepartmentID: uuid.New()},
 		})
 		if err == nil {
@@ -715,136 +716,46 @@ func TestGroupDeptRepository_ReplaceMappings_InternalDelete_PermissionDeniedErro
 	})
 }
 
-func TestProcessedEventsRepository_IdempotencyLifecycle(t *testing.T) {
-	repo := postgres.NewProcessedEventsRepository(pgPool)
+// TestInboxStore_AsAppRole exercises platform-events' inbox ledger (the
+// processed_events dedup store this service's consumer uses) on the real
+// RLS-restricted app-role pool — proving 0001_init's grants on the
+// inbox-owned table — including retention pruning.
+func TestInboxStore_AsAppRole(t *testing.T) {
 	ctx := context.Background()
+	store, err := inbox.NewStore(pgPool, "offboarding_consumer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := inbox.NewStore(pgPool, "another_consumer")
+	if err != nil {
+		t.Fatal(err)
+	}
 	eventID := uuid.New()
 
-	processed, err := repo.IsProcessed(ctx, eventID)
-	if err != nil {
-		t.Fatalf("is processed: %v", err)
+	if seen, isErr := store.IsProcessed(ctx, eventID); isErr != nil || seen {
+		t.Fatalf("new event: seen=%v err=%v", seen, isErr)
 	}
-	if processed {
-		t.Fatal("expected new event to be unprocessed")
-	}
-
-	if markErr := repo.MarkProcessed(ctx, eventID); markErr != nil {
-		t.Fatalf("mark processed: %v", markErr)
-	}
-	// Marking twice must not error (ON CONFLICT DO NOTHING against the
-	// (event_id, consumer) primary key).
-	if markErr := repo.MarkProcessed(ctx, eventID); markErr != nil {
-		t.Fatalf("mark processed twice: %v", markErr)
-	}
-
-	processed, err = repo.IsProcessed(ctx, eventID)
-	if err != nil {
-		t.Fatalf("is processed after mark: %v", err)
-	}
-	if !processed {
-		t.Fatal("expected event to be processed after MarkProcessed")
-	}
-}
-
-func TestProcessedEventsRepository_IsProcessed_PermissionDeniedError(t *testing.T) {
-	// pgPool (group_mapping_app), not adminDB (superuser) — a superuser
-	// connection would never see the revoked grant take effect.
-	repo := postgres.NewProcessedEventsRepository(pgPool)
-	withRevokedPrivilege(t, "processed_events", "SELECT", func() {
-		if _, err := repo.IsProcessed(context.Background(), uuid.New()); err == nil {
-			t.Fatal("expected a permission-denied error")
+	for i := range 2 { // marking twice is a no-op
+		if markErr := store.MarkProcessed(ctx, eventID); markErr != nil {
+			t.Fatalf("mark %d: %v", i+1, markErr)
 		}
-	})
-}
-
-func TestProcessedEventsRepository_MarkProcessed_PermissionDeniedError(t *testing.T) {
-	repo := postgres.NewProcessedEventsRepository(pgPool)
-	withRevokedPrivilege(t, "processed_events", "INSERT", func() {
-		if err := repo.MarkProcessed(context.Background(), uuid.New()); err == nil {
-			t.Fatal("expected a permission-denied error")
-		}
-	})
-}
-
-func TestProcessedEventsRepository_CleanupExpired_PermissionDeniedError(t *testing.T) {
-	repo := postgres.NewProcessedEventsRepository(pgPool)
-	withRevokedPrivilege(t, "processed_events", "DELETE", func() {
-		if _, err := repo.CleanupExpired(context.Background(), 24*time.Hour); err == nil {
-			t.Fatal("expected a permission-denied error")
-		}
-	})
-}
-
-func TestProcessedEventsRepository_CleanupExpired(t *testing.T) {
-	repo := postgres.NewProcessedEventsRepository(pgPool)
-	ctx := context.Background()
-
-	// CleanupExpired now prunes by batched-delete against processed_at (no
-	// per-row expires_at anymore — MarkProcessed always stamps now()), so
-	// to exercise "already past retention" without waiting out a real TTL,
-	// backdate the row directly as the admin role (RLS-exempt, and this
-	// table carries no RLS policy anyway — see migrations/0006).
-	expired := uuid.New()
-	if err := repo.MarkProcessed(ctx, expired); err != nil {
-		t.Fatalf("mark expired: %v", err)
 	}
-	if err := testutil.Exec(ctx, adminDB, `UPDATE processed_events SET processed_at = now() - interval '2 days' WHERE event_id = $1`, expired); err != nil {
-		t.Fatalf("backdate expired row: %v", err)
+	if seen, _ := store.IsProcessed(ctx, eventID); !seen {
+		t.Fatal("expected the event to be recorded")
+	}
+	if seen, _ := other.IsProcessed(ctx, eventID); seen {
+		t.Fatal("consumers must dedup independently")
 	}
 
-	notExpired := uuid.New()
-	if err := repo.MarkProcessed(ctx, notExpired); err != nil {
-		t.Fatalf("mark not-yet-expired: %v", err)
+	// Retention: age the row past 8 days (as the superuser), prune as the app role.
+	if execErr := testutil.Exec(ctx, adminDB, `UPDATE processed_events SET processed_at = now() - interval '9 days' WHERE event_id = $1`, eventID); execErr != nil {
+		t.Fatal(execErr)
 	}
-
-	deleted, err := repo.CleanupExpired(ctx, 24*time.Hour)
-	if err != nil {
-		t.Fatalf("cleanup: %v", err)
+	deleted, err := store.Prune(ctx, 8*24*time.Hour, 0)
+	if err != nil || deleted < 1 {
+		t.Fatalf("prune: deleted=%d err=%v", deleted, err)
 	}
-	if deleted < 1 {
-		t.Fatalf("expected at least 1 row deleted, got %d", deleted)
-	}
-
-	if processed, err := repo.IsProcessed(ctx, expired); err != nil || processed {
-		t.Fatalf("expected the expired event to have been cleaned up, got processed=%v err=%v", processed, err)
-	}
-	if processed, err := repo.IsProcessed(ctx, notExpired); err != nil || !processed {
-		t.Fatalf("expected the not-yet-expired event to remain, got processed=%v err=%v", processed, err)
-	}
-}
-
-// TestProcessedEventsRepository_CleanupExpired_HonorsSubDayPrecision guards
-// against retention being floored to whole-day granularity: previously a
-// sub-day retention (e.g. 90 minutes) deleted nothing until a full day had
-// passed, silently more lenient than requested.
-func TestProcessedEventsRepository_CleanupExpired_HonorsSubDayPrecision(t *testing.T) {
-	repo := postgres.NewProcessedEventsRepository(pgPool)
-	ctx := context.Background()
-
-	pastRetention := uuid.New()
-	if err := repo.MarkProcessed(ctx, pastRetention); err != nil {
-		t.Fatalf("mark past-retention: %v", err)
-	}
-	if err := testutil.Exec(ctx, adminDB, `UPDATE processed_events SET processed_at = now() - interval '100 minutes' WHERE event_id = $1`, pastRetention); err != nil {
-		t.Fatalf("backdate past-retention row: %v", err)
-	}
-
-	withinRetention := uuid.New()
-	if err := repo.MarkProcessed(ctx, withinRetention); err != nil {
-		t.Fatalf("mark within-retention: %v", err)
-	}
-	if err := testutil.Exec(ctx, adminDB, `UPDATE processed_events SET processed_at = now() - interval '80 minutes' WHERE event_id = $1`, withinRetention); err != nil {
-		t.Fatalf("backdate within-retention row: %v", err)
-	}
-
-	if _, err := repo.CleanupExpired(ctx, 90*time.Minute); err != nil {
-		t.Fatalf("cleanup: %v", err)
-	}
-
-	if processed, err := repo.IsProcessed(ctx, pastRetention); err != nil || processed {
-		t.Fatalf("expected the 100-minute-old event (past a 90-minute retention) to be cleaned up, got processed=%v err=%v", processed, err)
-	}
-	if processed, err := repo.IsProcessed(ctx, withinRetention); err != nil || !processed {
-		t.Fatalf("expected the 80-minute-old event (within a 90-minute retention) to remain, got processed=%v err=%v", processed, err)
+	if seen, _ := store.IsProcessed(ctx, eventID); seen {
+		t.Fatal("expected the expired record pruned")
 	}
 }

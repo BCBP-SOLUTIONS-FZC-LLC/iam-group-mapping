@@ -7,7 +7,6 @@
       "Action": [
         "sqs:ReceiveMessage",
         "sqs:DeleteMessage",
-        "sqs:GetQueueAttributes",
         "sqs:ChangeMessageVisibility"
       ],
       "Resource": [
@@ -15,13 +14,25 @@
       ]
     },
     {
-      "Sid": "CloudWatchLogs",
+      "Sid": "ResolveTenantLifecycleDLQ",
       "Effect": "Allow",
       "Action": [
-        "logs:CreateLogStream",
-        "logs:PutLogEvents"
+        "sqs:GetQueueAttributes"
       ],
-      "Resource": "arn:aws:logs:${aws_region}:${aws_account_id}:log-group:/aws/eks/*:*"
+      "Resource": [
+        "${tenant_lifecycle_groupmap_queue_arn}"
+      ]
+    },
+    {
+      "Sid": "ForwardPermanentRejectsToDLQ",
+      "Effect": "Allow",
+      "Action": [
+        "sqs:GetQueueUrl",
+        "sqs:SendMessage"
+      ],
+      "Resource": [
+        "${tenant_lifecycle_groupmap_dlq_arn}"
+      ]
     }
   ]
 }

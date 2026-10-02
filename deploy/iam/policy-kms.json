@@ -1,0 +1,21 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "UseTenantLifecycleQueueCMK",
+      "Effect": "Allow",
+      "Action": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "Resource": [
+        "${tenant_lifecycle_groupmap_queue_kms_key_arn}"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "kms:ViaService": "sqs.${aws_region}.amazonaws.com"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,178 @@
+{{- /*
+Schema migrations as a Helm pre-install/pre-upgrade hook.
+
+The same image runs with MIGRATE_ONLY=true: it applies the embedded
+migrations (internal/adapter/outbound/postgres/migrations, via
+platform-pgcommon's migrate.Runner) against MIGRATION_DATABASE_URL and exits
+0, or non-zero on failure — which fails the helm install/upgrade before any
+app pod is rolled. The app pods run with RUN_MIGRATIONS=false.
+
+Hook ordering (lower weight first; Helm waits for each before the next):
+  -10  ServiceAccount, Secret (chart-managed DSN only), NetworkPolicy
+    0  Job
+Everything below is a hook, not a release resource, because on a first
+install release resources are only created AFTER pre-install hooks finish —
+a Job referencing the chart's own Secret/ServiceAccount would never start.
+All four are deleted once the hook succeeds (before-hook-creation also
+clears a leftover from a previously failed run); the chart-managed DSN
+Secret is additionally deleted when the hook FAILS (hook-failed), so the
+DDL-role DSN never lingers in the namespace. Production (strictProduction)
+uses migration.existingSecret instead, which the chart never creates or
+deletes.
+*/ -}}
+{{- if .Values.migration.enabled }}
+{{- if and (not .Values.migration.existingSecret) (not .Values.migration.databaseURL) }}
+{{- fail "migration.enabled is true but neither migration.existingSecret nor migration.databaseURL is set. Provide the DDL-role DSN (bypassing PgBouncer), or set migration.enabled=false to fall back to in-process migrations." }}
+{{- end }}
+{{- $hookAnnotations := dict "helm.sh/hook" "pre-install,pre-upgrade" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" }}
+{{- /*
+The chart-managed DSN Secret also carries hook-failed: whichever way the hook
+phase ends, the DDL-role DSN is removed. The Job deliberately does NOT: a
+failed Job (and its pod) is kept until the next install/upgrade replaces it
+(before-hook-creation), so `kubectl logs job/<fullname>-migrate` still shows
+why the migration failed — the pod's logs do not need the Secret to exist.
+*/ -}}
+{{- $secretHookAnnotations := dict "helm.sh/hook" "pre-install,pre-upgrade" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded,hook-failed" }}
+{{- if and .Values.serviceAccount.create (not .Values.migration.serviceAccountName) }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "group-mapping.migrationServiceAccountName" . }}
+  labels:
+    {{- include "group-mapping.migrationLabels" . | nindent 4 }}
+  annotations:
+    {{- toYaml $hookAnnotations | nindent 4 }}
+    helm.sh/hook-weight: "-10"
+# No IRSA annotation: migrations talk to Postgres only, never AWS.
+automountServiceAccountToken: false
+---
+{{- end }}
+{{- if not .Values.migration.existingSecret }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "group-mapping.migrationSecretName" . }}
+  labels:
+    {{- include "group-mapping.migrationLabels" . | nindent 4 }}
+  annotations:
+    {{- toYaml $secretHookAnnotations | nindent 4 }}
+    helm.sh/hook-weight: "-10"
+type: Opaque
+stringData:
+  {{ .Values.migration.secretKey }}: {{ .Values.migration.databaseURL | quote }}
+---
+{{- end }}
+{{- if .Values.networkPolicy.enabled }}
+# The app NetworkPolicy does not select the Job pod (different labels, see
+# _helpers.tpl), so under a namespace default-deny the Job needs its own —
+# as a hook, since a release-resource policy would not exist yet on install.
+# Ingress: none. Egress: DNS + Postgres only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "group-mapping.fullname" . }}-migrate
+  labels:
+    {{- include "group-mapping.migrationLabels" . | nindent 4 }}
+  annotations:
+    {{- toYaml $hookAnnotations | nindent 4 }}
+    helm.sh/hook-weight: "-10"
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "group-mapping.migrationSelectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+      {{- with .Values.networkPolicy.egress.dns.to }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    - ports:
+        - port: {{ .Values.networkPolicy.egress.postgres.port }}
+          protocol: TCP
+      {{- with .Values.networkPolicy.egress.postgres.to }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+{{- end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "group-mapping.fullname" . }}-migrate
+  labels:
+    {{- include "group-mapping.migrationLabels" . | nindent 4 }}
+  annotations:
+    {{- toYaml $hookAnnotations | nindent 4 }}
+    helm.sh/hook-weight: "0"
+spec:
+  backoffLimit: {{ .Values.migration.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migration.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "group-mapping.migrationSelectorLabels" . | nindent 8 }}
+      annotations:
+        # Istio: let the Job complete — a sidecar would otherwise keep the
+        # pod Running forever after the migrator exits.
+        sidecar.istio.io/inject: "false"
+    spec:
+      restartPolicy: Never
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "group-mapping.migrationServiceAccountName" . }}
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: migrate
+          image: {{ include "group-mapping.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            # Same non-secret env as the app (ENVIRONMENT, APP_NAME, the
+            # production startup guards…), minus every app credential.
+            # PG_STATEMENT_TIMEOUT / PG_LOCK_TIMEOUT arrive here too but are
+            # NOT applied to migrations (the runner no longer inherits them);
+            # a long DDL is bounded by migration.activeDeadlineSeconds.
+            # The migration creates group_mapping_app NOLOGIN without a
+            # password — infra sets LOGIN PASSWORD out of band (NOTES.txt,
+            # docs/runbooks.md "Deploy and rollback").
+            {{- range $key, $val := .Values.env }}
+            - name: {{ $key }}
+              value: {{ $val | quote }}
+            {{- end }}
+            - name: MIGRATE_ONLY
+              value: "true"
+            - name: MIGRATION_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "group-mapping.migrationSecretName" . }}
+                  key: {{ .Values.migration.secretKey }}
+          resources:
+            {{- toYaml .Values.migration.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

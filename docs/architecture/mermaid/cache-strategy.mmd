@@ -6,45 +6,49 @@ flowchart TD
 
     subgraph adminreads["GM-1 / GM-3 / GM-6 — Tenant-Admin Reads  (GET .../department-roles, .../departments, .../tenant-roles)"]
         A1(["RBAC-checked caller"]) --> A2{"gm:mappings:{tenant}:local\ncache hit?"}
-        A2 -- yes --> A3["metrics.RecordCacheHit(true)\nextract this table's slice from the snapshot\nReturn 200 immediately"]
+        A2 -- "yes (fence = miss)" --> A3["metrics.RecordCacheHit(true)\nextract this table's slice from the snapshot\nReturn 200 immediately"]
         A2 -- no  --> A4["metrics.RecordCacheHit(false)\nload full snapshot: 3 repos in parallel\n(dept-role, tenant-role, dept), RLS-scoped"]
-        A4 --> A5["SetMappings — back-fill cache, 120s TTL"]
+        A4 --> A5["SetMappings — back-fill cache, 120s TTL\nSET NX: never overwrites an invalidation fence"]
         A5 --> A6["extract this table's slice from the snapshot\nReturn 200"]
     end
 
     subgraph resolve["GM-I1 — Internal JIT Resolution  (POST /internal/tenants/:id/group-resolution)"]
-        R1(["mTLS-only caller, no RBAC"]) --> R2["load full snapshot: 3 repos in parallel\n(dept-role, tenant-role, dept), RLS-scoped\n— gm:mappings:{tenant}:local is never read or written here"]
-        R2 --> R3["filter snapshot to requested groups\nReturn 200"]
+        R1(["mTLS-only caller, no RBAC"]) --> R2["normalize names (lower/trim/dedup)\nempty → return [] with no DB call"]
+        R2 --> R3["GroupResolver: one tenant tx, three SQL-filtered statements:\ngroup_key = ANY($2) (domain.GroupKey), RLS-scoped\n— gm:mappings:{tenant}:local is never read or written here\nReturn 200"]
     end
 
     subgraph catalog["GM-4 — Department Validation  (PUT .../departments)"]
         C1(["ReplaceDeptMappings"]) --> C2{"gm:departments\ncache hit?"}
         C2 -- yes --> C3["Validate desired department ids against\ncached department list"]
         C2 -- no  --> C4["Fetch from Catalog Service over HTTP"]
-        C4 --> C5["SetDepartments — back-fill cache, 600s TTL"]
+        C4 --> C5["SetDepartments — back-fill cache, 600s TTL\n(singleflight-collapsed, 8 MiB body cap)"]
         C5 --> C3
         C3 --> C6{"any department id not active?"}
-        C6 -- yes --> C7["ErrDepartmentNotInCatalog, 422\nno write attempted"]
+        C6 -- "yes, list was cached" --> C9["refetch once from Catalog Service\n(refetch failure → cached verdict stands)"]
+        C9 --> C6b{"still rejected?"}
+        C6b -- yes --> C7
+        C6b -- no --> C8
+        C6 -- "yes, list was fresh" --> C7["ErrDepartmentNotInCatalog, 422\nno write attempted"]
         C6 -- no  --> C8["Proceed to reconcile write"]
     end
 
     subgraph write["Write / Invalidation Path  (any PUT — GM-2, GM-4, GM-6)"]
         W1(["Reconcile + commit inside\na single WithTenantTx"]) --> W2{"Committed?"}
         W2 -- no → rollback --> W3["No cache operation\ntransaction error returned"]
-        W2 -- yes --> W4["InvalidateMappings(tenantID)\nDEL gm:mappings:{tenant}:local\n(best-effort — failure logged, not fatal)"]
-        W4 --> W5["Return updated mapping set\nNext GM-1/GM-3/GM-6 read re-populates cache\n— GM-I1 is unaffected, it never used it"]
+        W2 -- yes --> W4["InvalidateMappings(tenantID)\nSET gm:mappings:{tenant}:local = __invalidated__, 15s TTL\n(detached from request cancellation, 1 retry;\nfailure logged + counted, not fatal)"]
+        W4 --> W5["Return updated mapping set\nReads within 15s go to Postgres uncached; after the fence\nexpires the next GM-1/GM-3/GM-6 read re-populates\n— GM-I1 is unaffected, it never used it"]
     end
 
     subgraph offboard["Tenant Offboarding Cascade"]
         O1(["TenantMembershipsPurged consumed"]) --> O2["DELETE from all 3 tables"]
-        O2 --> O3["InvalidateMappings(tenantID)\nsame DEL as the write path"]
+        O2 --> O3["InvalidateMappings(tenantID)\nsame fence as the write path"]
     end
 
     subgraph ttl["TTL Self-Healing"]
-        T1["Valkey unavailable, or DEL/SET fails"] --> T2["Stale/absent entry\nat worst serves data up to 120s or 600s old"]
+        T1["Valkey unavailable, or a fence/SET write fails"] --> T2["Stale/absent entry\nat worst serves data up to 120s or 600s old"]
         T2 --> T3["Next read past TTL re-populates\nfrom the source of truth"]
     end
 
-    note1["gm:departments is never invalidated by a write in this service —\nit expires on its own 600s TTL and is refreshed lazily on the next miss.\nOnly gm:mappings:{tenant}:local is explicitly DEL'd, because it is the\nonly region this service's own writes can make stale."]
+    note1["gm:departments is never invalidated by a write in this service —\nit expires on its own 600s TTL and is refreshed lazily on the next miss.\nOnly gm:mappings:{tenant}:local is explicitly invalidated (fenced), because it is the\nonly region this service's own writes can make stale."]
 
     note2["GM-D3: GM-I1 deliberately never touches gm:mappings:{tenant}:local.\nIt sits on the login/provisioning hot path, where a stale cache is a\ncorrectness risk, not just a latency one — so it always reads live."]

@@ -47,16 +47,34 @@ info:
       (`cmd/group-mapping/main.go`) — the SQS queue's own configured
       value is the sole source of truth for how long a received message
       stays invisible, matching every sibling IAM consumer's convention.
-    - **DLQ routing:** after `maxReceiveCount=5` failed attempts, SQS
-      itself moves the message to `tenant-lifecycle-groupmap-q-dlq`
-      (8-day retention). This service's `WithDeadLetterHandler` callback
+    - **Permanent rejects go to the DLQ at once:** a message that fails
+      the same way on every delivery is forwarded to
+      `tenant-lifecycle-groupmap-q-dlq` on its **first** delivery and
+      acknowledged. That covers a `data` payload that violates the embedded
+      schema, a malformed envelope, a `data.tenant_id` mismatch, or a purge
+      older than 8 days. The forward goes through platform-events'
+      `DLQPublisher`, to the DLQ named by the queue's own `RedrivePolicy`
+      (resolved at startup). The forwarded envelope keeps its body with
+      `dataschema` cleared, since `data` is already Glue-decoded, and carries
+      the message attributes `DLQReason` (`schema_violation`,
+      `malformed_envelope`, `payload_mismatch`, `stale_purge`), `EventType`,
+      `OriginalQueue`, `FailedAt` and `ConsumerName`. They are counted as
+      `platform_dlq_messages_total{reason}`. If the `RedrivePolicy` cannot be
+      resolved at startup (logged as `DLQ routing disabled`), or a forward
+      fails, the reject falls back to the retry path below. Required IAM:
+      `sqs:GetQueueAttributes` on the queue, and `sqs:GetQueueUrl` +
+      `sqs:SendMessage` on the DLQ (`deploy/iam/policy.json`).
+    - **DLQ routing for everything else:** after `maxReceiveCount=5`
+      deliveries — four processing attempts by the handler, then the fifth
+      observed only by the dead-letter handler below — SQS itself moves the
+      message to `tenant-lifecycle-groupmap-q-dlq` (8-day retention;
+      `reason="retries_exhausted"`). This service's `WithDeadLetterHandler` callback
       (`WithMaxReceiveCount(4)` — platform-events calls it only when the
       receive count *exceeds* that value, so it takes the 5th and last
       delivery, just before SQS moves the message) is deliberately
       **observability-only**: it always returns a non-nil error so
-      `platform-events` never deletes the message on our behalf — the
-      actual DLQ move is entirely SQS's own redrive policy, never
-      application code.
+      `platform-events` never deletes the message on our behalf. For these
+      messages, the DLQ move is SQS's own redrive policy.
     - **Poison message SOP** (LLD Appendix C.1 — triggered by the
       `tenant-lifecycle-groupmap-q-dlq` depth > 0 alert): inspect the
       DLQ'd message to identify the failing `tenant_id` and the
@@ -65,18 +83,25 @@ info:
           cause if one exists, then redrive via SQS `StartMessageMoveTask`
           (or console redrive). Always safe — the cascade-delete is
           idempotent no matter how many times it runs.
-        - Malformed message (missing/invalid `id` or `tenant_id`,
-          unparseable JSON) → do **not** redrive blindly. This service
-          validates no schema of its own (see `x-consumer-schema-
-          dependency` below); a malformed message signals either a
+        - Permanent reject (message attribute `DLQReason`):
+          `schema_violation` (`data` fails the embedded schema),
+          `malformed_envelope` (missing `type`, missing/invalid `id` or
+          `tenant_id`), `payload_mismatch` (`data.tenant_id` differs from
+          the envelope's) or `stale_purge` → do **not** redrive blindly: the
+          same bytes fail the same way. The cascade runs only on an exact
+          `type: TenantMembershipsPurged` match — an empty type is an
+          error, never a purge. A malformed message signals either a
           producer-side defect or an out-of-contract change upstream —
-          escalate to the producer team before redriving.
+          escalate to the producer team before redriving. For a
+          `stale_purge`, see docs/runbooks.md (STALE_PURGE_OVERRIDE_EVENT_IDS).
+          Inspect a DLQ message before redriving it: the pod role can send
+          to the DLQ, so a message there is not proof of an SNS delivery.
         - An unrelated event type reaching this queue (`type !=
           "TenantMembershipsPurged"`) is already logged and acked as a no-op by
           `Handle` — it should never reach the DLQ, so its presence there
           indicates a different failure worth investigating on its own.
-      Close the incident only after `group_mapping_tenant_offboarding_
-      cascade_total` confirms the tenant's rows are at zero across all
+      Close the incident only after
+      `iam_group_mapping_tenant_offboarding_cascade_total` confirms the tenant's rows are at zero across all
       three tables — this is non-security-bearing either way (GM-FAIL-4):
       a delayed cleanup is never a live authorization gap, since Core has
       already stopped resolving against the offboarded tenant.
@@ -96,13 +121,14 @@ info:
     ## Consumer conformance (this service's own decode settings)
 
     This service decodes every message as `events.Envelope[json.RawMessage]`
-    (`platform-events` v1.4.0's canonical wire format) and reads only
-    `id`, `type`, and `tenant_id` from it (`offboarding_consumer.go`).
+    (`platform-events` v1.5.0's canonical wire format) and reads `id`,
+    `type`, `tenant_id` and `time` from it, plus `data.tenant_id`
+    (`offboarding_consumer.go`).
     When the producer (iam-org-membership) has its Glue registry
     configured, `data` arrives as a base64 string of
     `[0x03][0x00][16-byte schema version UUID]` + JSON with `dataschema`
     set, and platform-events decodes it *before* `Handle` runs — so the
-    consumer carries `GlueDecoder` (`events.WithConsumerCodec`), which
+    consumer carries `GlueDecodeCodec` (`events.WithConsumerCodec`), which
     strips the self-describing header with no Glue client, registry, or
     AWS permission. Without it every such message would fail decode and
     end in the DLQ with the cascade never run. It
@@ -113,6 +139,18 @@ info:
     the producer's own schema) is therefore never a breaking change for
     this consumer — it is silently ignored, exactly as the platform-wide
     forward-compatibility convention requires.
+
+    After decoding, `data` is validated against the JSON Schema that
+    `make extract-schemas` (platform-schemagov) embeds from
+    `TenantMembershipsPurgedPayload` below. This is this service's own
+    contract, checked with no Glue call. The schema is kept identical to the
+    producer's (iam-org-membership `tenant_memberships_purged.json`), so it
+    only rejects what the producer's own schema forbids. An event type with
+    no embedded schema is not validated, so the acknowledge-unknown path
+    still applies. A violation is a permanent reject
+    (`DLQReason=schema_violation`) and pages
+    GroupMappingConsumedSchemaViolation. Change the schema here, never the
+    extracted JSON, then run `make schema-validate`.
   x-consumer-behavior:
     TenantMembershipsPurged:
       on_receipt:
@@ -150,11 +188,11 @@ servers:
       AWS SQS queue `tenant-lifecycle-groupmap-q`, consumed by this
       service. A companion dead-letter queue,
       `tenant-lifecycle-groupmap-q-dlq`, receives messages after
-      `maxReceiveCount=5` failed processing attempts and retains them for
+      `maxReceiveCount=5` deliveries (four processing attempts) and retains them for
       8 days. Both queues are reachable only internally (VPC endpoint /
       mesh-restricted; no public internet access). The pod's IRSA role
       is scoped to exactly this queue's ARN, granting only
-      sqs:ReceiveMessage, sqs:DeleteMessage, sqs:GetQueueAttributes, and
+      sqs:ReceiveMessage, sqs:DeleteMessage, and
       sqs:ChangeMessageVisibility (deploy/iam/policy.json) — schema
       registration/lookup actions are absent because this service has no
       Glue Schema Registry integration of its own (§7.4); stripping an
@@ -268,22 +306,23 @@ components:
       description: >-
         AWS IAM role attached to the pod via IRSA (IAM Roles for Service
         Accounts) — see deploy/iam/README.md and deploy/iam/policy.json.
-        Scoped to sqs:ReceiveMessage/DeleteMessage/GetQueueAttributes/
-        ChangeMessageVisibility on tenant-lifecycle-groupmap-q's own ARN
+        Scoped to sqs:ReceiveMessage/DeleteMessage/ChangeMessageVisibility on tenant-lifecycle-groupmap-q's own ARN
         only; no STS AssumeRole chaining beyond IRSA.
 
   messageTraits:
     platformEventsEnvelope:
       description: |
         Message body is the platform-events canonical envelope
-        (`events.Envelope[json.RawMessage]`, platform-events v1.4.0) as
+        (`events.Envelope[json.RawMessage]`, platform-events v1.5.0) as
         UTF-8 JSON. `data` is plain JSON when the producer runs without a
         Glue registry (dev/test); otherwise it is a base64 string of the
         Glue wire format (`[0x03][0x00][16-byte schema version UUID]` +
         JSON, no compression) and `dataschema` carries that version UUID.
         This service has no Glue client dependency (§7.4): its consumer's
-        GlueDecoder (`events.WithConsumerCodec`) strips the header locally
-        before offboarding_consumer.go sees the envelope.
+        GlueDecodeCodec (`events.WithConsumerCodec`) strips the header locally
+        before offboarding_consumer.go sees the envelope. The envelope's
+        fields are documented in `components/schemas/PlatformEventsEnvelope`.
+        The message `payload` below is `data`.
 
   messages:
     TenantMembershipsPurged:
@@ -299,27 +338,23 @@ components:
         $ref: "#/components/schemas/TenantMembershipsPurgedPayload"
       examples:
         - name: TenantMembershipsPurgedExample
-          summary: A typical TenantMembershipsPurged event payload.
+          summary: >-
+            A typical TenantMembershipsPurged `data` payload. The full
+            envelope is in components/schemas/PlatformEventsEnvelope.
           payload:
-            id: "018f4c3e-a1b2-7000-9d3e-4f8c1a2b3d4e"
-            type: "TenantMembershipsPurged"
-            source: "iam-org-membership"
-            specversion: "1"
             tenant_id: "a0f2a3c4-1111-4a2b-9c3d-000000000000"
-            time: "2026-08-14T03:15:00Z"
-            data:
-              tenant_id: "a0f2a3c4-1111-4a2b-9c3d-000000000000"
-              actor_id: "00000000-0000-0000-0000-000000000001"
+            actor_id: "00000000-0000-0000-0000-000000000001"
       x-consumer-schema-dependency:
         # This service is a pure CONSUMER of TenantMembershipsPurged — it does not
         # own, version, or register this schema. There is no Glue Schema
-        # Registry integration here (no platform-schemagov, no GlueCodec):
-        # a Glue-framed data field is header-stripped by the consumer's
-        # registry-free GlueDecoder, and offboarding_consumer.go reads the
-        # real platform-events events.Envelope[T] shape.
-        # This block exists only to make our dependency on the PRODUCER's
-        # schema shape explicit, since we have no tooling that would
-        # otherwise catch a breaking upstream change.
+        # Registry integration here (no Glue client, no GlueCodec, nothing
+        # registered): a Glue-framed data field is header-stripped by the
+        # consumer's registry-free GlueDecodeCodec. platform-schemagov is used
+        # only locally, to extract and validate the consumed data schema
+        # (make schema-validate).
+        # This block records the ENVELOPE fields we depend on. The data
+        # payload is checked at runtime against the embedded schema, and a
+        # breaking upstream change pages GroupMappingConsumedSchemaViolation.
         depends-on-shape:
           id: uuid
           type: "TenantMembershipsPurged (const)"
@@ -339,17 +374,61 @@ components:
     TenantMembershipsPurgedPayload:
       type: object
       description: >-
-        The canonical platform-events (CloudEvents-style) envelope, as
-        decoded by events.Envelope[json.RawMessage] and consumed field-by-
-        field in offboarding_consumer.go. Only id/type/tenant_id are
-        actually read by this service (time is required on the wire but
-        never referenced in code). The producer (iam-org-membership) does
-        populate a `data` payload with `tenant_id`/`actor_id`, but this
-        consumer never parses it -- the tenant id it needs is already on
-        the envelope itself. additionalProperties is intentionally true:
-        this is an extensible envelope, and a producer adding a new optional
-        field (subject, actor, etc.) must never be a breaking change for a
-        consumer that only reads the fields it needs.
+        The envelope's `data` for TenantMembershipsPurged, after the
+        consumer's GlueDecodeCodec strips any Glue header. It matches the
+        producer's own schema (iam-org-membership
+        internal/adapter/outbound/eventbus/schemas/tenant_memberships_purged.json):
+        same required fields, types and openness. Keep the two in step,
+        because a constraint the producer does not have here would reject
+        real purges. `make extract-schemas` embeds it as
+        internal/adapter/inbound/consumer/schemas/tenant_memberships_purged.json,
+        and the consumer validates every decoded payload against it before
+        Handle runs (validateConsumed). A violation is routed straight to
+        the DLQ with DLQReason=schema_violation. additionalProperties is
+        true, so a producer adding an optional field never breaks this
+        consumer.
+      required:
+        - tenant_id
+      additionalProperties: true
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+          description: >-
+            The tenant being offboarded. Must equal the envelope's own
+            tenant_id (checkPayloadTenant rejects a mismatch). The envelope
+            field is the one the cascade deletes by.
+          examples: ["a0f2a3c4-1111-4a2b-9c3d-000000000000"]
+        actor_id:
+          type: string
+          format: uuid
+          description: Principal that triggered the purge. Not read by this consumer.
+          examples: ["00000000-0000-0000-0000-000000000001"]
+
+    PlatformEventsEnvelope:
+      type: object
+      description: >-
+        The canonical platform-events (CloudEvents-style) envelope every
+        message on tenant-lifecycle-groupmap-q arrives in, as decoded by
+        events.Envelope[json.RawMessage]. offboarding_consumer.go reads
+        id, type, tenant_id and time from it (time only for the 8-day
+        stale-purge guard) and cross-checks data.tenant_id. This schema
+        documents the envelope only: it is deliberately not named
+        *Payload, so schema-gov extract does not emit it, and the
+        consumer never validates the envelope against it —
+        platform-events has already parsed it. additionalProperties is
+        true: a producer adding an optional envelope field is never a
+        breaking change for this consumer.
+      examples:
+        - id: "018f4c3e-a1b2-7000-9d3e-4f8c1a2b3d4e"
+          type: "TenantMembershipsPurged"
+          source: "iam-org-membership"
+          specversion: "1"
+          tenant_id: "a0f2a3c4-1111-4a2b-9c3d-000000000000"
+          time: "2026-08-14T03:15:00Z"
+          data:
+            tenant_id: "a0f2a3c4-1111-4a2b-9c3d-000000000000"
+            actor_id: "00000000-0000-0000-0000-000000000001"
       required:
         - id
         - type
@@ -428,11 +507,7 @@ components:
           description: >-
             Producer's Glue schema version UUID, set when the producer uses
             its Glue codec — then `data` is base64 Glue wire format, which
-            this consumer's GlueDecoder strips before Handle.
+            this consumer's GlueDecodeCodec strips before Handle.
         data:
-          description: >-
-            The producer populates this with `{tenant_id, actor_id}` (Core's
-            TenantMembershipsPurgedPayload), but this consumer never parses
-            it — the tenant id it needs for the cascade delete is already on
-            the envelope's own `tenant_id` field.
+          $ref: "#/components/schemas/TenantMembershipsPurgedPayload"
       additionalProperties: true

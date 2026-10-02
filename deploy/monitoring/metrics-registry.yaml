@@ -1,0 +1,374 @@
+# Platform Observability Registry + IAM Domain Metric Registry: local mirror
+#
+# This is the subset of the Enterprise Platform Observability Standard's
+# registries that this service's CI validates against
+# (.github/scripts/check-metrics-standard.py, and the runtime contract test
+# cmd/group-mapping/metrics_contract_test.go). Observability governance owns
+# the real registries. This file only mirrors them.
+#
+#   - Do NOT add a platform_* or iam_* shared metric, a label, or a label
+#     value here unless governance has approved it (standard, NAMING RULES
+#     10-12). A service-specific (Tier 3) metric goes in
+#     metrics-inventory.yaml, not here.
+#   - status: canonical  = approved ("approved" in the central registry,
+#                          platform-gincommon internal/obsregistry/registry.json).
+#     status: proposed   = awaiting ratification. This service must NOT
+#                          emit one itself (REGISTRY RATIFICATION
+#                          REQUIREMENT); CI fails if the inventory lists one
+#                          as tier platform. The shared libraries emit only
+#                          platform_* names, several of them proposed: those
+#                          are tier library in the inventory, and every alert
+#                          reading one carries metric_status: proposed.
+#   - Semantic definitions marked "mirror" restate the standard's intent as
+#     this service uses it. Reconcile them with the central registry text
+#     whenever that registry changes.
+version: 1
+
+tiers:
+  platform:
+    pattern: '^platform_[a-z][a-z0-9_]*$'
+    required_labels: [domain, service, environment]
+  domain:
+    # <domain>_<metric>, where <metric> is a registered domain metric and
+    # never a service name (NAMING RULES 1-2).
+    pattern: '^(iam|workflow|billing|tender|notifications|documents)_[a-z][a-z0-9_]*$'
+    required_labels: [service, environment]
+  service:
+    # <domain>_<service>_<metric>. The service segment is the inventory's
+    # service_prefix.
+    pattern: '^(iam|workflow|billing|tender|notifications|documents)_[a-z][a-z0-9]*(_[a-z0-9]+)+$'
+    required_labels: []
+
+naming:
+  counter_suffix: _total
+  histogram_suffix: _seconds
+  # Gauges must name their quantity. They must not look like a counter or a
+  # histogram.
+  gauge_forbidden_suffixes: [_total, _seconds, _bucket, _count, _sum]
+
+# High-cardinality or unbounded labels, prohibited on EVERY metric,
+# including service-specific and library-owned ones.
+prohibited_labels:
+  - user_id
+  - email
+  - tenant_id
+  - request_id
+  - event_id
+  - session_id
+
+# Label vocabulary: names, meanings, allowed values, cardinality. Shared
+# (Tier 1/2) metrics may carry only labels listed here, and only on the
+# metrics whose allowed_labels name them.
+labels:
+  domain:
+    meaning: Business domain that owns the emitting service.
+    values: [iam, workflow, billing, tender, notifications, documents]
+    cardinality: fixed (one value per service)
+    injected: central
+  service:
+    meaning: >-
+      Deployable service name (platform-gincommon Config.ServiceName, i.e.
+      APP_NAME or the service's built-in name). It never goes into a metric
+      name.
+    values: any
+    cardinality: one value per service
+    injected: central
+  environment:
+    meaning: >-
+      Deployment environment, normalized from ENVIRONMENT (production ->
+      prod, development/local -> dev) and passed explicitly to every
+      library. The central vocabulary has no aliases.
+    values: [local, dev, test, staging, prod]
+    cardinality: fixed
+    injected: central
+  queue:
+    meaning: >-
+      Logical queue name (e.g. tenant-lifecycle-groupmap-q). Never a queue
+      URL or ARN, because those carry account and region.
+    values: any
+    cardinality: one per queue the service consumes
+  event_type:
+    meaning: >-
+      CloudEvents type of the message. Producers control it, so emitters
+      must cap it (fold overflow into "other").
+    values: any
+    cardinality: bounded by emitter (cap 20 + other)
+  reason:
+    meaning: Failure reason. The registry defines the values; they are not mirrored here.
+    values: any
+    cardinality: bounded
+  operation:
+    meaning: Registry-defined operation name.
+    values: any
+    cardinality: bounded
+  dependency:
+    meaning: Logical name of a downstream dependency (e.g. postgres, valkey, catalog).
+    values: any
+    cardinality: bounded
+  outcome:
+    meaning: >-
+      success: completed as intended; failure: rejected for a business
+      reason; error: system or transport fault. Each metric uses a subset.
+    values: [success, failure, error]
+    cardinality: fixed
+  strategy:
+    meaning: Domain metric strategy (IAM registry).
+    values: any
+    cardinality: bounded
+  source:
+    meaning: Domain metric source (IAM registry).
+    values: any
+    cardinality: bounded
+  method:
+    meaning: HTTP request method; non-standard methods are OTHER.
+    values: [GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS, CONNECT, TRACE, OTHER]
+    cardinality: fixed
+  route:
+    meaning: Gin route template, or unknown. Never the raw URL path.
+    values: any
+    cardinality: bounded by registered routes
+  status_class:
+    meaning: Response class.
+    values: [2xx, 4xx, 5xx]
+    cardinality: fixed
+  error_class:
+    meaning: Outcome class matching status_class.
+    values: [success, client_error, server_error]
+    cardinality: fixed
+  version:
+    meaning: Build version of the binary. Only on platform_build_info.
+    values: any
+    cardinality: one per deploy
+  library:
+    meaning: Platform library reporting its build.
+    values: any
+    cardinality: fixed
+  library_version:
+    meaning: Module version of the library (devel for an unreleased build).
+    values: any
+    cardinality: one per deployment
+  label:
+    meaning: Name of a label whose values were folded to bound cardinality.
+    values: [event_type]
+    cardinality: fixed
+  pool:
+    meaning: Database pool name (Config.PoolName), static per deployment.
+    values: any
+    cardinality: a handful per service
+  state:
+    meaning: Connection pool connection state.
+    values: [idle, acquired, constructing]
+    cardinality: fixed
+
+# Tier 1: platform_*
+platform_metrics:
+  # Mirrored from the central registry (status approved -> canonical). Only
+  # the entries this service's /metrics can serve are listed.
+  platform_build_info:
+    status: proposed
+    type: gauge
+    owner: platform-gincommon
+    allowed_labels: [version]
+  platform_http_requests_total:
+    status: proposed
+    type: counter
+    owner: platform-gincommon
+    allowed_labels: [method, route, status_class, error_class]
+  platform_http_request_duration_seconds:
+    status: proposed
+    type: histogram
+    owner: platform-gincommon
+    allowed_labels: [method, route, status_class, error_class]
+  platform_http_request_size_bytes:
+    status: proposed
+    type: histogram
+    owner: platform-gincommon
+    allowed_labels: [method, route, status_class, error_class]
+  platform_http_response_size_bytes:
+    status: proposed
+    type: histogram
+    owner: platform-gincommon
+    allowed_labels: [method, route, status_class, error_class]
+  platform_http_active_requests:
+    status: proposed
+    type: gauge
+    owner: platform-gincommon
+    allowed_labels: [route]
+  platform_http_panics_total:
+    status: proposed
+    type: counter
+    owner: platform-gincommon
+    allowed_labels: [method, route]
+  platform_http_rate_limited_requests_total:
+    status: proposed
+    type: counter
+    owner: platform-gincommon
+    allowed_labels: [method, route]
+  platform_http_request_timeouts_total:
+    status: proposed
+    type: counter
+    owner: platform-gincommon
+    allowed_labels: [method, route]
+  platform_messages_received_total:
+    status: canonical
+    type: counter
+    owner: platform-events
+    allowed_labels: [queue]
+  platform_messages_processed_total:
+    status: canonical
+    type: counter
+    owner: platform-events
+    allowed_labels: [queue, event_type]
+  platform_messages_failed_total:
+    status: canonical
+    type: counter
+    owner: platform-events
+    allowed_labels: [queue, event_type, reason]
+  platform_retry_total:
+    status: canonical
+    type: counter
+    owner: platform-events
+    allowed_labels: [operation, event_type]
+  platform_dlq_messages_total:
+    status: canonical
+    type: counter
+    owner: platform-events
+    allowed_labels: [operation, event_type, reason]
+  platform_duplicate_messages_total:
+    status: proposed
+    type: counter
+    owner: platform-events
+    allowed_labels: [queue, event_type]
+  platform_dependency_request_seconds:
+    status: proposed
+    type: histogram
+    owner: platform-events
+    allowed_labels: [dependency, operation, outcome]
+  platform_event_propagation_seconds:
+    status: proposed
+    type: histogram
+    owner: platform-events
+    allowed_labels: [queue, event_type]
+  platform_queue_depth:
+    status: proposed
+    type: gauge
+    owner: platform-events
+    allowed_labels: [queue]
+  platform_dlq_depth:
+    status: proposed
+    type: gauge
+    owner: platform-events
+    allowed_labels: [queue]
+  platform_messages_in_flight:
+    status: proposed
+    type: gauge
+    owner: platform-events
+    allowed_labels: [queue]
+  platform_message_processing_duration_seconds:
+    status: proposed
+    type: histogram
+    owner: platform-events
+    allowed_labels: [queue, event_type]
+  platform_message_timeouts_total:
+    status: proposed
+    type: counter
+    owner: platform-events
+    allowed_labels: [queue, event_type, operation]
+  platform_outbox_errors_total:
+    status: proposed
+    type: counter
+    owner: platform-events
+    allowed_labels: [operation]
+  platform_outbox_dead_letter_operations_total:
+    status: proposed
+    type: counter
+    owner: platform-events
+    allowed_labels: [operation]
+  platform_telemetry_label_overflow_total:
+    status: proposed
+    type: counter
+    owner: platform-events
+    allowed_labels: [label]
+  platform_library_info:
+    status: proposed
+    type: gauge
+    owner: platform-events
+    allowed_labels: [library, library_version]
+  platform_db_queries_total:
+    status: proposed
+    type: counter
+    owner: platform-pgcommon
+    allowed_labels: [pool, operation, outcome]
+  platform_db_query_duration_seconds:
+    status: proposed
+    type: histogram
+    owner: platform-pgcommon
+    allowed_labels: [pool, operation]
+  platform_db_pool_acquires_total:
+    status: proposed
+    type: counter
+    owner: platform-pgcommon
+    allowed_labels: [pool, outcome]
+  platform_db_pool_acquire_duration_seconds:
+    status: proposed
+    type: histogram
+    owner: platform-pgcommon
+    allowed_labels: [pool]
+  platform_db_slow_queries_total:
+    status: proposed
+    type: counter
+    owner: platform-pgcommon
+    allowed_labels: [pool]
+  platform_db_transaction_retries_total:
+    status: proposed
+    type: counter
+    owner: platform-pgcommon
+    allowed_labels: [pool, reason]
+  platform_db_transaction_retries_exhausted_total:
+    status: proposed
+    type: counter
+    owner: platform-pgcommon
+    allowed_labels: [pool, reason]
+  platform_db_pool_connections:
+    status: proposed
+    type: gauge
+    owner: platform-pgcommon
+    allowed_labels: [pool, state]
+  platform_db_pool_max_connections:
+    status: proposed
+    type: gauge
+    owner: platform-pgcommon
+    allowed_labels: [pool]
+  platform_db_pool_empty_acquires_total:
+    status: proposed
+    type: counter
+    owner: platform-pgcommon
+    allowed_labels: [pool]
+
+# Tier 2: <domain>_*
+domain_metrics:
+  iam:
+    # The standard's IAM examples. Their semantic definitions live in the
+    # IAM Domain Metric Registry and are not mirrored here. This service
+    # emits none of them: no IAM domain metric means what this service
+    # measures.
+    iam_auth_events_total:
+      status: canonical
+      type: counter
+      definition: (IAM registry) authentication events.
+      allowed_labels: [event_type, outcome, strategy, source]
+    iam_tenant_resolution_total:
+      status: canonical
+      type: counter
+      definition: (IAM registry) tenant resolutions.
+      allowed_labels: [outcome, strategy, source]
+    iam_identity_sync_total:
+      status: canonical
+      type: counter
+      definition: (IAM registry) identity synchronizations.
+      allowed_labels: [event_type, outcome, source]
+    iam_realm_operations_total:
+      status: canonical
+      type: counter
+      definition: (IAM registry) realm operations.
+      allowed_labels: [event_type, outcome, source]

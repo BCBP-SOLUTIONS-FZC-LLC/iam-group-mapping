@@ -38,7 +38,7 @@ func (h *handlers) resolveGroups(c *gin.Context) {
 
 	result, err := h.svc.ResolveGroups(c.Request.Context(), tenantID, req.Groups)
 	if err != nil {
-		respondDomainError(c, err)
+		h.respondDomainError(c, err)
 		return
 	}
 

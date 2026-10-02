@@ -3,7 +3,9 @@ package service_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
@@ -50,7 +52,7 @@ func newTestDepsWithMetrics(t *testing.T, catalogActive ...uuid.UUID) *testDeps 
 		catalog:        newFakeCatalogClient(catalogActive...),
 	}
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	d.svc = service.NewGroupMappingService(d.deptRoleRepo, d.tenantRoleRepo, d.deptRepo, d.cache, d.catalog, testMetrics(t), testLogger(), tracer)
+	d.svc = service.NewGroupMappingService(d.deptRoleRepo, d.tenantRoleRepo, d.deptRepo, fakeResolver{d.deptRoleRepo, d.tenantRoleRepo, d.deptRepo}, d.cache, d.catalog, testMetrics(t), testLogger(), tracer)
 	return d
 }
 
@@ -58,7 +60,7 @@ func TestReplaceDeptRoleMappings_RejectsInvalidRole(t *testing.T) {
 	d := newTestDepsWithMetrics(t)
 	tenantID := uuid.New()
 
-	_, err := d.svc.ReplaceDeptRoleMappings(context.Background(), tenantID, []domain.GroupDeptRoleMapping{
+	_, err := d.svc.ReplaceDeptRoleMappings(context.Background(), tenantID, testOwner, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "reviewers", RoleCode: "bogus"},
 	})
 	if err == nil {
@@ -77,7 +79,7 @@ func TestReplaceDeptRoleMappings_Success_InvalidatesCache(t *testing.T) {
 	tenantID := uuid.New()
 	d.cache.mappings[tenantID] = domain.NewGroupResolution()
 
-	result, err := d.svc.ReplaceDeptRoleMappings(context.Background(), tenantID, []domain.GroupDeptRoleMapping{
+	result, err := d.svc.ReplaceDeptRoleMappings(context.Background(), tenantID, testOwner, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "reviewers", RoleCode: domain.Reviewer},
 	})
 	if err != nil {
@@ -98,7 +100,7 @@ func TestReplaceDeptRoleMappings_RepositoryError(t *testing.T) {
 	d := newTestDepsWithMetrics(t)
 	d.deptRoleRepo.replaceErr = errors.New("db unavailable")
 
-	_, err := d.svc.ReplaceDeptRoleMappings(context.Background(), uuid.New(), []domain.GroupDeptRoleMapping{
+	_, err := d.svc.ReplaceDeptRoleMappings(context.Background(), uuid.New(), testOwner, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "reviewers", RoleCode: domain.Reviewer},
 	})
 	if err == nil {
@@ -110,7 +112,7 @@ func TestReplaceTenantRoleMappings_RejectsMemberRole(t *testing.T) {
 	d := newTestDepsWithMetrics(t)
 	tenantID := uuid.New()
 
-	_, err := d.svc.ReplaceTenantRoleMappings(context.Background(), tenantID, []domain.GroupTenantRoleMapping{
+	_, err := d.svc.ReplaceTenantRoleMappings(context.Background(), tenantID, testOwner, []domain.GroupTenantRoleMapping{
 		{KeycloakGroupName: "everyone", RoleCode: domain.Member},
 	})
 	if !errors.Is(err, domain.ErrInvalidRole) {
@@ -125,7 +127,7 @@ func TestReplaceTenantRoleMappings_AllowsNonMemberRoles(t *testing.T) {
 	d := newTestDepsWithMetrics(t)
 	tenantID := uuid.New()
 
-	result, err := d.svc.ReplaceTenantRoleMappings(context.Background(), tenantID, []domain.GroupTenantRoleMapping{
+	result, err := d.svc.ReplaceTenantRoleMappings(context.Background(), tenantID, testOwner, []domain.GroupTenantRoleMapping{
 		{KeycloakGroupName: "tender-admins", RoleCode: domain.TenderAdmin},
 		{KeycloakGroupName: "owners", RoleCode: domain.TenantOwner},
 	})
@@ -141,7 +143,7 @@ func TestReplaceTenantRoleMappings_RepositoryError(t *testing.T) {
 	d := newTestDepsWithMetrics(t)
 	d.tenantRoleRepo.replaceErr = errors.New("db unavailable")
 
-	_, err := d.svc.ReplaceTenantRoleMappings(context.Background(), uuid.New(), []domain.GroupTenantRoleMapping{
+	_, err := d.svc.ReplaceTenantRoleMappings(context.Background(), uuid.New(), testOwner, []domain.GroupTenantRoleMapping{
 		{KeycloakGroupName: "owners", RoleCode: domain.TenantOwner},
 	})
 	if err == nil {
@@ -154,7 +156,7 @@ func TestReplaceDeptMappings_RejectsUncatalogedDepartment(t *testing.T) {
 	d := newTestDepsWithMetrics(t, financeID) // engineeringID is not active
 	tenantID := uuid.New()
 
-	_, err := d.svc.ReplaceDeptMappings(context.Background(), tenantID, []domain.GroupDeptMapping{
+	_, err := d.svc.ReplaceDeptMappings(context.Background(), tenantID, testOwner, []domain.GroupDeptMapping{
 		{KeycloakGroupName: "eng-team", DepartmentID: engineeringID},
 	})
 	if err == nil {
@@ -175,7 +177,7 @@ func TestReplaceDeptMappings_CatalogUnavailable(t *testing.T) {
 	d.catalog.unavailable = true
 	tenantID := uuid.New()
 
-	_, err := d.svc.ReplaceDeptMappings(context.Background(), tenantID, []domain.GroupDeptMapping{
+	_, err := d.svc.ReplaceDeptMappings(context.Background(), tenantID, testOwner, []domain.GroupDeptMapping{
 		{KeycloakGroupName: "finance-team", DepartmentID: financeID},
 	})
 	code, ok := domain.CodeOf(err)
@@ -189,7 +191,7 @@ func TestReplaceDeptMappings_Success(t *testing.T) {
 	d := newTestDepsWithMetrics(t, financeID)
 	tenantID := uuid.New()
 
-	result, err := d.svc.ReplaceDeptMappings(context.Background(), tenantID, []domain.GroupDeptMapping{
+	result, err := d.svc.ReplaceDeptMappings(context.Background(), tenantID, testOwner, []domain.GroupDeptMapping{
 		{KeycloakGroupName: "finance-team", DepartmentID: financeID},
 	})
 	if err != nil {
@@ -207,7 +209,7 @@ func TestReplaceDeptMappings_RejectsInvalidMapping(t *testing.T) {
 	financeID := uuid.New()
 	d := newTestDepsWithMetrics(t, financeID)
 
-	_, err := d.svc.ReplaceDeptMappings(context.Background(), uuid.New(), []domain.GroupDeptMapping{
+	_, err := d.svc.ReplaceDeptMappings(context.Background(), uuid.New(), testOwner, []domain.GroupDeptMapping{
 		{KeycloakGroupName: "finance-team"}, // DepartmentID left as uuid.Nil
 	})
 	if err == nil {
@@ -226,7 +228,7 @@ func TestReplaceDeptMappings_RepositoryError(t *testing.T) {
 	d := newTestDepsWithMetrics(t, financeID)
 	d.deptRepo.replaceErr = errors.New("db unavailable")
 
-	_, err := d.svc.ReplaceDeptMappings(context.Background(), uuid.New(), []domain.GroupDeptMapping{
+	_, err := d.svc.ReplaceDeptMappings(context.Background(), uuid.New(), testOwner, []domain.GroupDeptMapping{
 		{KeycloakGroupName: "finance-team", DepartmentID: financeID},
 	})
 	if err == nil {
@@ -238,7 +240,7 @@ func TestReplaceDeptMappings_EmptyBody_SkipsCatalogCall(t *testing.T) {
 	d := newTestDepsWithMetrics(t)
 	tenantID := uuid.New()
 
-	result, err := d.svc.ReplaceDeptMappings(context.Background(), tenantID, []domain.GroupDeptMapping{})
+	result, err := d.svc.ReplaceDeptMappings(context.Background(), tenantID, testOwner, []domain.GroupDeptMapping{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -255,7 +257,7 @@ func TestReplaceDeptMappings_DuplicateDepartmentIDsDeduped(t *testing.T) {
 	d := newTestDepsWithMetrics(t, financeID)
 	tenantID := uuid.New()
 
-	result, err := d.svc.ReplaceDeptMappings(context.Background(), tenantID, []domain.GroupDeptMapping{
+	result, err := d.svc.ReplaceDeptMappings(context.Background(), tenantID, testOwner, []domain.GroupDeptMapping{
 		{KeycloakGroupName: "team-a", DepartmentID: financeID},
 		{KeycloakGroupName: "team-b", DepartmentID: financeID},
 	})
@@ -399,7 +401,7 @@ func TestReplaceDeptRoleMappings_CacheInvalidationFailureIsNonFatal(t *testing.T
 	d := newTestDepsWithMetrics(t)
 	d.cache.invalidateErr = errors.New("valkey unreachable")
 
-	_, err := d.svc.ReplaceDeptRoleMappings(context.Background(), uuid.New(), []domain.GroupDeptRoleMapping{
+	_, err := d.svc.ReplaceDeptRoleMappings(context.Background(), uuid.New(), testOwner, []domain.GroupDeptRoleMapping{
 		{KeycloakGroupName: "reviewers", RoleCode: domain.Reviewer},
 	})
 	if err != nil {
@@ -439,8 +441,8 @@ func TestResolveGroups_NeverUsesTheMappingsCache(t *testing.T) {
 	if _, err := d.svc.ResolveGroups(context.Background(), tenantID, []string{"senior-engineers"}); err != nil {
 		t.Fatalf("unexpected error on second call: %v", err)
 	}
-	if d.deptRoleRepo.getCalls != 2 {
-		t.Fatalf("expected the repository to be read on every call, got %d calls", d.deptRoleRepo.getCalls)
+	if d.deptRoleRepo.resolveCalls != 2 {
+		t.Fatalf("expected the repository to be read on every call, got %d calls", d.deptRoleRepo.resolveCalls)
 	}
 }
 
@@ -475,13 +477,49 @@ func TestResolveGroups_CaseInsensitiveMatchAcrossAllThreeTables(t *testing.T) {
 	}
 }
 
-func TestResolveGroups_SnapshotLoadError(t *testing.T) {
+func TestResolveGroups_RepositoryError(t *testing.T) {
 	d := newTestDepsWithMetrics(t)
-	d.deptRoleRepo.getErr = errors.New("db unavailable")
+	d.deptRoleRepo.resolveErr = errors.New("db unavailable")
 
 	_, err := d.svc.ResolveGroups(context.Background(), uuid.New(), []string{"anyone"})
 	if err == nil {
-		t.Fatal("expected the snapshot load error to propagate")
+		t.Fatal("expected the repository error to propagate")
+	}
+}
+
+// TestResolveGroups_BlankOrNoGroups_SkipsDatabase verifies that a request
+// with nothing resolvable returns an empty (non-nil) resolution without a
+// database round trip.
+func TestResolveGroups_BlankOrNoGroups_SkipsDatabase(t *testing.T) {
+	d := newTestDepsWithMetrics(t)
+	for _, groups := range [][]string{nil, {}, {"", "   "}} {
+		result, err := d.svc.ResolveGroups(context.Background(), uuid.New(), groups)
+		if err != nil {
+			t.Fatalf("unexpected error for %q: %v", groups, err)
+		}
+		if result.DeptMappings == nil || result.DeptRoleMappings == nil || result.TenantRoleMappings == nil {
+			t.Fatalf("expected non-nil empty slices for %q, got %+v", groups, result)
+		}
+	}
+	if d.deptRoleRepo.resolveCalls != 0 {
+		t.Fatalf("expected no repository reads, got %d", d.deptRoleRepo.resolveCalls)
+	}
+}
+
+// TestResolveGroups_TrimsAndDedupesGroupNames verifies that padded and
+// duplicated names still match exactly once.
+func TestResolveGroups_TrimsAndDedupesGroupNames(t *testing.T) {
+	d := newTestDepsWithMetrics(t)
+	tenantID := uuid.New()
+	d.deptRoleRepo.byTenant[tenantID] = []domain.GroupDeptRoleMapping{
+		{KeycloakGroupName: "Senior-Engineers", RoleCode: domain.Reviewer},
+	}
+	result, err := d.svc.ResolveGroups(context.Background(), tenantID, []string{"  senior-engineers ", "SENIOR-ENGINEERS"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(result.DeptRoleMappings) != 1 {
+		t.Fatalf("expected exactly one match, got %+v", result.DeptRoleMappings)
 	}
 }
 
@@ -498,5 +536,300 @@ func TestResolveGroups_NoMatches_ReturnsEmptyNotNil(t *testing.T) {
 	}
 	if len(result.DeptMappings) != 0 || len(result.DeptRoleMappings) != 0 || len(result.TenantRoleMappings) != 0 {
 		t.Fatalf("expected no matches, got %+v", result)
+	}
+}
+
+// TestReplaceTenantRoleMappings_OwnershipRules covers the rule that only a
+// tenant_owner may grant, change, or remove tenant_owner group mappings; a
+// tenant_admin may manage everything else.
+func TestReplaceTenantRoleMappings_OwnershipRules(t *testing.T) {
+	admin := domain.Actor{UserID: "admin-1", Roles: []string{"tenant_admin"}}
+	owner := domain.Actor{UserID: "owner-1", Roles: []string{"tenant_owner"}}
+	existing := []domain.GroupTenantRoleMapping{
+		{KeycloakGroupName: "owners", RoleCode: domain.TenantOwner},
+		{KeycloakGroupName: "admins", RoleCode: domain.TenantAdmin},
+	}
+
+	cases := map[string]struct {
+		actor   domain.Actor
+		desired []domain.GroupTenantRoleMapping
+		denied  bool
+	}{
+		"admin grants tenant_owner": {admin, []domain.GroupTenantRoleMapping{
+			{KeycloakGroupName: "owners", RoleCode: domain.TenantOwner},
+			{KeycloakGroupName: "my-group", RoleCode: domain.TenantOwner},
+		}, true},
+		"admin removes tenant_owner by omission": {admin, []domain.GroupTenantRoleMapping{
+			{KeycloakGroupName: "admins", RoleCode: domain.TenantAdmin},
+		}, true},
+		"admin manages admins, owner untouched": {admin, []domain.GroupTenantRoleMapping{
+			{KeycloakGroupName: "owners", RoleCode: domain.TenantOwner},
+			{KeycloakGroupName: "ops", RoleCode: domain.TenantAdmin},
+			{KeycloakGroupName: "tenders", RoleCode: domain.TenderAdmin},
+		}, false},
+		"owner grants tenant_owner": {owner, []domain.GroupTenantRoleMapping{
+			{KeycloakGroupName: "owners", RoleCode: domain.TenantOwner},
+			{KeycloakGroupName: "co-owners", RoleCode: domain.TenantOwner},
+		}, false},
+		"owner removes tenant_owner": {owner, []domain.GroupTenantRoleMapping{}, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			d := newTestDepsWithMetrics(t)
+			tenantID := uuid.New()
+			d.tenantRoleRepo.byTenant[tenantID] = append([]domain.GroupTenantRoleMapping{}, existing...)
+
+			_, err := d.svc.ReplaceTenantRoleMappings(context.Background(), tenantID, tc.actor, tc.desired)
+			code, _ := domain.CodeOf(err)
+			if tc.denied {
+				if code != domain.ErrCodeRoleAssignmentDenied {
+					t.Fatalf("expected role_assignment_forbidden, got %v", err)
+				}
+				if len(d.tenantRoleRepo.byTenant[tenantID]) != len(existing) {
+					t.Fatalf("expected a denied write to change nothing, got %+v", d.tenantRoleRepo.byTenant[tenantID])
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+// TestReplace_WriteMetricClassifiesClientOutcomes verifies a rejected write
+// (403/409/…) is counted as "rejected", not "error", so the write-path
+// error-rate SLO only sees server-side failures.
+func TestReplace_WriteMetricClassifiesClientOutcomes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"forbidden": {domain.ErrRoleAssignmentForbidden, "rejected"},
+		"conflict":  {domain.NewError(domain.ErrCodeConflict, "x"), "rejected"},
+		"db down":   {domain.ErrDBUnavailable, "error"},
+		"unknown":   {errors.New("boom"), "error"},
+		"canceled":  {fmt.Errorf("query: %w", context.Canceled), "canceled"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reg := prometheus.NewRegistry()
+			metrics, err := observability.NewMetricsOn(reg)
+			if err != nil {
+				t.Fatalf("metrics: %v", err)
+			}
+			repo := newFakeDeptRoleRepo()
+			repo.replaceErr = tc.err
+			tr, dr := newFakeTenantRoleRepo(), newFakeDeptRepo()
+			svc := service.NewGroupMappingService(repo, tr, dr, fakeResolver{repo, tr, dr}, newFakeCache(), newFakeCatalogClient(), metrics, testLogger(), nooptrace.NewTracerProvider().Tracer("test"))
+			_, _ = svc.ReplaceDeptRoleMappings(context.Background(), uuid.New(), testOwner, nil)
+
+			if got := writesWithResult(t, reg, tc.want); got != 1 {
+				t.Fatalf("expected writes_total{result=%q} = 1, got %v", tc.want, got)
+			}
+		})
+	}
+}
+
+func writesWithResult(t *testing.T, reg *prometheus.Registry, result string) float64 {
+	t.Helper()
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	var total float64
+	for _, f := range families {
+		if f.GetName() != "iam_group_mapping_writes_total" {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "result" && l.GetValue() == result {
+					total += m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return total
+}
+
+// TestReplace_InvalidatesCacheEvenAfterClientCancels: the write committed,
+// so the fence must still be written when the request context is canceled
+// right after the commit — and a persistent failure is retried once and
+// counted.
+func TestReplace_InvalidatesCacheEvenAfterClientCancels(t *testing.T) {
+	d := newTestDepsWithMetrics(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	d.deptRoleRepo.afterReplace = cancel
+	if _, err := d.svc.ReplaceDeptRoleMappings(ctx, uuid.New(), testOwner, nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if d.cache.invalidateCalls != 1 || d.cache.invalidateCtxErrs[0] != nil {
+		t.Fatalf("expected one invalidation on a live context, got calls=%d ctxErrs=%v", d.cache.invalidateCalls, d.cache.invalidateCtxErrs)
+	}
+
+	reg := prometheus.NewRegistry()
+	metrics, err := observability.NewMetricsOn(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, tr, dr, cache := newFakeDeptRoleRepo(), newFakeTenantRoleRepo(), newFakeDeptRepo(), newFakeCache()
+	cache.invalidateErr = errors.New("valkey down")
+	svc := service.NewGroupMappingService(repo, tr, dr, fakeResolver{repo, tr, dr}, cache, newFakeCatalogClient(), metrics, testLogger(), nooptrace.NewTracerProvider().Tracer("test"))
+	if _, err := svc.ReplaceDeptRoleMappings(context.Background(), uuid.New(), testOwner, nil); err != nil {
+		t.Fatalf("a failed invalidation must not fail the committed write: %v", err)
+	}
+	if cache.invalidateCalls != 2 {
+		t.Fatalf("expected one retry (2 attempts), got %d", cache.invalidateCalls)
+	}
+	if got := counterValue(t, reg, "iam_group_mapping_cache_invalidation_failures_total"); got != 1 {
+		t.Fatalf("expected invalidation failure counted once, got %v", got)
+	}
+}
+
+func TestReplaceDeptMappings_CatalogFailureKeepsCause(t *testing.T) {
+	d := newTestDepsWithMetrics(t)
+	d.catalog.unavailable = true
+	_, err := d.svc.ReplaceDeptMappings(context.Background(), uuid.New(), testOwner, []domain.GroupDeptMapping{{KeycloakGroupName: "g", DepartmentID: uuid.New()}})
+	if code, _ := domain.CodeOf(err); code != domain.ErrCodeCatalogUnavailable {
+		t.Fatalf("expected catalog_service_unavailable, got %v", err)
+	}
+	var de *domain.Error
+	if !errors.As(err, &de) || de.Cause == nil || de.Cause.Error() != "catalog unavailable" {
+		t.Fatalf("expected the catalog client's error preserved as the cause, got %#v", de)
+	}
+}
+
+func TestResolveGroups_CanceledCountsAsCanceled(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	metrics, err := observability.NewMetricsOn(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, tr, dr := newFakeDeptRoleRepo(), newFakeTenantRoleRepo(), newFakeDeptRepo()
+	repo.resolveErr = context.Canceled
+	svc := service.NewGroupMappingService(repo, tr, dr, fakeResolver{repo, tr, dr}, newFakeCache(), newFakeCatalogClient(), metrics, testLogger(), nooptrace.NewTracerProvider().Tracer("test"))
+	if _, err := svc.ResolveGroups(context.Background(), uuid.New(), []string{"g"}); err == nil {
+		t.Fatal("expected an error")
+	}
+	if got := labeledCounter(t, reg, "iam_group_mapping_resolution_calls_total", "canceled"); got != 1 {
+		t.Fatalf("expected resolution_calls_total{result=canceled}=1, got %v", got)
+	}
+	if got := labeledCounter(t, reg, "iam_group_mapping_resolution_calls_total", "error"); got != 0 {
+		t.Fatalf("a cancellation must not count as an error, got %v", got)
+	}
+}
+
+func counterValue(t *testing.T, reg *prometheus.Registry, name string) float64 {
+	t.Helper()
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	for _, f := range families {
+		if f.GetName() == name {
+			return f.GetMetric()[0].GetCounter().GetValue()
+		}
+	}
+	return 0
+}
+
+func labeledCounter(t *testing.T, reg *prometheus.Registry, name, result string) float64 {
+	t.Helper()
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	var total float64
+	for _, f := range families {
+		if f.GetName() != name {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "result" && l.GetValue() == result {
+					total += m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return total
+}
+
+// TestReplaceTenantRoleMappings_DuplicateKeysRejectedBeforeOwnerGuard: a
+// non-owner submitting "Owners"/tenant_owner alongside "owners"/tenant_admin
+// would satisfy the owner guard with the first entry while the second
+// re-roles the same group — the service must reject it itself, without
+// relying on the HTTP DTO.
+func TestReplaceTenantRoleMappings_DuplicateKeysRejectedBeforeOwnerGuard(t *testing.T) {
+	d := newTestDepsWithMetrics(t)
+	tenantID := uuid.New()
+	if _, err := d.svc.ReplaceTenantRoleMappings(context.Background(), tenantID, testOwner, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "Owners", RoleCode: domain.TenantOwner}}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	admin := domain.Actor{UserID: "admin", Roles: []string{"tenant_admin"}}
+	_, err := d.svc.ReplaceTenantRoleMappings(context.Background(), tenantID, admin, []domain.GroupTenantRoleMapping{
+		{KeycloakGroupName: "Owners", RoleCode: domain.TenantOwner},
+		{KeycloakGroupName: "owners", RoleCode: domain.TenantAdmin},
+	})
+	if code, _ := domain.CodeOf(err); code != domain.ErrCodeInvalidRequest {
+		t.Fatalf("expected invalid_request for keys that fold together, got %v", err)
+	}
+}
+
+// TestReplace_UncertainOutcomeStillInvalidates: a cancellation or timeout
+// may have raced a COMMIT the server applied, so the cache is fenced
+// anyway; a plain rejection is not.
+func TestReplace_UncertainOutcomeStillInvalidates(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err        error
+		invalidate bool
+	}{
+		"canceled":         {fmt.Errorf("commit: %w", context.Canceled), true},
+		"deadline":         {fmt.Errorf("commit: %w", context.DeadlineExceeded), true},
+		"stmt timeout":     {domain.NewError(domain.ErrCodeTimeout, "x"), false},
+		"wrapped deadline": {domain.WithCause(domain.ErrCodeTimeout, "x", context.DeadlineExceeded), true},
+		"conflict":         {domain.NewError(domain.ErrCodeConflict, "x"), false},
+		"db down":          {domain.ErrDBUnavailable, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newTestDepsWithMetrics(t)
+			d.deptRoleRepo.replaceErr = tc.err
+			_, _ = d.svc.ReplaceDeptRoleMappings(context.Background(), uuid.New(), testOwner, nil)
+			if got := d.cache.invalidateCalls > 0; got != tc.invalidate {
+				t.Fatalf("invalidated=%v, want %v", got, tc.invalidate)
+			}
+		})
+	}
+}
+
+// TestReplace_WriteConcurrencyBounded: with one write slot, a second
+// concurrent write waits (holding no repository call) and fails with the
+// context error when its deadline passes — writes can never occupy the pool.
+func TestReplace_WriteConcurrencyBounded(t *testing.T) {
+	d := newTestDepsWithMetrics(t)
+	d.svc.SetWriteConcurrency(1)
+	block, entered := make(chan struct{}), make(chan struct{})
+	d.deptRoleRepo.afterReplace = func() { close(entered); <-block }
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := d.svc.ReplaceDeptRoleMappings(context.Background(), uuid.New(), testOwner, nil)
+		done <- err
+	}()
+	<-entered // first write holds the only slot
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := d.svc.ReplaceDeptRoleMappings(ctx, uuid.New(), testOwner, nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected the queued write to time out, got %v", err)
+	}
+	if d.deptRoleRepo.replaceCalls != 1 {
+		t.Fatalf("the queued write must not reach the repository, calls=%d", d.deptRoleRepo.replaceCalls)
+	}
+	d.deptRoleRepo.afterReplace = nil
+	close(block)
+	if err := <-done; err != nil {
+		t.Fatalf("first write: %v", err)
 	}
 }

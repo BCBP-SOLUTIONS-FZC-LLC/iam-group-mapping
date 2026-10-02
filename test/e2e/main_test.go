@@ -13,13 +13,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 
-	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	httpadapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/http"
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/catalogclient"
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/postgres"
@@ -52,6 +53,13 @@ func TestMain(m *testing.M) {
 }
 
 func runTestMain(m *testing.M) int {
+	// gincommon refuses to build collectors before its metrics identity is
+	// set (observability.NewMetricsOn needs it). NewRouter re-applies the
+	// identity with the service name from APP_NAME, so drop any value
+	// inherited from the developer's .env (which the Makefile exports): a
+	// stale name would not match InitForTest's and gincommon would panic.
+	_ = os.Unsetenv("APP_NAME")
+	observability.InitForTest()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
@@ -73,6 +81,10 @@ func runTestMain(m *testing.M) int {
 		DSN:           pg.AppDSN,
 		GUCProvider:   pgcommon.GUCSetFromContext,
 		PGBouncerMode: true,
+		// The production defaults (cmd/group-mapping finalizePgConfig),
+		// applied per transaction by pgcommon.
+		StatementTimeout: 5 * time.Second,
+		LockTimeout:      3 * time.Second,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "connect app pool:", err)
@@ -110,10 +122,17 @@ func runTestMain(m *testing.M) int {
 	deptRepo := postgres.NewGroupDeptRepository(pgPool)
 	catalogClient := catalogclient.NewClient(catalogSrv.URL, catalogSrv.Client(), cache, metrics, logger, tracer)
 
-	groupMappingService := service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, catalogClient, metrics, logger, tracer)
+	groupMappingService := service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, postgres.NewGroupResolutionRepository(pgPool), cache, catalogClient, metrics, logger, tracer)
 
-	router := httpadapter.NewRouter(groupMappingService, pgPool, cache, catalogClient, logger, tracer, "e2e-test", httpadapter.DocsConfig{Environment: "test"})
-	handler = router.Handler()
+	router := httpadapter.NewRouter(groupMappingService, pgPool, cache, catalogClient, logger, tracer, observability.TestBuildVersion, httpadapter.DocsConfig{Environment: "test"})
+	// One handler spanning both listeners (public + internal GM-I1 port).
+	handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/internal/") {
+			router.InternalHandler().ServeHTTP(w, r)
+			return
+		}
+		router.Handler().ServeHTTP(w, r)
+	})
 
 	return m.Run()
 }

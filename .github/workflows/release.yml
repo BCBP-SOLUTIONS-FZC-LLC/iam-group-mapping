@@ -1,6 +1,8 @@
 # Triggered by version tags (e.g. v1.0.0 or v1.1.0-rc.1).
-# Pipeline: validate → build (CHANGELOG gate) → docker (CVE scan + SBOM) →
-# deploy-gate (Helm + Prometheus health check + auto-rollback) → publish
+# Pipeline: validate → build (CHANGELOG gate) → docker (push by digest, CVE
+# scan + SBOM + sign; NO release tags yet) → deploy-gate (Helm + Prometheus
+# health check + auto-rollback) → promote (apply X.Y.Z / X.Y / X / latest to
+# the deployed digest) → publish
 name: Release
 
 "on":
@@ -13,6 +15,14 @@ name: Release
       tag:
         description: 'Tag to release (e.g. v1.0.0)'
         required: true
+      skip_health_gate:
+        description: 'Skip the Prometheus error-rate gate (loud warning; use only when Prometheus is unreachable from CI)'
+        type: boolean
+        default: false
+      allow_downgrade:
+        description: 'Allow deploying a version older than the one in production (backport rollback; loud warning)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,37 +37,63 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ghcr.io/bcbp-solutions-fzc-llc/iam-group-mapping
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  # Helm used by deploy-gate. MUST equal HELM_VERSION in validate-chart.yml
+  # (the version the chart was linted/rendered with) — validate-chart.sh
+  # fails on drift.
+  HELM_VERSION: v4.2.3
 
 jobs:
   validate-test:
     name: Validate / Test
     uses: ./.github/workflows/validate-test.yml
+    secrets: inherit
     with:
       ref: ${{ github.event.inputs.tag || github.ref }}
 
   validate-quality:
     name: Validate / Quality
     uses: ./.github/workflows/validate-quality.yml
+    secrets: inherit
+    with:
+      ref: ${{ github.event.inputs.tag || github.ref }}
+
+  validate-chart:
+    name: Validate / Chart
+    uses: ./.github/workflows/validate-chart.yml
+    secrets: inherit
     with:
       ref: ${{ github.event.inputs.tag || github.ref }}
 
   build:
     name: Build
     runs-on: ubuntu-latest
-    needs: [validate-test, validate-quality]
+    needs: [validate-test, validate-quality, validate-chart]
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.0
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
           fetch-depth: 0
           token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
 
+      # The run itself must come from the tag ref (a tag push, or
+      # `gh workflow run release.yml --ref vX.Y.Z -f tag=vX.Y.Z`): the signing
+      # identity is the run's ref, and deploy-gate only accepts
+      # release.yml@refs/tags/<RELEASE_TAG>.
+      - name: Refuse runs not started from the release tag
+        env:
+          RUN_REF: ${{ github.ref }}
+        run: |
+          if [ "$RUN_REF" != "refs/tags/${RELEASE_TAG}" ]; then
+            echo "::error title=Wrong ref::release.yml must run from refs/tags/${RELEASE_TAG}, not ${RUN_REF}. Push the tag, or dispatch with --ref ${RELEASE_TAG}."
+            exit 1
+          fi
+
       - name: Verify release tag matches checkout
         run: bash .github/scripts/verify-release-tag.sh
 
       - name: Set up Go
-        uses: actions/setup-go@v6.5.0
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
           cache-dependency-path: |
@@ -77,7 +113,7 @@ jobs:
         run: bash .github/scripts/prepare-release-binary.sh
 
       - name: Upload binary artifact
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: binary-${{ env.RELEASE_TAG }}
           path: |
@@ -93,6 +129,8 @@ jobs:
     outputs:
       digest: ${{ steps.pushed.outputs.digest }}
       version: ${{ steps.meta.outputs.version }}
+      # Release tags to apply in the promote job, AFTER deploy-gate passes.
+      tags: ${{ steps.meta.outputs.tags }}
     permissions:
       contents: read
       packages: write
@@ -102,7 +140,7 @@ jobs:
       id-token: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.0
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           ref: ${{ env.RELEASE_TAG }}
           token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
@@ -112,7 +150,7 @@ jobs:
         run: bash .github/scripts/set-source-date-epoch.sh
 
       - name: Log in to GHCR
-        uses: docker/login-action@v4.4.0
+        uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4.4.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -120,7 +158,7 @@ jobs:
 
       - name: Docker metadata
         id: meta
-        uses: docker/metadata-action@v6.1.0
+        uses: docker/metadata-action@80c7e94dd9b9319bd5eb7a0e0fe9291e23a2a2e9 # v6.1.0
         with:
           images: ${{ env.IMAGE_NAME }}
           # Produces: vMAJOR.MINOR.PATCH, vMAJOR.MINOR, vMAJOR (non-pre-releases).
@@ -132,17 +170,41 @@ jobs:
             type=raw,value=latest,enable=${{ !contains(env.RELEASE_TAG, '-') }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4.1.0
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
 
-      - name: Build and push
+      # Release tags are immutable: fail BEFORE building if this version is
+      # already published (the promote job re-checks, since a concurrent run
+      # could race us). Only a definite "not found" counts as absent — an
+      # auth or network error fails the job rather than being read as "free".
+      - name: Refuse to overwrite an existing release tag
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          if out=$(docker buildx imagetools inspect "${IMAGE_NAME}:${VERSION}" 2>&1); then
+            echo "::error::${IMAGE_NAME}:${VERSION} already exists — release tags are immutable. Bump the version instead of re-releasing it."
+            exit 1
+          fi
+          if ! grep -qiE 'not found|manifest unknown|name unknown' <<<"$out"; then
+            echo "::error::Could not determine whether ${IMAGE_NAME}:${VERSION} exists:"
+            echo "$out"
+            exit 1
+          fi
+          echo "${IMAGE_NAME}:${VERSION} is free."
+
+      # Push by digest only — no tag exists in GHCR until the CVE scan
+      # below passes, so nothing can pull a release tag that turns out to be
+      # vulnerable. (A load:true local build cannot carry the provenance/SBOM
+      # attestations, and would mean scanning a different artifact from the
+      # one signed.) The untagged digest from a failed scan is inert.
+      - name: Build and push (by digest, untagged)
         id: pushed
-        uses: docker/build-push-action@v7.3.0
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         with:
           context: .
-          push: true
           provenance: mode=max
           sbom: true
-          tags: ${{ steps.meta.outputs.tags }}
+          outputs: type=image,name=${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             BUILD_VERSION=${{ env.RELEASE_TAG }}
@@ -153,20 +215,21 @@ jobs:
             go_private_token=${{ secrets.GO_PRIVATE_TOKEN }}
 
       - name: Cache Trivy DB
-        uses: actions/cache@v6.0.0
+        uses: actions/cache@2c8a9bd7457de244a408f35966fab2fb45fda9c8 # v6.0.0
         with:
           path: /tmp/trivy-cache
           key: trivy-db-${{ runner.os }}
           restore-keys: |
             trivy-db-${{ runner.os }}-
 
-      # Scan the released image for OS and library CVEs.
-      # Critical/High findings fail the release — a known-vulnerable image
-      # must not be tagged as a release that consuming services will pin.
+      # Scan the exact pushed digest for OS and library CVEs.
+      # Critical/High findings fail the release before any tag is applied —
+      # a known-vulnerable image must not be tagged as a release that
+      # consuming services will pin.
       - name: Scan image for CVEs
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: ${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}
+          image-ref: ${{ env.IMAGE_NAME }}@${{ steps.pushed.outputs.digest }}
           format: sarif
           output: trivy-results.sarif
           ignore-unfixed: true
@@ -176,7 +239,7 @@ jobs:
           cache-dir: /tmp/trivy-cache
 
       - name: Upload Trivy results to GitHub Security
-        uses: github/codeql-action/upload-sarif@v4.37.0
+        uses: github/codeql-action/upload-sarif@99df26d4f13ea111d4ec1a7dddef6063f76b97e9 # v4.37.0
         if: always()
         continue-on-error: true
         with:
@@ -184,23 +247,42 @@ jobs:
 
       # CycloneDX SBOM — full component inventory for compliance / audit.
       - name: Generate SBOM
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: ${{ env.IMAGE_NAME }}:${{ steps.meta.outputs.version }}
+          image-ref: ${{ env.IMAGE_NAME }}@${{ steps.pushed.outputs.digest }}
           format: cyclonedx
           output: sbom.cyclonedx.json
           exit-code: '0'
           cache-dir: /tmp/trivy-cache
 
       - name: Upload SBOM artifact
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: sbom-${{ env.RELEASE_TAG }}
           path: sbom.cyclonedx.json
           retention-days: 90
 
+      # Scan passed — give the digest a unique, never-reused candidate tag
+      # (so registry cleanup policies do not reap an untagged digest before
+      # promotion, and operators can find it). The release tags (X.Y.Z, X.Y,
+      # X, latest) are applied only by the promote job, after deploy-gate
+      # has proven this digest healthy in production.
+      - name: Tag scanned image as release candidate
+        env:
+          DIGEST: ${{ steps.pushed.outputs.digest }}
+        run: |
+          set -euo pipefail
+          CANDIDATE="${IMAGE_NAME}:candidate-${RELEASE_TAG}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker buildx imagetools create -t "$CANDIDATE" "${IMAGE_NAME}@${DIGEST}"
+          got=$(docker buildx imagetools inspect "$CANDIDATE" --format '{{json .Manifest}}' | jq -r .digest)
+          if [ "$got" != "$DIGEST" ]; then
+            echo "::error::${CANDIDATE} resolves to ${got}, expected scanned digest ${DIGEST}"
+            exit 1
+          fi
+          echo "candidate: ${CANDIDATE} -> ${DIGEST}"
+
       - name: Install Cosign
-        uses: sigstore/cosign-installer@v4.1.2
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
 
       - name: Export SLSA provenance
         env:
@@ -208,7 +290,7 @@ jobs:
         run: bash .github/scripts/export-image-provenance.sh
 
       - name: Upload provenance artifact
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: provenance-${{ env.RELEASE_TAG }}
           path: provenance.slsa.json
@@ -219,68 +301,252 @@ jobs:
           cosign sign --yes \
             "${{ env.IMAGE_NAME }}@${{ steps.pushed.outputs.digest }}"
 
+      # Exact, pinned identity: THIS repo's release.yml at THIS release's tag
+      # (the keyless certificate's SAN is https://github.com/<job_workflow_ref>).
+      # Not github.workflow_ref, which is whatever ref the run came from — a
+      # dispatch from an unreviewed branch would sign and "verify" under its
+      # own identity. The build job refuses to run from anything but the tag
+      # ref, and verify-release-tag.sh requires the tag's commit on main.
       - name: Verify image signature
+        env:
+          CERT_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@refs/tags/${{ env.RELEASE_TAG }}
         run: |
           cosign verify \
-            --certificate-identity-regexp "^https://github\.com/${{ github.repository }}/.github/workflows/.*@refs/tags/.*$" \
+            --certificate-identity "${CERT_IDENTITY}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             "${{ env.IMAGE_NAME }}@${{ steps.pushed.outputs.digest }}"
 
   # Post-deploy health gate — always runs; requires KUBECONFIG_B64 secret to be set.
-  # Deploys the image with Helm, waits for rollout, verifies the deployed digest
-  # matches what was pushed, then checks the error rate for 2 minutes.
-  # On failure, automatically rolls back and fails the release.
-  # Requires: KUBECONFIG_B64 secret, K8S_NAMESPACE var (optional), PROMETHEUS_URL var (optional).
-  # If KUBECONFIG_B64 is not configured this job fails immediately — set it before tagging releases.
+  # Verifies the image signature, captures a pre-deploy traffic baseline,
+  # deploys with Helm (production overlay values-production.yaml, or
+  # vars.PRODUCTION_VALUES_FILE; --timeout 10m), waits for rollout, verifies
+  # the deployed digest matches what was pushed, asserts every pod has an
+  # istio-proxy when the mesh is enabled, then runs the 2-minute health gate
+  # (.github/scripts/health-gate.sh). On failure, rolls back (or uninstalls a
+  # first install) and fails the release.
+  # Requires: KUBECONFIG_B64 secret, K8S_NAMESPACE var (no default — the job
+  # fails when unset), PROMETHEUS_URL var, and two PRE-PROVISIONED Secrets in
+  # the namespace (External Secrets Operator / Secrets Manager CSI): the app
+  # Secret (DATABASE_URL [+ VALKEY_PASSWORD / VALKEY_USERNAME]) named by the
+  # APP_EXISTING_SECRET var or existingSecret in the overlay, and the
+  # migration DSN Secret named by the MIGRATION_EXISTING_SECRET var or
+  # migration.existingSecret in the overlay. No credential passes through
+  # this workflow: strictProduction rejects secretValues and
+  # migration.databaseURL, so the former RELEASE_DATABASE_URL /
+  # RELEASE_VALKEY_PASSWORD / RELEASE_MIGRATION_DATABASE_URL secrets are no
+  # longer read.
+  # PROMETHEUS_URL unset fails the gate too, unless explicitly skipped (skip_health_gate
+  # dispatch input or ALLOW_SKIP_HEALTH_GATE=true repo var) — a skip is a loud warning.
   deploy-gate:
     name: Post-deploy health gate
-    runs-on: ubuntu-latest
+    # A GitHub-hosted runner reaches only a PUBLIC EKS endpoint and a
+    # Prometheus reachable from the internet. For a private endpoint or an
+    # in-cluster PROMETHEUS_URL, set vars.DEPLOY_RUNNER to a self-hosted
+    # runner label inside the VPC (docs/runbooks.md "Deploy and rollback").
+    runs-on: ${{ vars.DEPLOY_RUNNER || 'ubuntu-latest' }}
     needs: [build, docker]
+    # Bounded (default 360m): helm --timeout 10m + rollout + 2m gate +
+    # rollback 10m fit well inside.
+    timeout-minutes: 45
     environment: production
+    # One production deploy at a time across ALL tags/dispatches (the
+    # workflow-level group is per-ref, so two tags could otherwise deploy
+    # concurrently); a queued deploy waits instead of cancelling a running
+    # helm upgrade mid-flight.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: read
+      # AWS OIDC (configure-aws-credentials) when vars.AWS_DEPLOY_ROLE_ARN is set.
+      id-token: write
+    env:
+      NAMESPACE: ${{ vars.K8S_NAMESPACE }}
+      PRODUCTION_VALUES_FILE: ${{ vars.PRODUCTION_VALUES_FILE || 'deploy/helm/group-mapping/values-production.yaml' }}
+      IMAGE_DIGEST: ${{ needs.docker.outputs.digest }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.0
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           ref: ${{ env.RELEASE_TAG }}
           token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
 
-      - name: Verify KUBECONFIG_B64 is configured
+      - name: Verify deploy configuration
+        env:
+          KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
         run: |
-          if [ -z "${{ secrets.KUBECONFIG_B64 }}" ]; then
+          set -euo pipefail
+          if [ -z "$KUBECONFIG_B64" ]; then
             echo "::error::KUBECONFIG_B64 secret is not set. Configure the kubeconfig for the production cluster before tagging releases."
             exit 1
           fi
+          if [ -z "$NAMESPACE" ]; then
+            echo "::error::K8S_NAMESPACE repo variable is not set — refusing to guess a namespace (there is no default)."
+            exit 1
+          fi
+          if [ ! -f "$PRODUCTION_VALUES_FILE" ]; then
+            echo "::error::Production values file '${PRODUCTION_VALUES_FILE}' not found (PRODUCTION_VALUES_FILE var, default deploy/helm/group-mapping/values-production.yaml)."
+            exit 1
+          fi
+          echo "Namespace: ${NAMESPACE}; production values: ${PRODUCTION_VALUES_FILE}"
+
+      # Cluster credentials — one of:
+      #  (a) vars.AWS_DEPLOY_ROLE_ARN + vars.EKS_CLUSTER_NAME: GitHub OIDC →
+      #      an IAM role mapped to a deploy identity in the cluster (EKS
+      #      access entry / aws-auth); kubeconfig built by
+      #      `aws eks update-kubeconfig` (exec: aws eks get-token).
+      #  (b) secrets.KUBECONFIG_B64: a self-contained kubeconfig — e.g. a
+      #      ServiceAccount token. An `exec: aws eks get-token` kubeconfig
+      #      does NOT work here without (a)'s AWS credentials.
+      - name: Configure AWS credentials (OIDC)
+        if: vars.AWS_DEPLOY_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
 
       - name: Configure kubectl
+        env:
+          KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
+          EKS_CLUSTER_NAME: ${{ vars.EKS_CLUSTER_NAME }}
+          AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          AWS_REGION_VAR: ${{ vars.AWS_REGION }}
         run: |
-          echo "${{ secrets.KUBECONFIG_B64 }}" | base64 -d > "$RUNNER_TEMP/kubeconfig"
+          set -euo pipefail
+          umask 077
+          if [ -n "$AWS_DEPLOY_ROLE_ARN" ] && [ -n "$EKS_CLUSTER_NAME" ]; then
+            aws eks update-kubeconfig --name "$EKS_CLUSTER_NAME" --region "$AWS_REGION_VAR" --kubeconfig "$RUNNER_TEMP/kubeconfig"
+          elif [ -n "$KUBECONFIG_B64" ]; then
+            printf '%s' "$KUBECONFIG_B64" | base64 -d > "$RUNNER_TEMP/kubeconfig"
+          else
+            echo "::error title=No cluster credentials::set vars.AWS_DEPLOY_ROLE_ARN + vars.EKS_CLUSTER_NAME (+ vars.AWS_REGION), or secrets.KUBECONFIG_B64 (docs/runbooks.md)."
+            exit 1
+          fi
           echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+          kubectl version --request-timeout=15s >/dev/null || { echo "::error title=Cluster unreachable::cannot reach the API server with these credentials from this runner (private endpoint? use vars.DEPLOY_RUNNER)."; exit 1; }
 
       - name: Set up Helm
-        uses: azure/setup-helm@v5.0.1
+        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      # Re-verify the signature at deploy time, against the digest about to
+      # be deployed — same keyless identity as the docker job's sign step
+      # (this run's own workflow ref), so only an image signed by this
+      # workflow file at this ref can reach production.
+      # cosign reads the signature from the (private) GHCR repository.
+      - name: Log in to GHCR
+        uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4.4.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Verify image signature before deploy
+        env:
+          CERT_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@refs/tags/${{ env.RELEASE_TAG }}
+        run: |
+          set -euo pipefail
+          cosign verify \
+            --certificate-identity "${CERT_IDENTITY}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "${IMAGE_NAME}@${IMAGE_DIGEST}" > /dev/null
+          echo "cosign: ${IMAGE_NAME}@${IMAGE_DIGEST} verified for ${CERT_IDENTITY}"
+
+      # Release values: the image digest (+ tag, ignored once a digest is
+      # set) and, optionally, the NAMES of the pre-provisioned Secrets —
+      # never a credential (strictProduction rejects secretValues and
+      # migration.databaseURL). jq builds the file as JSON (a YAML subset).
+      # Only NON-EMPTY values are written: an empty string would otherwise
+      # override (blank out) what the production overlay sets. The release
+      # tag itself is not pushed yet (promote job) — the deploy pins the
+      # digest, so that is fine.
+      - name: Write release values file
+        env:
+          APP_EXISTING_SECRET: ${{ vars.APP_EXISTING_SECRET }}
+          MIGRATION_EXISTING_SECRET: ${{ vars.MIGRATION_EXISTING_SECRET }}
+          IMAGE_TAG: ${{ needs.docker.outputs.version }}
+        run: |
+          set -euo pipefail
+          umask 077
+          VALUES_FILE="$RUNNER_TEMP/release-values.json"
+          jq -n \
+            --arg tag "$IMAGE_TAG" \
+            --arg digest "$IMAGE_DIGEST" \
+            --arg asecret "$APP_EXISTING_SECRET" \
+            --arg msecret "$MIGRATION_EXISTING_SECRET" \
+            'def nonempty: with_entries(select(.value != ""));
+            ({
+              image: {tag: $tag, digest: $digest},
+              migration: ({existingSecret: $msecret} | nonempty)
+            } + ({existingSecret: $asecret} | nonempty))
+            | with_entries(select(.value != {}))' > "$VALUES_FILE"
+          chmod 600 "$VALUES_FILE"
+          echo "VALUES_FILE=$VALUES_FILE" >> "$GITHUB_ENV"
+
+      # Pre-deploy traffic baseline (non-probe + GM-I1 + misrouted-4xx rates
+      # over the 10 minutes BEFORE the upgrade) — lets the health gate tell
+      # a quiet service from one whose callers can no longer reach the new
+      # pods. A failed query fails here, before anything is deployed.
+      - name: Capture pre-deploy traffic baseline
+        env:
+          PROM_URL: ${{ vars.PROMETHEUS_URL }}
+          # SKIP_GATE: this run's explicit skip_health_gate input — skips the gate
+          # outright. ALLOW_NO_PROM: the standing ALLOW_SKIP_HEALTH_GATE repo
+          # variable — only permits deploying when PROMETHEUS_URL is unset, so
+          # it can never silently skip a gate that could have run.
+          SKIP_GATE: ${{ github.event.inputs.skip_health_gate == 'true' }}
+          ALLOW_NO_PROM: ${{ vars.ALLOW_SKIP_HEALTH_GATE == 'true' }}
+        run: bash .github/scripts/health-baseline.sh
 
       # Deploy the just-published image via Helm so the gate is never a no-op,
-      # regardless of whether a GitOps controller is configured.
+      # regardless of whether a GitOps controller is configured. Values are
+      # layered chart defaults → production overlay → release values (image
+      # digest + Secret names; no credentials). The overlay's REPLACE_ME / strictProduction guards
+      # fail the render before anything touches the cluster. Migrations run
+      # first as the chart's pre-upgrade hook Job; a failed migration fails
+      # (and --rollback-on-failure — Helm 4's name for --atomic — rolls back)
+      # the release before any pod rolls. --timeout 10m covers the migration
+      # hook (activeDeadlineSeconds 240) plus a 25%-surge rollout of up to
+      # maxReplicas pods (each up to the 60s startup budget).
+      # Records PRE_REV (rollback target) and refuses a downgrade.
+      - name: Record deployed revision and refuse downgrades
+        env:
+          VERSION: ${{ needs.docker.outputs.version }}
+          ALLOW_DOWNGRADE: ${{ github.event.inputs.allow_downgrade == 'true' }}
+        run: bash .github/scripts/pre-deploy-check.sh
+
       - name: Deploy with Helm
+        id: deploy
         run: |
           helm upgrade group-mapping ./deploy/helm/group-mapping \
             --install \
             --wait \
-            --timeout=5m \
-            --namespace="${{ vars.K8S_NAMESPACE || 'default' }}" \
-            --set image.tag="${{ needs.docker.outputs.version }}" \
-            --set secretValues.DATABASE_URL="${{ secrets.RELEASE_DATABASE_URL }}" \
-            --set secretValues.VALKEY_PASSWORD="${{ secrets.RELEASE_VALKEY_PASSWORD }}" \
-            --atomic
+            --timeout=10m \
+            --namespace="$NAMESPACE" \
+            --values "$PRODUCTION_VALUES_FILE" \
+            --values "$VALUES_FILE" \
+            --rollback-on-failure
+
+      # This run's revision — release-rollback.sh's idempotency marker.
+      - name: Record this run's revision
+        if: steps.deploy.outcome == 'success'
+        run: |
+          set -euo pipefail
+          echo "DEPLOYED_REV=$(helm status group-mapping --namespace="$NAMESPACE" -o json | jq -r .version)" >> "$GITHUB_ENV"
 
       # Verify the running image digest matches what was signed and published.
       # Guards against a GitOps controller or deployment process substituting a
       # different image after the Helm upgrade.
       - name: Verify deployed image digest
         run: |
-          EXPECTED_DIGEST="${{ needs.docker.outputs.digest }}"
+          EXPECTED_DIGEST="$IMAGE_DIGEST"
           ACTUAL=$(kubectl get deployment group-mapping \
-            --namespace="${{ vars.K8S_NAMESPACE || 'default' }}" \
+            --namespace="$NAMESPACE" \
             -o jsonpath='{.spec.template.spec.containers[0].image}')
           echo "Expected digest: ${EXPECTED_DIGEST}"
           echo "Deployed image:  ${ACTUAL}"
@@ -292,53 +558,139 @@ jobs:
             fi
             echo "Digest verified: deployed image matches published artifact."
           else
-            echo "::warning::Deployed image is not digest-pinned — cannot verify supply-chain integrity. Pin image digests in the Helm values."
+            echo "::error::Deployed image is not digest-pinned (image.digest was passed to Helm) — something rewrote the image reference."
+            exit 1
           fi
 
       - name: Wait for rollout
         run: |
           kubectl rollout status deployment/group-mapping \
-            --namespace="${{ vars.K8S_NAMESPACE || 'default' }}" \
-            --timeout=5m
+            --namespace="$NAMESPACE" \
+            --timeout=10m
 
-      - name: Health gate — error rate < 1% for 2 minutes
+      # Mesh enabled for this release (mesh.enabled or either mesh policy, as
+      # the chart's meshEnabled helper) ⇒ every Running app pod must carry an
+      # istio-proxy container (sidecar or native-sidecar init container);
+      # a proxy-less pod is outside the mTLS/AuthorizationPolicy the chart
+      # rendered, so GM-I1 would be unprotected. Fails → rollback.
+      - name: Assert Istio sidecar on every pod
+        run: bash .github/scripts/assert-mesh-sidecars.sh
+
+      # See .github/scripts/health-gate.sh for the full check list: scrape
+      # health, traffic drop vs the pre-deploy baseline (non-probe and GM-I1),
+      # Istio 403/503 at the destination sidecar (when Istio metrics exist),
+      # 5xx ratio > 1%, and a misrouted-4xx spike (GM-I1 callers still on
+      # :8080). No traffic before or after → pass with a ::warning::. Any
+      # failed Prometheus query rolls back.
+      - name: Health gate — traffic, sidecar and error-rate checks over 2 minutes
+        env:
+          PROM_URL: ${{ vars.PROMETHEUS_URL }}
+          # SKIP_GATE: this run's explicit skip_health_gate input — skips the gate
+          # outright. ALLOW_NO_PROM: the standing ALLOW_SKIP_HEALTH_GATE repo
+          # variable — only permits deploying when PROMETHEUS_URL is unset, so
+          # it can never silently skip a gate that could have run.
+          SKIP_GATE: ${{ github.event.inputs.skip_health_gate == 'true' }}
+          ALLOW_NO_PROM: ${{ vars.ALLOW_SKIP_HEALTH_GATE == 'true' }}
+        run: bash .github/scripts/health-gate.sh
+
+      # Any failure AFTER a successful helm upgrade — the digest check (a
+      # substituted image), rollout wait, sidecar assertion or health gate,
+      # including a transient API error that exits a script before its own
+      # rollback — must not leave the suspect release serving. The rollback
+      # script is idempotent: it is a no-op when the deployed digest is no
+      # longer this run's revision (a check already rolled back). Also runs on
+      # cancellation, so cancelling mid-gate never leaves an un-gated release.
+      - name: Roll back after any post-deploy failure or cancellation
+        if: (failure() || cancelled()) && steps.deploy.outcome == 'success'
+        run: bash .github/scripts/release-rollback.sh
+
+      - name: Remove release values file and kubeconfig
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release-values.json" "$RUNNER_TEMP/kubeconfig"
+
+  # Apply the release tags only now that deploy-gate has proven the digest
+  # healthy in production — a release tag that consumers pin can never
+  # point at an image that failed its gate. imagetools create with a single
+  # source is a carbon copy: every tag points at the same manifest-list
+  # digest that was scanned, signed (cosign signs the digest, so the
+  # signature and BuildKit provenance/SBOM attestations follow the tags
+  # automatically) and deployed.
+  promote:
+    name: Promote release tags
+    runs-on: ubuntu-latest
+    needs: [docker, deploy-gate]
+    # Serialized like deploys: two runs reading then moving floating tags
+    # concurrently could still move `latest` backwards.
+    concurrency:
+      group: promote-tags
+      cancel-in-progress: false
+    if: needs.docker.result == 'success' && needs.deploy-gate.result == 'success'
+    permissions:
+      contents: read
+      packages: write
+    env:
+      DIGEST: ${{ needs.docker.outputs.digest }}
+      VERSION: ${{ needs.docker.outputs.version }}
+      TAGS: ${{ needs.docker.outputs.tags }}
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4.4.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+
+      # For .github/scripts/promote-tags.sh only.
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
+
+      # Re-check immediately before tagging: the docker job's check ran
+      # minutes ago. The full version tag is immutable — refuse to move it to
+      # a different digest. (Same digest = a re-run of this job; harmless.)
+      # The floating X.Y / X / latest tags move only forward (next step).
+      - name: Refuse to overwrite an existing release tag
         run: |
-          PROM_URL="${{ vars.PROMETHEUS_URL }}"
-          if [ -z "$PROM_URL" ]; then
-            echo "PROMETHEUS_URL not set — skipping error-rate check"
-            exit 0
-          fi
-          QUERY='sum(rate(group_mapping_requests_total{job=~".*group-mapping.*",status=~"5.."}[2m]))/sum(rate(group_mapping_requests_total{job=~".*group-mapping.*"}[2m]))'
-          # Sleep AFTER confirming Prometheus is configured so the 2-minute window
-          # only runs when there is actually something to measure.
-          sleep 120
-          RATE=$(curl -sf "${PROM_URL}/api/v1/query" \
-            --data-urlencode "query=${QUERY}" | jq -r '.data.result[0].value[1] // "0"')
-          echo "5xx rate: ${RATE}"
-          if awk "BEGIN{exit !($RATE > 0.01)}"; then
-            echo "ERROR: 5xx rate ${RATE} exceeds 1% threshold — rolling back"
-            # Use helm rollback so Helm's release history stays consistent.
-            # kubectl rollout undo bypasses the Helm state machine and leaves
-            # subsequent helm upgrade calls working from the wrong baseline.
-            helm rollback group-mapping \
-              --namespace="${{ vars.K8S_NAMESPACE || 'default' }}" \
-              --wait
+          set -euo pipefail
+          if out=$(docker buildx imagetools inspect "${IMAGE_NAME}:${VERSION}" --format '{{json .Manifest}}' 2>&1); then
+            got=$(jq -r .digest <<<"$out")
+            if [ "$got" != "$DIGEST" ]; then
+              echo "::error::${IMAGE_NAME}:${VERSION} already exists at ${got} (this release deployed ${DIGEST}) — refusing to overwrite an immutable release tag."
+              exit 1
+            fi
+            echo "${IMAGE_NAME}:${VERSION} already points at ${DIGEST} (re-run)."
+          elif ! grep -qiE 'not found|manifest unknown|name unknown' <<<"$out"; then
+            echo "::error::Could not determine whether ${IMAGE_NAME}:${VERSION} exists:"
+            echo "$out"
             exit 1
           fi
-          echo "Health gate passed — 5xx rate ${RATE} is below 1%"
+
+      # X.Y.Z always; X.Y / X / latest only when this version is
+      # semver-greater than (or equal to) what each currently points at —
+      # read from that image's org.opencontainers.image.version label — so a
+      # patch on an older line never drags `latest` backwards. Undeterminable
+      # → the floating tag is left alone with a ::warning::.
+      - name: Tag deployed digest
+        run: bash .github/scripts/promote-tags.sh
 
   publish:
     name: GitHub Release
     runs-on: ubuntu-latest
     # deploy-gate must succeed — a skipped gate means the release was never
     # deployed to production and downstream consumers must not pin the tag.
-    needs: [build, docker, deploy-gate]
-    if: needs.build.result == 'success' && needs.docker.result == 'success' && needs.deploy-gate.result == 'success'
+    # promote must succeed — the release notes reference the image tags.
+    needs: [build, docker, deploy-gate, promote]
+    if: needs.build.result == 'success' && needs.docker.result == 'success' && needs.deploy-gate.result == 'success' && needs.promote.result == 'success'
     permissions:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.0
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           ref: ${{ env.RELEASE_TAG }}
           fetch-depth: 0
@@ -351,17 +703,17 @@ jobs:
         run: bash .github/scripts/extract-release-notes.sh
 
       - name: Download SBOM
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: sbom-${{ env.RELEASE_TAG }}
 
       - name: Download provenance
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: provenance-${{ env.RELEASE_TAG }}
 
       - name: Download binary
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: binary-${{ env.RELEASE_TAG }}
           path: .

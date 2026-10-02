@@ -20,6 +20,8 @@ profile.cov
 
 # Build output
 /bin/
+# `go build ./cmd/group-mapping` from the repo root drops the binary here.
+/group-mapping
 .docker-digests
 
 # Dependency directories (remove the comment below to include it)

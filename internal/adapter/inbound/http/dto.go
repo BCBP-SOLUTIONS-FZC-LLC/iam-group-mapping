@@ -33,9 +33,16 @@ type DeptRoleMappingInput struct {
 }
 
 // DeptRoleMappingListRequest is the GM-2 request body (LLD §5.1: every
-// GM-2/GM-4/GM-5 body shares the "mappings" envelope key).
+// GM-2/GM-4/GM-5 body shares the "mappings" envelope key). "mappings" is
+// required: a PUT is a full replacement, so a missing or misspelled key
+// must be a 400, never an implicit "delete everything" (send an explicit
+// [] for that). max=500 caps entries per request: the 1 MiB body limit
+// alone admits ~10k mappings — one oversized reconcile transaction (and,
+// for GM-4, one oversized Catalog validation) per request. The same
+// envelope tags apply to the GM-4/GM-5 bodies below; GM-I1 caps groups at
+// 1000.
 type DeptRoleMappingListRequest struct {
-	Mappings []DeptRoleMappingInput `json:"mappings"`
+	Mappings []DeptRoleMappingInput `json:"mappings" binding:"required,max=500,dive"`
 }
 
 // DeptRoleMappingListResponse is the GM-1/GM-2 response body.
@@ -65,7 +72,7 @@ type DeptMappingInput struct {
 
 // DeptMappingListRequest is the GM-4 request body.
 type DeptMappingListRequest struct {
-	Mappings []DeptMappingInput `json:"mappings"`
+	Mappings []DeptMappingInput `json:"mappings" binding:"required,max=500,dive"`
 }
 
 // DeptMappingListResponse is the GM-3/GM-4 response body.
@@ -93,7 +100,7 @@ type TenantRoleMappingInput struct {
 
 // TenantRoleMappingListRequest is the GM-5 request body.
 type TenantRoleMappingListRequest struct {
-	Mappings []TenantRoleMappingInput `json:"mappings"`
+	Mappings []TenantRoleMappingInput `json:"mappings" binding:"required,max=500,dive"`
 }
 
 // TenantRoleMappingListResponse is the GM-5/GM-6 response body.
@@ -103,7 +110,7 @@ type TenantRoleMappingListResponse struct {
 
 // GroupResolutionRequest is the GM-I1 request body.
 type GroupResolutionRequest struct {
-	Groups []string `json:"groups"`
+	Groups []string `json:"groups" binding:"required,max=1000"`
 }
 
 // GroupResolutionResponse is the GM-I1 response body — the one endpoint
@@ -178,29 +185,32 @@ func toTenantRoleMappingDTOs(mappings []domain.GroupTenantRoleMapping) []TenantR
 
 // checkNoDuplicateDeptRoleKeys returns invalid_request if any
 // keycloak_group_name appears more than once in a GM-2 request body.
-// The DB unique constraint on (tenant_id, keycloak_group_name) would catch
-// this too, but surfaces as an unhandled 500 unique_violation without this
-// pre-check (GM2-VAL-07).
+// Names compare by domain.GroupKey, matching GM-I1 resolution, the
+// reconcile key, and the DB's unique (tenant_id, group_key) index
+// (0001_init) — "Admins" and "admins" are the same group
+// (GM2-VAL-07).
 func checkNoDuplicateDeptRoleKeys(mappings []domain.GroupDeptRoleMapping) error {
 	seen := make(map[string]struct{}, len(mappings))
 	for _, m := range mappings {
-		if _, dup := seen[m.KeycloakGroupName]; dup {
+		key := domain.GroupKey(m.KeycloakGroupName)
+		if _, dup := seen[key]; dup {
 			return domain.NewError(domain.ErrCodeInvalidRequest,
 				"duplicate keycloak_group_name in request: "+m.KeycloakGroupName)
 		}
-		seen[m.KeycloakGroupName] = struct{}{}
+		seen[key] = struct{}{}
 	}
 	return nil
 }
 
 // checkNoDuplicateDeptKeys returns invalid_request if any
 // (keycloak_group_name, department_id) pair appears more than once in a GM-4
-// request body, matching the DB unique constraint on
-// (tenant_id, keycloak_group_name, department_id) (GM2-VAL-07 equivalent).
+// request body (group name compared by domain.GroupKey), matching the DB
+// unique index on (tenant_id, group_key, department_id)
+// (GM2-VAL-07 equivalent).
 func checkNoDuplicateDeptKeys(mappings []domain.GroupDeptMapping) error {
 	seen := make(map[string]struct{}, len(mappings))
 	for _, m := range mappings {
-		key := m.KeycloakGroupName + "|" + m.DepartmentID.String()
+		key := domain.GroupKey(m.KeycloakGroupName) + "|" + m.DepartmentID.String()
 		if _, dup := seen[key]; dup {
 			return domain.NewError(domain.ErrCodeInvalidRequest,
 				"duplicate (keycloak_group_name, department_id) pair in request: "+m.KeycloakGroupName)
@@ -215,21 +225,26 @@ func checkNoDuplicateDeptKeys(mappings []domain.GroupDeptMapping) error {
 func checkNoDuplicateTenantRoleKeys(mappings []domain.GroupTenantRoleMapping) error {
 	seen := make(map[string]struct{}, len(mappings))
 	for _, m := range mappings {
-		if _, dup := seen[m.KeycloakGroupName]; dup {
+		key := domain.GroupKey(m.KeycloakGroupName)
+		if _, dup := seen[key]; dup {
 			return domain.NewError(domain.ErrCodeInvalidRequest,
 				"duplicate keycloak_group_name in request: "+m.KeycloakGroupName)
 		}
-		seen[m.KeycloakGroupName] = struct{}{}
+		seen[key] = struct{}{}
 	}
 	return nil
 }
 
+// The from*Input converters store group names in canonical form
+// (domain.NormalizeGroupName: trimmed, NFC): GM-I1 normalizes the names it
+// is asked to resolve the same way, so a stored "Admins " or a decomposed
+// accent would otherwise never match anything.
 func fromDeptRoleMappingInput(in DeptRoleMappingInput) (domain.GroupDeptRoleMapping, error) {
 	role, err := domain.ParseDeptRole(in.RoleCode)
 	if err != nil {
 		return domain.GroupDeptRoleMapping{}, err
 	}
-	m := domain.GroupDeptRoleMapping{KeycloakGroupName: in.KeycloakGroupName, RoleCode: role}
+	m := domain.GroupDeptRoleMapping{KeycloakGroupName: domain.NormalizeGroupName(in.KeycloakGroupName), RoleCode: role}
 	if err := m.Validate(); err != nil {
 		return domain.GroupDeptRoleMapping{}, err
 	}
@@ -241,7 +256,7 @@ func fromDeptMappingInput(in DeptMappingInput) (domain.GroupDeptMapping, error) 
 	if err != nil {
 		return domain.GroupDeptMapping{}, domain.NewError(domain.ErrCodeInvalidRequest, "department_id must be a valid UUID")
 	}
-	m := domain.GroupDeptMapping{KeycloakGroupName: in.KeycloakGroupName, DepartmentID: departmentID}
+	m := domain.GroupDeptMapping{KeycloakGroupName: domain.NormalizeGroupName(in.KeycloakGroupName), DepartmentID: departmentID}
 	if err := m.Validate(); err != nil {
 		return domain.GroupDeptMapping{}, err
 	}
@@ -253,7 +268,7 @@ func fromTenantRoleMappingInput(in TenantRoleMappingInput) (domain.GroupTenantRo
 	if err != nil {
 		return domain.GroupTenantRoleMapping{}, err
 	}
-	m := domain.GroupTenantRoleMapping{KeycloakGroupName: in.KeycloakGroupName, RoleCode: role}
+	m := domain.GroupTenantRoleMapping{KeycloakGroupName: domain.NormalizeGroupName(in.KeycloakGroupName), RoleCode: role}
 	if err := m.Validate(); err != nil {
 		return domain.GroupTenantRoleMapping{}, err
 	}

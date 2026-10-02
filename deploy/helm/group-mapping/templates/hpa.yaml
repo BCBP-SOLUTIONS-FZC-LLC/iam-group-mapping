@@ -22,6 +22,8 @@ spec:
           averageUtilization: {{ .Values.autoscaling.targetCPUUtilizationPercentage }}
     {{- end }}
     {{- if .Values.autoscaling.targetMemoryUtilizationPercentage }}
+    # Opt-in (values.yaml default 0): Go retains heap up to GOMEMLIMIT, so
+    # memory utilization does not track load and blocks scale-in.
     - type: Resource
       resource:
         name: memory
@@ -35,11 +37,17 @@ spec:
     # PREREQUISITE: the prometheus-adapter must be installed and configured
     # with the rule at deploy/monitoring/prometheus-adapter-rule.yaml.
     # Without it this metric is silently absent from the custom metrics API
-    # and HPA falls back to CPU/memory only.
+    # and HPA falls back to CPU/memory only. The adapter rule serves this
+    # name (observability standard: <domain>_<service>_*) and, until the
+    # compatibility sunset, the legacy un-prefixed one as well. Apply the
+    # adapter rule BEFORE upgrading the chart, or this metric is absent
+    # until you do. Source: platform_http_requests_total (gincommon;
+    # metric_status: proposed, awaiting registry ratification). The adapter
+    # rule must read that name.
     - type: Pods
       pods:
         metric:
-          name: group_mapping_requests_per_second
+          name: iam_group_mapping_requests_per_second
         target:
           type: AverageValue
           averageValue: {{ .Values.autoscaling.targetRPSPerReplica }}

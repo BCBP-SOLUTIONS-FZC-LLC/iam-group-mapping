@@ -1,0 +1,18 @@
+-- LOCAL DEVELOPMENT ONLY — mounted into the docker-compose postgres
+-- container's /docker-entrypoint-initdb.d, so it runs once, as the
+-- POSTGRES_USER superuser, when the data volume is first initialized.
+--
+-- Migration 0001 no longer gives group_mapping_app a password: it creates
+-- the role NOLOGIN only if it is absent, and refuses to proceed if an
+-- existing role has SUPERUSER or BYPASSRLS. In every real environment infra sets the password out
+-- of band (docs/runbooks.md, "Deploy and rollback"). This file is that
+-- out-of-band step for the dev stack: pre-creating the role with LOGIN and
+-- the dev password means the migration's IF NOT EXISTS skips creation and
+-- only checks the attributes. The password matches DATABASE_URL in
+-- docker-compose.yml / .env.example and is refused in production by
+-- cmd/group-mapping/config.go.
+--
+-- An existing postgres-data volume skips init scripts entirely: run
+-- `make compose-down` (drops volumes) once, or apply the ALTER below by hand:
+--   ALTER ROLE group_mapping_app LOGIN PASSWORD 'group_mapping_app_dev_password';
+CREATE ROLE group_mapping_app LOGIN PASSWORD 'group_mapping_app_dev_password' NOSUPERUSER NOBYPASSRLS;

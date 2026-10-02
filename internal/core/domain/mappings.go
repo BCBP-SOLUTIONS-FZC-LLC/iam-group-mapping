@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 // maxGroupNameLen is the maximum allowed byte length of a keycloak_group_name.
@@ -12,6 +14,36 @@ import (
 // operational purpose and waste index space; 255 bytes covers every realistic
 // Keycloak group name.
 const maxGroupNameLen = 255
+
+// NormalizeGroupName is the canonical form a group name is stored and
+// looked up in: surrounding whitespace trimmed and Unicode NFC-normalized,
+// so a name typed with a combining accent ("e" + U+0301) and one with the
+// precomposed character ("é") are the same group — both when written by a
+// PUT and when presented by an IdP token to GM-I1. Case is NOT folded
+// here — the stored name keeps the admin's spelling; see GroupKey.
+func NormalizeGroupName(name string) string {
+	return norm.NFC.String(strings.TrimSpace(name))
+}
+
+// GroupKey is the case-insensitive match key for a group name: the
+// normalized name with full Unicode case folding. It is the single
+// case-folding authority for this service — the stored group_key column
+// and its unique indexes, the reconcile diff, the request DTOs' duplicate
+// checks, and GM-I1's lookup all use it. Folding in Postgres (lower())
+// instead would depend on the database's LC_CTYPE: on a C/POSIX-ctype
+// database lower() folds only ASCII, so a PUT and a login would disagree
+// on whether "Äpfel" and "äpfel" are the same group.
+func GroupKey(name string) string {
+	// A cases.Caser is stateful and not safe for concurrent use, so one is
+	// built per call.
+	return cases.Fold().String(NormalizeGroupName(name))
+}
+
+// GroupNameFits reports whether name is within the stored-name length
+// limit. A longer name can never match a stored mapping.
+func GroupNameFits(name string) bool {
+	return len(name) <= maxGroupNameLen
+}
 
 // validateGroupName enforces the three character-level invariants that apply
 // to every keycloak_group_name before it is persisted:

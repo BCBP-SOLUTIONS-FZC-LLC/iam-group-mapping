@@ -12,8 +12,7 @@ import (
 	"os"
 	"time"
 
-	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
-	"github.com/jackc/pgx/v5"
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 
@@ -83,6 +82,13 @@ func StartPostgres(ctx context.Context) (*PostgresFixture, func(), error) {
 		return nil, nil, fmt.Errorf("apply migrations: %w", err)
 	}
 
+	// The migration creates group_mapping_app NOLOGIN with no password; its
+	// login is provisioned out of band — here, as the fixture's superuser.
+	if err := execAdmin(ctx, adminDSN, `ALTER ROLE group_mapping_app LOGIN PASSWORD 'group_mapping_app_dev_password'`); err != nil {
+		teardown()
+		return nil, nil, fmt.Errorf("provision app role login: %w", err)
+	}
+
 	appDSN := fmt.Sprintf("postgres://group_mapping_app:group_mapping_app_dev_password@%s:%s/group_mapping?sslmode=disable", host, port.Port())
 
 	return &PostgresFixture{AdminDSN: adminDSN, AppDSN: appDSN}, teardown, nil
@@ -101,7 +107,7 @@ func NewPool(ctx context.Context, dsn string) (*pgcommon.Pool, error) {
 // Exec runs sql on pool inside pgcommon.RunInTx so test seed/verify SQL
 // never opens a raw pgxpool.
 func Exec(ctx context.Context, pool *pgcommon.Pool, sql string, args ...any) error {
-	return pgcommon.RunInTx(ctx, pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+	return pgcommon.RunInTx(ctx, pool, pgcommon.TxOptions{}, func(ctx context.Context, tx pgcommon.Tx) error {
 		_, err := tx.Exec(ctx, sql, args...)
 		return err
 	})
@@ -109,9 +115,18 @@ func Exec(ctx context.Context, pool *pgcommon.Pool, sql string, args ...any) err
 
 // QueryRowScan runs query on pool inside pgcommon.RunInTx and scans into dest.
 func QueryRowScan(ctx context.Context, pool *pgcommon.Pool, dest []any, query string, args ...any) error {
-	return pgcommon.RunInTx(ctx, pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+	return pgcommon.RunInTx(ctx, pool, pgcommon.TxOptions{}, func(ctx context.Context, tx pgcommon.Tx) error {
 		return tx.QueryRow(ctx, query, args...).Scan(dest...)
 	})
+}
+
+func execAdmin(ctx context.Context, dsn, sql string) error {
+	pool, err := NewPool(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	return Exec(ctx, pool, sql)
 }
 
 func waitForPing(ctx context.Context, dsn string) error {

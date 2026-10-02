@@ -54,16 +54,20 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
 ########################################
 # Stage: runtime
 ########################################
-# distroless/static-debian12:nonroot ships no shell, no package manager, and
+# distroless/static-debian13:nonroot ships no shell, no package manager, and
 # already includes a minimal set of CA certificates plus a preconfigured
 # "nonroot" user/group (uid/gid 65532). This is sufficient for a statically
 # linked (CGO_ENABLED=0) Go binary that only needs outbound TLS.
 #
+# Debian 13, not 12: the newest static-debian12 image still ships tzdata
+# 2026b, which fails CI's Trivy gate on the fixed advisory DLA-4792-1
+# (UNKNOWN severity counts there). platform-events made the same move.
+#
 # If a fallback base image without bundled CA certs is ever substituted here
-# (e.g. gcr.io/distroless/base-debian12 without the "-nonroot" cert bundle,
+# (e.g. gcr.io/distroless/base-debian13 without the "-nonroot" cert bundle,
 # or a scratch image), CA certificates would need to be copied explicitly:
 #   COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-FROM gcr.io/distroless/static-debian12:nonroot@sha256:1b7b9f0f0e0a1d2155f531db587cc48ec26aaf97ab64364225f5bf18a054e66a AS runtime
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:e2e927ec666bae08560abb3c55d0659eceabb657f56b6782ab500a9fc7f555e3 AS runtime
 
 ARG BUILD_VERSION=dev
 ENV BUILD_VERSION=${BUILD_VERSION}
@@ -73,7 +77,7 @@ LABEL org.opencontainers.image.title="group-mapping-jit-config" \
       org.opencontainers.image.source="https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping" \
       org.opencontainers.image.vendor="BCBP Solutions" \
       org.opencontainers.image.licenses="Proprietary" \
-      org.opencontainers.image.base.name="gcr.io/distroless/static-debian12:nonroot" \
+      org.opencontainers.image.base.name="gcr.io/distroless/static-debian13:nonroot" \
       org.opencontainers.image.revision="${BUILD_VERSION}"
 
 WORKDIR /
@@ -82,6 +86,8 @@ COPY --from=builder /out/group-mapping /group-mapping
 
 USER nonroot:nonroot
 
-EXPOSE 8080 9090
+# 8080 public API + probes, 8081 internal GM-I1 listener (INTERNAL_HTTP_PORT),
+# 9090 /metrics.
+EXPOSE 8080 8081 9090
 
 ENTRYPOINT ["/group-mapping"]

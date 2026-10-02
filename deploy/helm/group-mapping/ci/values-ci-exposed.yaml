@@ -1,0 +1,53 @@
+# CI-only overlay on values-ci.yaml: the "exposed" topology — Gateway API
+# HTTPRoute with gateway JWT validation, the Envoy Gateway SecurityPolicy
+# (CORS + rate limit), the RPS-based HPA metric and both Istio mesh
+# policies — so every optional template is rendered and schema-checked.
+autoscaling:
+  targetRPSPerReplica: 300
+
+ingress:
+  enabled: true
+  type: HTTPRoute
+  gateway:
+    name: ci-gateway
+    namespace: envoy-gateway-system
+    sectionName: https
+    jwt:
+      providers:
+        - name: keycloak
+          issuer: https://keycloak.invalid/realms/bcbp
+          audiences: [group-mapping]
+          remoteJWKS:
+            uri: https://keycloak.invalid/realms/bcbp/protocol/openid-connect/certs
+          claimToHeaders:
+            - header: x-user-id
+              claim: sub
+            - header: x-tenant-id
+              claim: tenant_id
+            - header: x-tenant-roles
+              claim: tenant_roles
+  securityPolicy:
+    enabled: true
+    cors:
+      enabled: true
+      allowOrigins: ["https://admin.invalid"]
+    rateLimit:
+      enabled: true
+
+mesh:
+  authorizationPolicy:
+    enabled: true
+    internalCallerPrincipals:
+      - cluster.local/ns/iam-org-membership/sa/org-membership
+    gatewayPrincipals:
+      - cluster.local/ns/envoy-gateway-system/sa/envoy-default-gateway
+  peerAuthentication:
+    enabled: true
+    # The exposed render exercises the injected-gateway variant (principal
+    # rule on /api/*, STRICT http port); production exercises the default
+    # (no gateway principal, PERMISSIVE http port).
+    httpPortMode: STRICT
+  revision: canary
+
+grafanaDashboard:
+  enabled: true

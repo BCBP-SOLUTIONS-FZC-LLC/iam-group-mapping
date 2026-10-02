@@ -82,7 +82,9 @@ func TestReconcile_IsIdempotent(t *testing.T) {
 	}
 }
 
-func TestReconcile_DuplicateKeysInCurrent_KeyedByLastWriterButNoPanic(t *testing.T) {
+// Key A is retained (first row) and the duplicate is deleted rather than
+// shadowed — see TestReconcile_DuplicateCurrentKeysDeleteExtras.
+func TestReconcile_DuplicateKeysInCurrent_RetainsFirstDeletesRest(t *testing.T) {
 	type item struct {
 		key   string
 		value int
@@ -92,7 +94,24 @@ func TestReconcile_DuplicateKeysInCurrent_KeyedByLastWriterButNoPanic(t *testing
 
 	toInsert, toDelete := domain.Reconcile(current, desired, func(i item) string { return i.key })
 
-	if len(toInsert) != 0 || len(toDelete) != 0 {
-		t.Fatalf("expected key A to be retained regardless of duplicates, got insert=%v delete=%v", toInsert, toDelete)
+	if len(toInsert) != 0 || len(toDelete) != 1 || toDelete[0].value != 2 {
+		t.Fatalf("expected key A retained (first row) and the duplicate deleted, got insert=%v delete=%v", toInsert, toDelete)
+	}
+}
+
+func TestReconcile_DuplicateCurrentKeysDeleteExtras(t *testing.T) {
+	type row struct{ id, key string }
+	current := []row{{"a", "k"}, {"b", "k"}, {"c", "other"}}
+	desired := []row{{"", "k"}}
+	toInsert, toDelete := domain.Reconcile(current, desired, func(r row) string { return r.key })
+	if len(toInsert) != 0 {
+		t.Fatalf("expected no inserts, got %v", toInsert)
+	}
+	ids := map[string]bool{}
+	for _, d := range toDelete {
+		ids[d.id] = true
+	}
+	if len(toDelete) != 2 || !ids["b"] || !ids["c"] || ids["a"] {
+		t.Fatalf("expected the second same-key row and the unwanted row deleted, first retained; got %v", toDelete)
 	}
 }

@@ -1,0 +1,99 @@
+# CI-only: substitutes every REPLACE_ME_* placeholder in values-production.yaml
+# (and supplies what release.yml's release-values.json would: image digest) so validate-chart.sh can lint, render and kubeconform the
+# real production path — strictProduction guards included. Nothing here is
+# ever deployed. Add an entry whenever a placeholder is added there.
+image:
+  tag: ci
+  digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+priorityClassName: ci-high-priority
+imagePullSecrets:
+  - name: ci-ghcr-pull
+
+serviceAccount:
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::000000000000:role/group-mapping-jit-config
+
+existingSecret: group-mapping-secrets-ci
+
+migration:
+  existingSecret: group-mapping-migration-ci
+
+env:
+  AWS_REGION: us-east-1
+  SQS_QUEUE_URL: "https://sqs.us-east-1.amazonaws.com/000000000000/tenant-lifecycle-groupmap-q"
+  CATALOG_SERVICE_BASE_URL: "http://catalog-service.catalog.svc.cluster.local:8080"
+  VALKEY_ADDR: "valkey.invalid:6379"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "otel-collector.observability.svc.cluster.local:4317"
+
+mesh:
+  authorizationPolicy:
+    internalCallerPrincipals:
+      - cluster.local/ns/iam-org-membership/sa/org-membership
+
+networkPolicy:
+  ingressControllerNamespaceSelector:
+    kubernetes.io/metadata.name: envoy-gateway-system
+  metricsIngress:
+    namespaceSelector:
+      kubernetes.io/metadata.name: monitoring
+    podSelector:
+      app.kubernetes.io/name: prometheus
+  internalCallers:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: iam-org-membership
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: org-membership
+  egress:
+    postgres:
+      to:
+        - ipBlock:
+            cidr: 10.20.0.0/20
+    valkey:
+      to:
+        - ipBlock:
+            cidr: 10.20.32.0/24
+    catalog:
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: catalog
+    otel:
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: observability
+    aws:
+      to:
+        - ipBlock:
+            cidr: 10.20.64.0/24
+
+ingress:
+  hosts:
+    - host: iam-api.ci.invalid
+      paths:
+        - path: /api/v1
+          pathType: PathPrefix
+  gateway:
+    name: ci-gateway
+    namespace: gateways
+    jwt:
+      providers:
+        - name: keycloak
+          issuer: https://keycloak.ci.invalid/realms/ci
+          audiences: [group-mapping]
+          remoteJWKS:
+            uri: https://keycloak.ci.invalid/realms/ci/protocol/openid-connect/certs
+          claimToHeaders:
+            - header: x-user-id
+              claim: sub
+            - header: x-tenant-id
+              claim: tenant_id
+            - header: x-tenant-roles
+              claim: tenant_roles
+
+serviceMonitor:
+  additionalLabels:
+    release: kube-prometheus-stack

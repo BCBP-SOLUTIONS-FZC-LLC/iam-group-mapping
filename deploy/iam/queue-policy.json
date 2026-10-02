@@ -1,0 +1,44 @@
+{
+  "Version": "2012-10-17",
+  "Id": "tenant-lifecycle-groupmap-q-policy",
+  "Statement": [
+    {
+      "Sid": "AllowCoreTopicToDeliver",
+      "Effect": "Allow",
+      "Principal": { "Service": "sns.amazonaws.com" },
+      "Action": "sqs:SendMessage",
+      "Resource": "${tenant_lifecycle_groupmap_queue_arn}",
+      "Condition": {
+        "ArnEquals": { "aws:SourceArn": "${tenant_lifecycle_topic_arn}" }
+      }
+    },
+    {
+      "Sid": "DenySendFromAnyoneButCoreTopicAndBreakGlass",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "sqs:SendMessage",
+      "Resource": "${tenant_lifecycle_groupmap_queue_arn}",
+      "Condition": {
+        "ArnNotEquals": {
+          "aws:SourceArn": "${tenant_lifecycle_topic_arn}",
+          "aws:PrincipalArn": ${break_glass_principal_arns_json}
+        }
+      }
+    },
+    {
+      "Sid": "DenyConsumeFromAnyoneButThisService",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": [
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage",
+        "sqs:ChangeMessageVisibility",
+        "sqs:PurgeQueue"
+      ],
+      "Resource": "${tenant_lifecycle_groupmap_queue_arn}",
+      "Condition": {
+        "ArnNotEquals": { "aws:PrincipalArn": ${consumer_principal_arns_json} }
+      }
+    }
+  ]
+}

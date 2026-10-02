@@ -1,6 +1,7 @@
 sequenceDiagram
     participant SQS as tenant-lifecycle-groupmap-q
     participant PE as platform-events SQS consumer<br/>(consumer.Options)
+    participant P as consumer.Pipeline<br/>(DLQ router → metrics → checks)
     participant C as OffboardingConsumer
     participant Idem as processed_events
     participant SVC as OffboardingService
@@ -8,19 +9,26 @@ sequenceDiagram
     participant DB as PostgreSQL
     participant Cache as Valkey (gm:mappings)
     participant DLQ as tenant-lifecycle-groupmap-q-dlq
+    participant DLQP as platform-events DLQPublisher
 
     Note over SQS,DLQ: This service is receive-only on the event bus.<br/>It consumes exactly one event type and publishes zero — no outbox, no SNS producer.
 
     SQS ->>+ PE: TenantMembershipsPurged{id, type, tenant_id, time, data}
     opt dataschema set (Core published through its Glue codec)
-        PE ->> PE: GlueDecoder.Decode — strip 18-byte header, no registry lookup<br/>(without WithConsumerCodec this decode fails and Handle never runs)
+        PE ->> PE: GlueDecodeCodec.Decode — strip 18-byte header, no registry lookup<br/>(without WithConsumerCodec this decode fails and Handle never runs)
     end
     alt ApproximateReceiveCount > 4 (5th and last delivery)
-        PE ->> PE: DeadLetterHandler — log "exhausted retries", return error (never acks)
+        PE ->> PE: DeadLetterHandler — log "exhausted retries", count dlq{reason="retries_exhausted"}, return error (never acks)
         Note over PE,DLQ: SQS's RedrivePolicy (maxReceiveCount=5) then moves it to the DLQ
     end
-    PE ->>+ C: Handle(env) — deliveries 1-4
-    C ->> C: validate env.Type/env.ID (uuid)/env.TenantID (uuid) present
+    PE ->>+ P: Pipeline(env) — deliveries 1-4
+    P ->> P: rejectMalformed — env.Type set, env.ID a UUID
+    P ->> P: validateConsumed — data against the embedded schema for env.Type<br/>(schemas/*.json from api/asyncapi.yaml, no Glue call, unknown type passes through)
+    P ->>+ C: Handle(env) (via inbox dedup)
+    C ->> C: validate env.TenantID (uuid), data.tenant_id == env.tenant_id
+    alt env.time older than 8 days (maxEventAge = processed_events retention)
+        C -->> P: ErrStalePurge (zero time accepted)
+    end
 
     C ->>+ Idem: IsProcessed(ctx, event_id)
     Idem -->>- C: true | false
@@ -54,4 +62,12 @@ sequenceDiagram
         end
     end
     deactivate C
+    alt permanent reject (schema_violation, malformed_envelope, payload_mismatch, stale_purge)
+        P ->>+ DLQP: SendToDLQ(queue, envelope with dataschema cleared, DLQReason)
+        DLQP ->> DLQ: SendMessage (+ EventType, DLQReason, OriginalQueue, FailedAt, ConsumerName)
+        DLQP -->>- P: ok
+        P -->> SQS: nil (ack — forwarded on the FIRST delivery, never retried)
+        Note over P,DLQ: forward failed, or RedrivePolicy unresolved at startup →<br/>the original error is returned: normal retry, then SQS redrive
+    end
+    deactivate P
     deactivate PE

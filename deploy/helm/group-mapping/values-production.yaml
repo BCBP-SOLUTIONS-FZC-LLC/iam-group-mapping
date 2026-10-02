@@ -1,0 +1,234 @@
+# Production overlay for group-mapping-jit-config — layered on values.yaml by
+# .github/workflows/release.yml (deploy-gate):
+#
+#   helm upgrade group-mapping deploy/helm/group-mapping \
+#     -f deploy/helm/group-mapping/values-production.yaml \   # or $PRODUCTION_VALUES_FILE
+#     -f "$RUNNER_TEMP/release-values.json"                    # image tag/digest (+ Secret names)
+#
+# Every environment-specific value below is a REPLACE_ME_* placeholder. The
+# chart REFUSES TO RENDER while any value still contains "REPLACE_ME"
+# (templates/_helpers.tpl group-mapping.validateValues), so a release cannot
+# ship half-configured. Either fill them in here (none of them is a secret —
+# ARNs, CIDRs and URLs only), or keep this file as the template and point the
+# PRODUCTION_VALUES_FILE repository variable at a filled copy.
+#
+# strictProduction additionally requires: every networkPolicy egress "to"
+# set, migration.existingSecret (never migration.databaseURL), existingSecret
+# (never secretValues), both Istio mesh policies (or the explicit
+# mesh.acknowledgeNoMesh escape hatch), and image.digest (supplied by the
+# pipeline — do NOT set it here).
+#
+# Secrets never go in this file, nor through the pipeline: DATABASE_URL /
+# VALKEY_PASSWORD / VALKEY_USERNAME live in the pre-provisioned existingSecret
+# below (External Secrets Operator / Secrets Manager CSI), and the migration
+# DSN in migration.existingSecret. The group_mapping_app role's LOGIN
+# PASSWORD is set out of band by infra (docs/runbooks.md).
+
+strictProduction: true
+
+# image.tag / image.digest are written by release.yml from the docker job's
+# outputs. Leave both unset here.
+
+priorityClassName: REPLACE_ME_PRIORITY_CLASS          # e.g. platform-critical
+
+# The image lives in the org's private GHCR. The migration hook Job pulls it
+# first, so a missing credential fails the release before any pod rolls.
+# Name a kubernetes.io/dockerconfigjson Secret in the target namespace with
+# read:packages on ghcr.io — or, if nodes already pull GHCR (node-level
+# credentials or a pull-through mirror), set this to [].
+imagePullSecrets:
+  - name: REPLACE_ME_GHCR_PULL_SECRET
+
+# HPA owns the replica count (replicaCount is ignored while enabled).
+autoscaling:
+  enabled: true
+  minReplicas: 3          # one per AZ; GM-I1 is on every login path
+  maxReplicas: 12
+  targetCPUUtilizationPercentage: 70
+  # Memory scaling stays off (values.yaml default 0) — Go heap does not
+  # track load. minReplicas above also drives GroupMappingReplicasMissing.
+
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+serviceAccount:
+  create: true
+  # Must match the IRSA trust policy subject in deploy/iam/policy.tf.example
+  # (system:serviceaccount:<namespace>:group-mapping-jit-config).
+  name: group-mapping-jit-config
+  annotations:
+    eks.amazonaws.com/role-arn: REPLACE_ME_IRSA_ROLE_ARN   # arn:aws:iam::<account>:role/group-mapping-jit-config
+
+# Required (strictProduction): an ESO / Secrets Manager CSI Secret in the
+# target namespace with DATABASE_URL (the group_mapping_app runtime role,
+# via PgBouncer) and VALKEY_PASSWORD (+ VALKEY_USERNAME for an ElastiCache
+# RBAC user) — the app refuses to start in production without Valkey auth
+# and TLS (VALKEY_ALLOW_NO_AUTH=true is the explicit opt-out). Must
+# exist before the release. release.yml can also supply it via the
+# APP_EXISTING_SECRET repo variable.
+existingSecret: REPLACE_ME_APP_SECRET_NAME           # e.g. group-mapping-secrets
+
+migration:
+  enabled: true
+  # Pre-provisioned Secret holding MIGRATION_DATABASE_URL (the DDL role,
+  # direct to RDS — NOT through PgBouncer). Must exist before the release.
+  existingSecret: REPLACE_ME_MIGRATION_SECRET_NAME
+  secretKey: MIGRATION_DATABASE_URL
+
+env:
+  ENVIRONMENT: "production"
+  APP_ENV: "prod"                                      # platform vocabulary: local|dev|test|staging|prod
+  AWS_REGION: REPLACE_ME_AWS_REGION                    # e.g. me-central-1
+  SQS_QUEUE_URL: REPLACE_ME_SQS_QUEUE_URL              # https://sqs.<region>.amazonaws.com/<account>/tenant-lifecycle-groupmap-q
+  CATALOG_SERVICE_BASE_URL: REPLACE_ME_CATALOG_SERVICE_BASE_URL   # http://catalog-service.<ns>.svc.cluster.local:8080
+  VALKEY_ADDR: REPLACE_ME_VALKEY_ADDR                  # <elasticache-endpoint>:6379
+  VALKEY_TLS: "true"                                   # ElastiCache in-transit encryption
+  VALKEY_ALLOW_NO_AUTH: "false"                        # auth + TLS required (VALKEY_PASSWORD in existingSecret)
+  OTEL_EXPORTER_OTLP_ENDPOINT: REPLACE_ME_OTEL_ENDPOINT   # bare host:port, e.g. otel-collector.observability.svc.cluster.local:4317
+
+# Tenant-admin API route (/api/v1). Choose ONE (strictProduction requires it):
+#  (a) this chart renders it — HTTPRoute + Envoy Gateway JWT SecurityPolicy
+#      (below; every provider maps all three identity headers), or
+#  (b) set ingress.enabled: false and ingress.externallyManaged.owner to the
+#      team/file owning a route with the same JWT/claimToHeaders contract.
+ingress:
+  enabled: true
+  type: HTTPRoute
+  hosts:
+    - host: REPLACE_ME_API_HOST                         # e.g. iam-api.example.com
+      paths:
+        - path: /api/v1
+          pathType: PathPrefix
+  gateway:
+    # The Gateway RESOURCE (its namespace may differ from where the Envoy
+    # proxy pods run — see networkPolicy below). Its listener's
+    # allowedRoutes.namespaces must admit this release's namespace, or the
+    # cross-namespace HTTPRoute is never attached (the gate then sees a
+    # "quiet deploy").
+    name: REPLACE_ME_GATEWAY_NAME
+    namespace: REPLACE_ME_GATEWAY_RESOURCE_NAMESPACE    # namespace of the Gateway object
+    jwt:
+      providers:
+        - name: keycloak
+          issuer: REPLACE_ME_JWT_ISSUER                 # https://<keycloak>/realms/<realm>
+          # Keycloak client mappers this contract needs (docs/runbooks.md,
+          # "Required before the first release"): an audience mapper adding
+          # "group-mapping" to aud; a tenant_id claim (single-valued string,
+          # UUID); tenant_roles as ONE comma-separated string claim
+          # ("tenant_admin,tender_admin") — Keycloak role/attribute mappers
+          # default to multivalued JSON arrays, which the app does not parse
+          # (the caller then has no role: 403 on every call).
+          audiences: [group-mapping]
+          remoteJWKS:
+            uri: REPLACE_ME_JWKS_URI                    # <issuer>/protocol/openid-connect/certs
+          claimToHeaders:
+            - header: x-user-id
+              claim: sub
+            - header: x-tenant-id
+              claim: tenant_id
+            - header: x-tenant-roles
+              claim: tenant_roles
+  securityPolicy:
+    enabled: true
+    rateLimit:
+      enabled: true          # per-tenant (x-tenant-id) budget; needs Envoy Gateway's global rate-limit service
+
+networkPolicy:
+  enabled: true
+  # Where the Envoy PROXY pods run (Envoy Gateway: envoy-gateway-system by
+  # default, whatever namespace the Gateway resource is in) — the only peer
+  # admitted on the public port.
+  ingressControllerNamespaceSelector:
+    kubernetes.io/metadata.name: REPLACE_ME_GATEWAY_PROXY_NAMESPACE
+  # Who scrapes :9090. If this does not match your Prometheus (or ADOT/AMP
+  # agent) pods, nothing is scraped, the first release's health gate finds no
+  # platform_http_requests_total, and the release is uninstalled.
+  metricsIngress:
+    namespaceSelector:
+      kubernetes.io/metadata.name: REPLACE_ME_PROMETHEUS_NAMESPACE      # e.g. monitoring
+    podSelector:
+      app.kubernetes.io/name: REPLACE_ME_PROMETHEUS_POD_NAME_LABEL      # e.g. prometheus
+  # GM-I1 callers (login-time group resolution) — admitted on the internal
+  # port (service.internalPort, 8081) only.
+  internalCallers:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: REPLACE_ME_ORG_MEMBERSHIP_NAMESPACE   # e.g. iam-org-membership
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: REPLACE_ME_ORG_MEMBERSHIP_APP_NAME        # e.g. org-membership
+  egress:
+    dns:
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+    postgres:
+      port: 5432
+      to:
+        # RDS / RDS Proxy / PgBouncer subnets. The migration hook Job uses
+        # this rule too and connects to RDS directly (not via PgBouncer), so
+        # include both if they live in different ranges.
+        - ipBlock:
+            cidr: REPLACE_ME_POSTGRES_CIDR        # e.g. 10.20.0.0/20
+    valkey:
+      port: 6379
+      to:
+        - ipBlock:
+            cidr: REPLACE_ME_VALKEY_CIDR          # ElastiCache subnet(s)
+    catalog:
+      port: 8080
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: REPLACE_ME_CATALOG_NAMESPACE
+    otel:
+      port: 4317
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: REPLACE_ME_OTEL_NAMESPACE     # e.g. observability
+    aws:
+      # SQS + STS (IRSA) interface VPC endpoint ENIs.
+      port: 443
+      to:
+        - ipBlock:
+            cidr: REPLACE_ME_VPC_ENDPOINT_CIDR    # e.g. 10.20.64.0/24
+
+# Istio — required by strictProduction: GM-I1 has no in-process
+# authorization, so STRICT mTLS on the internal port + a principal-based
+# AuthorizationPolicy is what restricts it to its callers. The chart labels
+# the pods for sidecar injection itself (sidecar.istio.io/inject, or
+# istio.io/rev with mesh.revision), and release.yml asserts every pod has
+# an istio-proxy container before the health gate.
+# Without Istio, replace this block with `mesh: {acknowledgeNoMesh: true}`
+# ONLY under a tracked security exception (see values.yaml).
+mesh:
+  enabled: true
+  # revision: ""                                 # set for a revisioned control plane (istio.io/rev)
+  authorizationPolicy:
+    enabled: true
+    internalCallerPrincipals:
+      - REPLACE_ME_ORG_MEMBERSHIP_PRINCIPAL      # e.g. cluster.local/ns/iam-org-membership/sa/org-membership
+    # Envoy Gateway is usually NOT mesh-injected, so /api/* is allowed from
+    # any source on the http port (gateway JWT + NetworkPolicy). If your
+    # gateway IS injected, list its principal here and set
+    # peerAuthentication.httpPortMode: STRICT:
+    #   - cluster.local/ns/envoy-gateway-system/sa/envoy-default-gateway
+    gatewayPrincipals: []
+  peerAuthentication:
+    enabled: true
+    mode: STRICT                                 # internal port is STRICT regardless
+    httpPortMode: PERMISSIVE
+
+serviceMonitor:
+  enabled: true
+  additionalLabels:
+    release: REPLACE_ME_PROMETHEUS_SELECTOR_LABEL      # your serviceMonitorSelector / ruleSelector label value
+
+grafanaDashboard:
+  enabled: false          # true with the kube-prometheus-stack Grafana sidecar

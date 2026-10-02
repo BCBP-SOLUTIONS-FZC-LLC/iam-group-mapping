@@ -1,0 +1,23 @@
+{{- if .Values.grafanaDashboard.enabled }}
+{{- /*
+Grafana dashboard for the kube-prometheus-stack Grafana sidecar, which loads
+every ConfigMap carrying grafanaDashboard.labels (default grafana_dashboard:
+"1"). dashboards/group-mapping.json is kept byte-identical to
+deploy/monitoring/grafana-dashboard.json (validate-chart.sh diffs them).
+*/ -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "group-mapping.fullname" . }}-dashboard
+  namespace: {{ .Values.grafanaDashboard.namespace | default .Release.Namespace }}
+  labels:
+    {{- include "group-mapping.labels" . | nindent 4 }}
+    {{- toYaml .Values.grafanaDashboard.labels | nindent 4 }}
+  {{- with .Values.grafanaDashboard.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+data:
+  group-mapping.json: |-
+    {{- .Files.Get "dashboards/group-mapping.json" | trimSuffix "\n" | nindent 4 }}
+{{- end }}
