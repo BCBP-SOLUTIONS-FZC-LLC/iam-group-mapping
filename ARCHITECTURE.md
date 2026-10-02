@@ -595,7 +595,7 @@ Every transaction also sets `statement_timeout`/`lock_timeout` transaction-local
 
 Unlike sibling services that ship a separate CronJob-dispatched binary, this repo produces exactly one image: `cmd/group-mapping` is both the `ENTRYPOINT` and the process that runs the HTTP server *and* the in-process SQS consumer *and* the hourly `runProcessedEventsCleanup` goroutine — there is no `cmd/reconciler`-equivalent, because there is nothing to reconcile on a schedule (see [Helm chart](#helm-chart) below).
 
-Two-stage `Dockerfile`: `golang:1.26.6-bookworm` builder (digest-pinned), runtime is `gcr.io/distroless/static-debian12:nonroot` (no shell, `USER nonroot:nonroot`) — only the compiled `/group-mapping` binary is copied in, which is why `api/asyncapi.yaml` is compiled in via `//go:embed` rather than read from disk at runtime, matching every other embedded asset in this codebase (migrations, Swagger docs).
+Two-stage `Dockerfile`: `golang:1.26.6-bookworm` builder (digest-pinned), runtime is `gcr.io/distroless/static-debian13:nonroot` (no shell, `USER nonroot:nonroot`) — only the compiled `/group-mapping` binary is copied in, which is why `api/asyncapi.yaml` is compiled in via `//go:embed` rather than read from disk at runtime, matching every other embedded asset in this codebase (migrations, Swagger docs).
 
 ### Helm chart
 

@@ -501,6 +501,12 @@ everything to date lives here under `[Unreleased]`.
 
 
 ### Security
+- Runtime base image moved to `gcr.io/distroless/static-debian13:nonroot`
+  (digest-pinned). Even the newest `static-debian12` image ships tzdata
+  2026b, which failed the CI Trivy gate on the fixed advisory DLA-4792-1;
+  the built image now scans clean (debian 13.7, 0 findings). The binary is
+  static (`CGO_ENABLED=0`), so nothing else changes; this matches
+  platform-events.
 - Bump `github.com/moby/go-archive` 0.2.0 → 0.3.0 (tar path traversal;
   indirect, test-only via testcontainers-go — not in the service binary).
 - The queue policy's blanket `SendMessage` Deny also blocked the break-glass

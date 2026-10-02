@@ -463,7 +463,7 @@ Metrics follow the Enterprise Platform Observability Standard. [`docs/observabil
 
 Unlike a sibling service that ships a separate CronJob-dispatched binary, this repo produces exactly one image: `cmd/group-mapping` is both the `ENTRYPOINT` and the process running the HTTP server, the in-process SQS consumer, and the hourly `processed_events` cleanup goroutine — there is no second binary.
 
-Two-stage `Dockerfile`: `golang:1.26.6-bookworm` builder (base image pinned to a SHA digest), runtime is `gcr.io/distroless/static-debian12:nonroot` (no shell, non-root) — only the compiled binary is copied in. `EXPOSE 8080 8081 9090`.
+Two-stage `Dockerfile`: `golang:1.26.6-bookworm` builder (base image pinned to a SHA digest), runtime is `gcr.io/distroless/static-debian13:nonroot` (no shell, non-root) — only the compiled binary is copied in. `EXPOSE 8080 8081 9090`.
 
 ### Helm chart
 
