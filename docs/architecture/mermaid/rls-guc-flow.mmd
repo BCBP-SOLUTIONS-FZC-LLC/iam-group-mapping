@@ -1,12 +1,12 @@
 sequenceDiagram
     participant Caller as Service method
-    participant TX as pgcommon.WithTenantTx
+    participant TX as withTenantTx (postgres adapter)
     participant Pool as pgx Pool (platform-pgcommon)
     participant DB as PostgreSQL (RLS)
 
-    Note over Caller,TX: Every tenant-scoped repository call goes through WithTenantTx —<br/>there is no code path that hands out a bare connection/tx.
+    Note over Caller,TX: Every tenant-scoped repository call goes through withTenantTx —<br/>there is no code path that hands out a bare connection/tx.
 
-    Caller ->>+ TX: WithTenantTx(ctx, pool, tenantID, fn)
+    Caller ->>+ TX: withTenantTx(ctx, pool, tenantID, fn)
     TX ->>+ Pool: Begin(ctx)
     Pool ->>+ DB: BEGIN
     DB -->>- Pool: tx started

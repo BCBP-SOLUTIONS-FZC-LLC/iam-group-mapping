@@ -10,7 +10,7 @@
 #
 # Metric sources (names/labels verified against the platform libraries'
 # Enterprise Platform Observability Standard release; every pre-standard
-# name was removed, see docs/observability.md):
+# name was removed, see docs/observability/migration.md):
 #   platform-gincommon (gincommon.ObservabilityMiddlewares):
 #     platform_http_requests_total, platform_http_request_duration_seconds
 #       {method, route, status_class, error_class}
@@ -46,7 +46,7 @@
 # Every alert carries:
 #   severity: page | ticket | warning | critical | info — routes to
 #             PagerDuty (page/critical) or Jira (ticket/warning/info)
-#   runbook_url: docs/runbooks.md#<lower-cased alert name> on main (the
+#   runbook_url: docs/observability/runbooks.md#<lower-cased alert name> on main (the
 #             chart's alerts.runbookBaseURL default)
 
 groups:
@@ -64,7 +64,7 @@ groups:
           description: >-
             No group-mapping pods have been scraped as healthy for 2 minutes.
             Check pod readiness: kubectl get pods -l app.kubernetes.io/name=group-mapping
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingdown"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingdown"
 
       - alert: GroupMappingReplicasMissing
         # Threshold = autoscaling.minReplicas. The chart templates it; this
@@ -82,7 +82,7 @@ groups:
             Fewer than 3 replicas are healthy (the configured
             minimum); a further disruption will block node drains.
             Current healthy count: {{ $value }}.
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingreplicasmissing"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingreplicasmissing"
 
       - alert: GroupMappingNotReady
         # kube-state-metrics series (job="kube-state-metrics"), so the
@@ -128,7 +128,7 @@ groups:
             when kube-state-metrics exports no series for the Deployment while
             the app is scraped — check ksm is up and scraped with honorLabels:
             true, see the runbook.)
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingnotready"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingnotready"
 
       - alert: GroupMappingDatabaseDown
         # iam_group_mapping_db_up is set only by a real Postgres ping in each
@@ -153,7 +153,7 @@ groups:
             minutes (iam_group_mapping_db_up is 0 on every pod that reports it).
             Readiness gates on Postgres, so pods drop out of the Service and
             GM-I1 fails on every login.
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingdatabasedown"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingdatabasedown"
 
   - name: group_mapping_errors
     rules:
@@ -182,7 +182,7 @@ groups:
             {{ $value | humanizePercentage }} of requests are returning 5xx errors
             over the last 5 minutes. Investigate recent deployments, dependency
             health (Postgres, Valkey, Catalog Service), and application logs.
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappinghigherrorrate"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappinghigherrorrate"
 
       - alert: GroupMappingCriticalErrorRate
         expr: |
@@ -203,7 +203,7 @@ groups:
             {{ $value | humanizePercentage }} of requests are returning 5xx errors.
             This exceeds the critical threshold. Escalate immediately — the
             service is severely degraded.
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingcriticalerrorrate"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingcriticalerrorrate"
 
       - alert: GroupMappingCatalogServiceUnavailable
         # domain.ErrCatalogUnavailable (GM-4) surfaces as HTTP 503 on the
@@ -241,7 +241,7 @@ groups:
             catalog_service_unavailable because the Catalog Service is
             unreachable and the local gm:departments cache is cold. Check
             Catalog Service health and network connectivity.
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingcatalogserviceunavailable"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingcatalogserviceunavailable"
 
       - alert: GroupMappingRequestTimeouts
         # platform_http_request_timeouts_total fires when gincommon.TimeoutMiddleware
@@ -260,7 +260,7 @@ groups:
             One or more routes are exceeding requestTimeout before responding.
             Check Postgres/Valkey/Catalog Service latency — a request stuck
             past 15s is almost certainly blocked on one of those dependencies.
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingrequesttimeouts"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingrequesttimeouts"
 
       - alert: GroupMappingResolutionCanceledHigh
         # result="canceled": the GM-I1 caller went away before resolution
@@ -285,7 +285,7 @@ groups:
             were canceled by the caller before completing, for 10 minutes. The
             caller's timeout is shorter than GM-I1's current latency — check GM-I1
             p95 and Postgres latency, and the caller's timeout budget.
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingresolutioncanceledhigh"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingresolutioncanceledhigh"
 
   - name: group_mapping_latency
     rules:
@@ -313,7 +313,7 @@ groups:
             {{ $value | humanizeDuration }}, exceeding the 100ms target.
             Check Postgres query latency across the three mapping tables
             (pgcommon query metrics / db.query spans).
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingresolutionhotpathlatency"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingresolutionhotpathlatency"
 
       - alert: GroupMappingHighLatency
         expr: |
@@ -333,7 +333,7 @@ groups:
             The p99 request duration is {{ $value | humanizeDuration }},
             exceeding the 2s threshold. Check Postgres slow queries and
             Valkey/Catalog Service response times.
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappinghighlatency"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappinghighlatency"
 
       - alert: GroupMappingCriticalLatency
         expr: |
@@ -353,7 +353,7 @@ groups:
             The p99 request duration is {{ $value | humanizeDuration }}. Requests
             are likely timing out for a significant fraction of callers.
             Immediate investigation required.
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingcriticallatency"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingcriticallatency"
 
   - name: group_mapping_cache
     rules:
@@ -389,7 +389,7 @@ groups:
             (currently {{ $value | humanizePercentage }}). Usually Valkey is
             unreachable (every lookup falls through to a miss) or writes are
             invalidating faster than reads re-warm it.
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingcachehitratiolow"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingcachehitratiolow"
 
       - alert: GroupMappingCacheInvalidationFailures
         # A post-commit gm:mappings invalidation failed even after retry:
@@ -406,7 +406,7 @@ groups:
             {{ $value | humanize }} post-commit gm:mappings invalidation(s)
             failed in the last 15 minutes — admin reads for the affected tenants may
             be stale for up to 120s. Usually Valkey is unreachable or timing out.
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingcacheinvalidationfailures"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingcacheinvalidationfailures"
 
   - name: group_mapping_offboarding
     interval: 30s
@@ -430,7 +430,7 @@ groups:
             for redelivery — check consumer logs for the underlying Postgres
             error, and watch for messages approaching maxReceiveCount=5
             (which routes to tenant-lifecycle-groupmap-q-dlq).
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingoffboardingcascadefailing"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingoffboardingcascadefailing"
 
       - alert: GroupMappingSQSReceiveErrors
         # platform-events times every SQS call in
@@ -454,7 +454,7 @@ groups:
             10 minutes — TenantMembershipsPurged is not being consumed. Check
             consumer logs, the IRSA role (deploy/iam/policy.json) and
             networkPolicy.egress.aws.
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingsqsreceiveerrors"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingsqsreceiveerrors"
 
       - alert: GroupMappingSQSDeleteErrors
         # platform_dependency_request_seconds{dependency="sqs",
@@ -478,7 +478,7 @@ groups:
             minutes — successfully processed TenantMembershipsPurged messages
             are being redelivered. Check the IRSA policy (sqs:DeleteMessage),
             the SQS VPC endpoint and consumer logs.
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingsqsdeleteerrors"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingsqsdeleteerrors"
 
       - alert: GroupMappingPurgeMessageMalformed
         # platform-events DELETES a message whose body does not unmarshal as
@@ -510,7 +510,7 @@ groups:
             mappings were NOT deleted. Recover the body from the consumer's
             "failed to unmarshal message body" log line and re-run the
             cascade by hand.
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingpurgemessagemalformed"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingpurgemessagemalformed"
 
       - alert: GroupMappingPurgeMessageDeadLettered
         # Two ways a purge heads for tenant-lifecycle-groupmap-q-dlq instead of being
@@ -547,7 +547,7 @@ groups:
             Glue decode. They end up on tenant-lifecycle-groupmap-q-dlq un-applied — the
             tenant's mappings are still present. Fix the cause, then redrive
             tenant-lifecycle-groupmap-q-dlq back to tenant-lifecycle-groupmap-q.
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingpurgemessagedeadlettered"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingpurgemessagedeadlettered"
 
       - alert: GroupMappingConsumedSchemaViolation
         # A consumed payload failed its embedded schema (validateConsumed,
@@ -571,7 +571,7 @@ groups:
             TenantMembershipsPurged, that tenant's mappings are still present.
             Compare the producer's schema with api/asyncapi.yaml before
             redriving.
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingconsumedschemaviolation"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingconsumedschemaviolation"
       - alert: GroupMappingOffboardingQueueStalled
         # CloudWatch exporter series, not emitted by this application.
         # CloudWatch SQS metrics are 1-5 min delayed, hence the long "for".
@@ -588,7 +588,7 @@ groups:
             {{ $value | humanizeDuration }} old — the consumer is down,
             failing every delivery, or cannot keep up. Cross-check
             GroupMappingSQSReceiveErrors and GroupMappingOffboardingCascadeFailing.
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingoffboardingqueuestalled"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingoffboardingqueuestalled"
 
       - alert: GroupMappingOffboardingDLQGrowing
         # CloudWatch exporter series, not emitted by this application.
@@ -605,7 +605,7 @@ groups:
             TenantMembershipsPurged delivery that failed 5 consecutive processing
             attempts. Inspect the DLQ payloads and, once the underlying
             issue is fixed, redrive them back to tenant-lifecycle-groupmap-q.
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingoffboardingdlqgrowing"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingoffboardingdlqgrowing"
 
       - alert: GroupMappingSQSCloudWatchMetricsAbsent
         # Meta-alert: the two alerts above silently never fire if the
@@ -628,4 +628,4 @@ groups:
             has had no series for 30 minutes, so GroupMappingOffboardingQueueStalled
             and GroupMappingOffboardingDLQGrowing cannot fire. Fix the CloudWatch
             exporter, or set alerts.consumer.cloudwatchExporter=false.
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingsqscloudwatchmetricsabsent"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingsqscloudwatchmetricsabsent"

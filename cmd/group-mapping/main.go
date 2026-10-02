@@ -66,7 +66,9 @@ func run() error {
 	// so the concrete *ZapLogger this returns satisfies gincommon's,
 	// platform-events', and this service's own port.Logger with zero
 	// adapter code at any of those boundaries.
-	logger, err := gincommonlogger.NewLogger(cfg.Environment)
+	// gincommon treats only "dev"/"local" as development, so pass the
+	// normalized value: ENVIRONMENT=development gets dev console logging.
+	logger, err := gincommonlogger.NewLogger(observability.NormalizeEnvironment(cfg.Environment))
 	if err != nil {
 		return fmt.Errorf("init logger: %w", err)
 	}
@@ -88,7 +90,10 @@ func run() error {
 	// Tracing + metrics init through platform-gincommon, matching
 	// iam-realm-provisioner / iam-org-membership line-for-line. See
 	// setupTelemetry in telemetry.go.
-	ginCfg, tracer, shutdownTelemetry := setupTelemetry(logger, cfg.Environment)
+	ginCfg, tracer, shutdownTelemetry, err := setupTelemetry(logger, cfg.Environment)
+	if err != nil {
+		return err
+	}
 	defer shutdownTelemetry()
 
 	metrics, err := initMetrics(ginCfg, logger)
@@ -120,7 +125,7 @@ func run() error {
 	// resolved by ConfigFromEnv above.
 	pgCfg.Logger = postgres.NewLoggerAdapter(logger)
 	// db.query spans export through the TracerProvider
-	// gincommon.InitTracingFromEnv installed above — same OTLP pipeline as
+	// gincommon.InitTracingWithConfig installed above (setupTelemetry) — same OTLP pipeline as
 	// HTTP spans from ObservabilityMiddlewares.
 	pgCfg.Tracer = observability.NewPgTracer(ginCfg.ServiceName)
 

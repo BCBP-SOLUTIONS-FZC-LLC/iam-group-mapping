@@ -64,7 +64,7 @@ metrics:
   # Tier 2: none adopted. No IAM domain metric in the registry has this
   # service's semantics (group-mapping writes, GM-I1 group resolution,
   # offboarding cascade). A candidate needs governance approval first
-  # (docs/observability.md, "Proposals").
+  # (docs/observability/README.md, "Proposals for governance").
 
   # Tier 3: iam_group_mapping_*
   - name: iam_group_mapping_writes_total
@@ -75,7 +75,7 @@ metrics:
       mapping_type: [dept_role, dept, tenant_role]
       result: [success, rejected, canceled, error]
     status: active
-    description: Reconcile writes (GM-2/GM-4/GM-6) by mapping type and result.
+    description: Reconcile writes (GM-2/GM-4/GM-5) by mapping type and result.
   - name: iam_group_mapping_resolution_calls_total
     tier: service
     type: counter

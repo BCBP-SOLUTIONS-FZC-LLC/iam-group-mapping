@@ -1,9 +1,9 @@
 sequenceDiagram
     participant SQS as tenant-lifecycle-groupmap-q
     participant PE as platform-events SQS consumer<br/>(consumer.Options)
-    participant P as consumer.Pipeline<br/>(DLQ router → metrics → checks)
-    participant C as OffboardingConsumer
-    participant Idem as processed_events
+    participant P as consumer.Pipeline<br/>(DLQ router → checks)
+    participant Idem as platform-events inbox<br/>(processed_events)
+    participant C as OffboardingConsumer.Handle
     participant SVC as OffboardingService
     participant Repo as Dept/TenantRole/Dept Repos
     participant DB as PostgreSQL
@@ -11,34 +11,32 @@ sequenceDiagram
     participant DLQ as tenant-lifecycle-groupmap-q-dlq
     participant DLQP as platform-events DLQPublisher
 
-    Note over SQS,DLQ: This service is receive-only on the event bus.<br/>It consumes exactly one event type and publishes zero — no outbox, no SNS producer.
+    Note over SQS,DLQ: This service is receive-only on the event bus.<br/>It consumes exactly one event type and publishes zero — no outbox, no SNS producer.<br/>platform-events records platform_messages_* / platform_retry_total / platform_dlq_messages_total around the handler.
 
     SQS ->>+ PE: TenantMembershipsPurged{id, type, tenant_id, time, data}
     opt dataschema set (Core published through its Glue codec)
         PE ->> PE: GlueDecodeCodec.Decode — strip 18-byte header, no registry lookup<br/>(without WithConsumerCodec this decode fails and Handle never runs)
     end
     alt ApproximateReceiveCount > 4 (5th and last delivery)
-        PE ->> PE: DeadLetterHandler — log "exhausted retries", count dlq{reason="retries_exhausted"}, return error (never acks)
+        PE ->> PE: DeadLetterHandler — log "exhausted retries", count iam_group_mapping_dead_lettered_messages_total{reason="retries_exhausted"}, return error (never acks)
         Note over PE,DLQ: SQS's RedrivePolicy (maxReceiveCount=5) then moves it to the DLQ
     end
     PE ->>+ P: Pipeline(env) — deliveries 1-4
     P ->> P: rejectMalformed — env.Type set, env.ID a UUID
     P ->> P: validateConsumed — data against the embedded schema for env.Type<br/>(schemas/*.json from api/asyncapi.yaml, no Glue call, unknown type passes through)
-    P ->>+ C: Handle(env) (via inbox dedup)
-    C ->> C: validate env.TenantID (uuid), data.tenant_id == env.tenant_id
-    alt env.time older than 8 days (maxEventAge = processed_events retention)
-        C -->> P: ErrStalePurge (zero time accepted)
-    end
-
-    C ->>+ Idem: IsProcessed(ctx, event_id)
-    Idem -->>- C: true | false
+    P ->> Idem: IsProcessed(ctx, event_id) (inbox.Handler, via WithDedup)
 
     alt already processed (duplicate redelivery)
-        C -->> SQS: nil (ack — message deleted, no cascade re-run)
+        Idem -->> SQS: nil (ack — no cascade re-run, platform_duplicate_messages_total +1)
     else not yet processed
+        Idem ->> C: Handle(env)
+        C ->> C: exact type match (unknown type → count, log, return nil)<br/>validate env.TenantID (uuid), data.tenant_id == env.tenant_id
+        alt env.time older than 8 days (maxEventAge = processed_events retention)
+            C -->> P: ErrStalePurge (zero time, or an id in STALE_PURGE_OVERRIDE_EVENT_IDS, accepted)
+        end
         C ->>+ SVC: HandleTenantOffboarded(ctx, tenant_id)
         SVC ->>+ Repo: DeleteTenantMappings(ctx, tenant_id)  — dept_role
-        Repo ->>+ DB: WithTenantTx: DELETE WHERE tenant_id=$1
+        Repo ->>+ DB: withTenantTx: DELETE WHERE tenant_id=$1
         DB -->>- Repo: rows deleted
         Repo -->>- SVC: count
         SVC ->>+ Repo: DeleteTenantMappings(ctx, tenant_id)  — tenant_role
@@ -46,26 +44,26 @@ sequenceDiagram
         SVC ->>+ Repo: DeleteTenantMappings(ctx, tenant_id)  — dept
         Repo -->>- SVC: count
         Note over SVC,Repo: three independent statements, not one transaction —<br/>each DELETE is itself idempotent (deleting rows that no<br/>longer exist is a no-op), so a partial failure is safe to<br/>retry in full on redelivery.
-        SVC ->>+ Cache: InvalidateMappings(ctx, tenant_id)
+        SVC ->>+ Cache: InvalidateMappings(ctx, tenant_id) — same fence as the write path
         Cache -->>- SVC: ok (best-effort)
         SVC ->> SVC: metrics.RecordOffboardingCascade(ctx, "success"|"error")
         SVC -->>- C: nil | error
 
         alt cascade succeeded
-            C ->>+ Idem: MarkProcessed(ctx, event_id)
-            Note over Idem: ON CONFLICT DO NOTHING — safe if a concurrent<br/>redelivery already recorded the same event_id
-            Idem -->>- C: ok
-            C -->> SQS: nil (ack — message deleted)
+            C -->> Idem: nil
+            Idem ->> Idem: MarkProcessed(ctx, event_id)<br/>ON CONFLICT DO NOTHING — safe if a concurrent<br/>redelivery already recorded the same event_id
+            Idem -->> SQS: nil (ack — message deleted)
         else cascade failed
-            C -->> SQS: error (message stays on queue for redelivery)
+            C -->> Idem: error (not recorded)
+            Idem -->> SQS: error (message stays on queue for redelivery)
             Note over SQS,DLQ: redelivered — Handle sees deliveries 1-4, DeadLetterHandler the 5th,<br/>then SQS moves the message to the DLQ (8-day retention)
         end
     end
-    deactivate C
     alt permanent reject (schema_violation, malformed_envelope, payload_mismatch, stale_purge)
         P ->>+ DLQP: SendToDLQ(queue, envelope with dataschema cleared, DLQReason)
         DLQP ->> DLQ: SendMessage (+ EventType, DLQReason, OriginalQueue, FailedAt, ConsumerName)
         DLQP -->>- P: ok
+        P ->> P: count iam_group_mapping_dead_lettered_messages_total{reason}
         P -->> SQS: nil (ack — forwarded on the FIRST delivery, never retried)
         Note over P,DLQ: forward failed, or RedrivePolicy unresolved at startup →<br/>the original error is returned: normal retry, then SQS redrive
     end

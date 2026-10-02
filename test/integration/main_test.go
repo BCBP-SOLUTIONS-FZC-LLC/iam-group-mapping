@@ -22,10 +22,11 @@ import (
 )
 
 var (
-	pgPool  *pgcommon.Pool
-	adminDB *pgcommon.Pool
-	appDSN  string
-	redisC  *redis.Client
+	pgPool   *pgcommon.Pool
+	adminDB  *pgcommon.Pool
+	appDSN   string
+	adminDSN string
+	redisC   *redis.Client
 )
 
 func TestMain(m *testing.M) {
@@ -68,6 +69,7 @@ func runTestMain(m *testing.M) int {
 	}
 	pgPool = pool
 	appDSN = pg.AppDSN
+	adminDSN = pg.AdminDSN
 	defer pgPool.Close()
 
 	admin, err := testutil.NewPool(ctx, pg.AdminDSN)

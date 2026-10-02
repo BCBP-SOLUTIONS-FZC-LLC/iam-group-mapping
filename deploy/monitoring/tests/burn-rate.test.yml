@@ -23,16 +23,16 @@ tests:
           - exp_labels: {severity: page, slo: SLO-2, service: group-mapping-jit-config}
             exp_annotations:
               summary: "SLO-2 fast-burn: write-path error rate above target"
-              description: "4.762% of GM-2/GM-4/GM-6 reconcile writes are failing with 5xx over the last 1h + 5m. Likely a Postgres failure — cross-reference /readyz and recent deploys."
-              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingslo2_writeerrorratefastburn"
+              description: "4.762% of GM-2/GM-4/GM-5 reconcile writes are failing with 5xx over the last 1h + 5m. Likely a Postgres failure — cross-reference /readyz and recent deploys."
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingslo2_writeerrorratefastburn"
       - eval_time: 7h
         alertname: GroupMappingSLO2_WriteErrorRateSlowBurn
         exp_alerts:
           - exp_labels: {severity: ticket, slo: SLO-2, service: group-mapping-jit-config}
             exp_annotations:
               summary: "SLO-2 slow-burn: write-path 5xx rate eroding the error budget"
-              description: "4.762% of GM-2/GM-4/GM-6 reconcile writes failed with 5xx over the last 6h + 30m — a persistent, lower-grade failure (intermittent Postgres errors, statement timeouts, catalog outages on GM-4)."
-              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingslo2_writeerrorrateslowburn"
+              description: "4.762% of GM-2/GM-4/GM-5 reconcile writes failed with 5xx over the last 6h + 30m — a persistent, lower-grade failure (intermittent Postgres errors, statement timeouts, catalog outages on GM-4)."
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingslo2_writeerrorrateslowburn"
 
   # SLO-2 traffic floor: 50% failing, but only 0.5 writes/min (< 0.01/s) →
   # neither burn alert fires.
@@ -91,7 +91,7 @@ tests:
           - exp_labels: {severity: ticket, metric_status: proposed, slo: SLO-1, service: group-mapping-jit-config}
             exp_annotations:
               summary: "SLO-1 slow-burn: GM-I1 latency below target over 6h + 30m"
-              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingslo1_gmi1latencyslowburn"
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingslo1_gmi1latencyslowburn"
       - eval_time: 465m
         alertname: GroupMappingSLO1_GMI1LatencySlowBurn
         exp_alerts: []
@@ -120,7 +120,7 @@ tests:
             exp_annotations:
               summary: group-mapping 5xx error rate above 20%
               description: "33.33% of requests are returning 5xx errors. This exceeds the critical threshold. Escalate immediately — the service is severely degraded."
-              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingcriticalerrorrate"
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingcriticalerrorrate"
 
   # Probe dilution: GM-I1 failing 100% at a low 0.1 req/s beside 0.5 req/s
   # of always-green probes must still page — probes are excluded from both
@@ -139,7 +139,7 @@ tests:
             exp_annotations:
               summary: group-mapping 5xx error rate above 20%
               description: "100% of requests are returning 5xx errors. This exceeds the critical threshold. Escalate immediately — the service is severely degraded."
-              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingcriticalerrorrate"
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingcriticalerrorrate"
 
   # GM-4 5xx alone → catalog alert; GM-4 5xx while GM-I1 also 5xx (a
   # Postgres outage, db_unavailable) → suppressed.
@@ -155,7 +155,7 @@ tests:
             exp_annotations:
               summary: group-mapping GM-4 department-mapping writes are failing
               description: "GM-4 department-mapping writes are returning 5xx — most likely catalog_service_unavailable because the Catalog Service is unreachable and the local gm:departments cache is cold. Check Catalog Service health and network connectivity."
-              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingcatalogserviceunavailable"
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingcatalogserviceunavailable"
   - interval: 1m
     input_series:
       - series: 'platform_http_requests_total{job="group-mapping", method="PUT", route="/api/v1/tenants/:id/group-mappings/departments", status_class="5xx"}'

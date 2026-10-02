@@ -1,17 +1,18 @@
 graph TD
     subgraph cmd["Composition Root  —  cmd/group-mapping/"]
-        main["main.go\nbuild the shared gincommon-backed logger · pgcommon.ConfigFromEnv() + pgcommon.Pool\n(migrations applied in-process via pgmigrate.Runner) + Valkey client + Catalog Service client\nrouter registration · SQS consumer goroutine\nbackground: runProcessedEventsCleanup (startup sweep after jitter, then hourly)\nlisteners: HTTP_PORT (tenant-admin, health, docs) · INTERNAL_HTTP_PORT (GM-I1 only) · METRICS_PORT\ngraceful shutdown order: HTTP+internal+metrics servers -> cancel errgroup ctx -> SQS Run returns -> gincommon.Shutdown"]
-        config["config.go\nenv-driven config (non-Postgres settings), fails fast on missing\nCATALOG_SERVICE_BASE_URL / SQS_QUEUE_URL"]
+        main["main.go\nbuild the shared gincommon-backed logger · pgcommon.ConfigFromEnv() + pgcommon.Pool\n(migrations applied in-process via pgmigrate.Runner) + Valkey client + Catalog Service client\nrouter: Handler() on HTTP_PORT, InternalHandler() (GM-I1 only) on INTERNAL_HTTP_PORT · SQS consumer goroutine\nbackground: runProcessedEventsCleanup (startup sweep after ≤1m jitter, then hourly)\ngraceful shutdown order: HTTP + internal servers concurrently (20s) -> metrics server -> SQS Stop() -> pool DrainAndClose -> gincommon.Shutdown"]
+        config["config.go\nenv-driven config (non-Postgres settings), errors.Join of every problem:\nmissing CATALOG_SERVICE_BASE_URL / SQS_QUEUE_URL, invalid booleans (ParseBool),\nunknown ENVIRONMENT, PG_BOUNCER_MODE=false, clashing ports, lock ≥ statement timeout"]
+        readiness["readiness.go\ndbReadiness — /readyz Postgres Pinger; saturated pool still\nacquiring = ready without a ping; real pings feed iam_group_mapping_db_up"]
         swagger_info["swagger_info.go\nSwaggo API metadata annotations"]
     end
 
     subgraph adapters_in["Inbound Adapters  —  internal/adapter/inbound/"]
         http_h["http/\nhandler_dept_roles · handler_dept_mappings\nhandler_tenant_roles · handler_resolution · handler_health\nrouter.go — RBAC, RLS-friendly context, docs surface\nswagger_theme.go · swagger_initializer.go · asyncapi_catalog.go\n(BCBP-themed Swagger UI + AsyncAPI event catalog)"]
-        consumer["consumer/\nOffboardingConsumer (events.Handler)\ncheck-then-mark idempotency via processed_events"]
+        consumer["consumer/\nOffboardingConsumer (events.Handler) · Pipeline (DLQ routing, checks)\nplatform-events inbox dedup via processed_events"]
     end
 
     subgraph adapters_out["Outbound Adapters  —  internal/adapter/outbound/"]
-        postgres["postgres/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · inbox.Store (platform-events)\nall tenant-scoped repos go through pgcommon.WithTenantTx\nmigrations/ (embedded) · migrate.go (RunMigrations) · logger_adapter.go"]
+        postgres["postgres/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · GroupResolutionRepository (GM-I1, one tx)\nall tenant-scoped repos go through withTenantTx\nmigrations/ (embedded) · migrate.go (RunMigrations) · logger_adapter.go"]
         valkey["valkey/\nCache (go-redis/v9)\ngm:departments (600s) · gm:mappings:{tenant}:local (120s)"]
         catalogclient["catalogclient/\nClient — Catalog Service HTTP integration\nCache-Aside department validation (GM-4)"]
     end
@@ -26,12 +27,12 @@ graph TD
 
     subgraph core["Core  —  internal/core/"]
         service["service/\nGroupMappingService — GM-1..GM-6, GM-I1\nOffboardingService — cascade delete on TenantMembershipsPurged"]
-        port["port/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · Cache · CatalogClient\nTenantOffboardingService"]
-        domain["domain/\nGroupDeptRoleMapping · GroupTenantRoleMapping\nGroupDeptMapping · GroupResolution · DepartmentValidity\nDeptRole / TenantRole enums · DomainError\nReconcile[T any](current, desired, key) — generic diff algorithm"]
+        port["port/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · GroupResolver · Cache · CatalogClient\nTenantOffboardingService"]
+        domain["domain/\nGroupDeptRoleMapping · GroupTenantRoleMapping\nGroupDeptMapping · GroupResolution · DepartmentValidity\nDeptRole / TenantRole enums · DomainError\nReconcile[T any](current, desired, key) — generic diff algorithm\nGroupKey — NFC + Unicode case folding, the single match key"]
     end
 
     subgraph observability_grp["Cross-cutting  —  internal/observability/"]
-        observability["observability/\nMetrics — group_mapping_* OTel instruments\nslog field-name constants (trace_id, request_id, tenant_id, user_id)"]
+        observability["observability/\nMetrics — the nine iam_group_mapping_* collectors (gincommon constructors)\nlogging / tracing facades over platform-gincommon\nlog field-name constants (trace_id, request_id, tenant_id, user_id)"]
     end
 
     subgraph tests["Tests  —  test/"]

@@ -147,6 +147,47 @@ everything to date lives here under `[Unreleased]`.
 - `preStop` lifecycle hook in the Helm `deployment.yaml`.
 
 ### Changed
+- Coverage gate raised from 95% to 98%. Merged coverage is now 99.8%, up
+  from 95.3%.
+  - New unit tests cover the service, HTTP guards, consumer, observability,
+    domain, Valkey and `stripMigrateParams` edge cases.
+  - Docker fault-injection tests (`test/integration/db_fault_test.go`) cover
+    the repository, `tenanttx`, `VerifyRuntime` and `RunMigrations` error
+    branches. Each fault runs in a throwaway database: altered column types,
+    revoked grants, triggers, and a held advisory lock.
+- Docs aligned with the current code: `.claude/*`, README, ARCHITECTURE and
+  the LLD (revision 2.23). The changes cover library versions, the
+  `docs/observability/` layout, the identity labels, the nine Tier 3
+  metrics, the alias compatibility period, the consumer pipeline and inbox,
+  and `pgcommon.Is*` error classification.
+  - The `docs/architecture/mermaid/*.mmd` sources match ARCHITECTURE.md again.
+  - The reconcile writes are now labelled GM-2/GM-4/GM-5 everywhere,
+    including the alert descriptions and promtool tests. GM-6 is the
+    tenant-role GET.
+  - Chart: the dead `OTEL_SERVICE_NAME` value was removed (gincommon sets
+    the trace `service.name` itself). Stale `PG_LOCK_TIMEOUT` and
+    `PG_MAX_CONNS` comments were fixed: the reconcile lock is an advisory
+    lock, and GM-I1 uses one transaction.
+- Observability docs now follow platform-gincommon's `docs/observability/`
+  layout. `docs/observability.md` is replaced by `docs/observability/README.md`.
+  New files:
+  - `metric-registry.md`, generated from the inventory, the registry mirror
+    and the flat rules by `make metrics-inventory`.
+    `.github/scripts/render-metric-registry.py --check`, run by
+    `make metrics-check` and `validate-chart.sh`, fails when it is stale.
+  - `migration.md`, which maps every pre-standard name to its replacement,
+    covers the deprecated aliases, and has the sunset checklist.
+  - `runbooks.md`, which now holds the alert runbooks.
+
+  Every alert's `runbook_url` (`alerts.runbookBaseURL`) now points at
+  `docs/observability/runbooks.md`, and the anchor check follows it.
+  `docs/runbooks.md` keeps only the operational procedures.
+- platform-gincommon v1.4.0 → v1.5.0. v1.5.0 changes only its central
+  registry (four new proposed `iam_*` metrics), no API. The IAM Tier 2 section
+  of `deploy/monitoring/metrics-registry.yaml` now matches that registry: all
+  eight `iam_*` entries are `proposed` with the central labels, plus the
+  `violation_type` label. Four had wrongly been listed as `canonical` with
+  extra labels.
 - Metric rename, with a compatibility period (sunset 2026-12-31, pending
   governance confirmation):
   - `group_mapping_*` becomes `iam_group_mapping_*`, and the old names are
@@ -312,6 +353,18 @@ everything to date lives here under `[Unreleased]`.
   `deploy/monitoring/app-alerts.yml`.
 
 ### Fixed
+- Traces now carry the service's observability identity. `setupTelemetry`
+  calls `gincommon.InitTracingWithConfig` with the metrics' service,
+  version, domain and normalized environment, plus the service logger.
+  Before, gincommon read the domain and environment from
+  `OBSERVABILITY_DOMAIN`/`APP_ENV` and wrote tracing errors to stderr.
+- Logs: `NewLogger` and `FallbackLogger` get the normalized `ENVIRONMENT`,
+  so `ENVIRONMENT=development` now gives dev console logs. gincommon only
+  treats `dev`/`local` as development.
+- The chart, compose and `.env.example` set
+  `OTEL_TRACES_IGNORE_REMOTE_PARENT_SAMPLED=false`, `LOG_LEVEL` and
+  `LOG_SAMPLING=false` explicitly. `events.InitMetrics` pre-registers
+  `TenantMembershipsPurged` (`events.WithEventTypes`).
 - `api/asyncapi.yaml`'s `TenantMembershipsPurgedPayload` described the envelope (it required `id`/`type`/`time`) instead of `data`. Extracted as-is, it would have rejected every real purge. It now matches the producer's schema exactly, and the envelope is documented as `PlatformEventsEnvelope`. The stale claims that this consumer "never parses `data`" and "validates no schema" are gone.
 - Health gate: the Istio check matched `response_flags="RBAC"`, which Envoy
   never emits (a policy denial has `response_flags="-"`), so it could not
