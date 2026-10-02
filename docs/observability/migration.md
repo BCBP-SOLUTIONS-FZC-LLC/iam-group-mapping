@@ -8,21 +8,13 @@ emitted unprefixed or pre-standard families (`http_*`, `events_*`, `sqs_*`,
 namespace, no `domain`/`environment` labels, and library families outside
 `platform_*`.
 
-The standard's backward-compatibility process is emit both, migrate,
-deprecate, remove. It protects dashboards and alerts that already query the
-old names:
-
-- **Metric names:** removed outright. Nothing had been deployed, gincommon
-  refuses a service metric without the `iam_group_mapping_` prefix, and the
-  libraries dropped their pre-standard names the same way (platform-gincommon
-  `docs/observability/migration.md`).
-- **Recording rules and the HPA metric:** these may be read from outside
-  this repo, so they keep a **compatibility period**. The inventory's
-  `compatibility` block sets `deprecated_since` 2026-09-30 and `sunset`
-  **2026-12-31**. The sunset is proposed and needs governance confirmation.
-  Until then the `group_mapping:*` aliases and
-  `group_mapping_requests_per_second` are still served. See
-  [At the sunset](#at-the-sunset).
+The standard's backward-compatibility process (emit both, migrate,
+deprecate, remove) protects dashboards and alerts that already query the old
+names. Neither this service nor any platform library had been deployed, so
+there were no such series. The old names were **removed outright, with no
+compatibility period**: nothing emits them, there are no recording-rule
+aliases, and prometheus-adapter serves only the new HPA metric. The libraries
+did the same (platform-gincommon `docs/observability/migration.md`).
 
 ## Service metrics
 
@@ -40,16 +32,12 @@ Labels, label values and semantics are unchanged.
 | `group_mapping_unknown_event_acknowledged_total` | `iam_group_mapping_unknown_event_acknowledged_total` |
 | `group_mapping_db_up` | `iam_group_mapping_db_up` |
 
-Added with the standard (no predecessor): `iam_group_mapping_dead_lettered_messages_total`.
+Added with the standard (no predecessor): `iam_group_mapping_dead_lettered_messages_total`
+and `iam_group_mapping_request_timeouts_total`.
 
 ## Recording rules and HPA metric
 
-Each old name below is still served as a deprecated alias until the sunset:
-the recording rules in group `group-mapping-jit-config.slo.deprecated-aliases`
-(each `group_mapping:X` records the same value as `iam_group_mapping:X`), and
-the HPA metric from a second prometheus-adapter rule.
-
-| Deprecated alias | Replacement |
+| Removed name | Replacement |
 |---|---|
 | `group_mapping:gm_i1_latency_sli:ratio_rate_{5m,30m,1h,6h}` | `iam_group_mapping:gm_i1_latency_sli:ratio_rate_{5m,30m,1h,6h}` |
 | `group_mapping:write_error_rate:ratio_rate_{5m,30m,1h,6h}` | `iam_group_mapping:write_error_rate:ratio_rate_{5m,30m,1h,6h}` |
@@ -57,7 +45,7 @@ the HPA metric from a second prometheus-adapter rule.
 | `group_mapping:offboarding_error_rate:ratio_rate_5m` | `iam_group_mapping:offboarding_error_rate:ratio_rate_5m` |
 | `group_mapping_requests_per_second` (prometheus-adapter, from `http_requests_total`) | `iam_group_mapping_requests_per_second` (from `platform_http_requests_total`) |
 
-Alert names did not change. Every alert, SLO, dashboard and the HPA itself read only the new names; CI rejects a deprecated name anywhere but the alias group.
+Alert names did not change; their expressions read the new names.
 
 ## Library metrics this service used to query
 
@@ -65,7 +53,7 @@ Alert names did not change. Every alert, SLO, dashboard and the HPA itself read 
 |---|---|---|
 | `http_requests_total` | platform-gincommon | `platform_http_requests_total` (`version` dropped; non-standard `method` values become `OTHER`) |
 | `http_request_duration_seconds` | platform-gincommon | `platform_http_request_duration_seconds` (identical buckets, so the SLO-1 `le="0.1"` boundary is unchanged) |
-| `http_request_timeout_total` | platform-gincommon | `platform_http_request_timeouts_total` |
+| `http_request_timeout_total` | platform-gincommon | `platform_http_request_timeouts_total`, plus this service's `iam_group_mapping_request_timeouts_total` |
 | `events_consumed_total` | platform-events | `platform_messages_processed_total`, `platform_messages_failed_total`, `platform_dlq_messages_total` |
 | `events_consume_duration_seconds` | platform-events | `platform_message_processing_duration_seconds` |
 | `events_codec_decode_total` | platform-events | `platform_dependency_request_seconds{dependency="codec",operation="decode"}`; a decode failure is also `platform_messages_failed_total{reason="decode_error"}` |
@@ -89,18 +77,17 @@ did not change.
 
 `check-metrics-standard.py` (`make metrics-check`) treats every removed
 library name as an error anywhere in the rules, promtool tests, dashboards,
-adapter rule, HPA and CI health scripts — comments included. A
-`group_mapping_*` metric reference fails as "not in
-deploy/monitoring/metrics-inventory.yaml", and a `group_mapping:*` recording
-rule may live only in the `*.deprecated-aliases` group. platform-gincommon's `metricslint refs` gives
+adapter rule, HPA and CI health scripts — comments included — and the
+inventory has no `tier: legacy` entries, so a `group_mapping_*` reference
+fails as "not in deploy/monitoring/metrics-inventory.yaml". platform-gincommon's `metricslint refs` gives
 the same result for the removed library names:
 
 ```bash
 go run github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/cmd/metricslint@v1.5.0 refs deploy/ .github/
 ```
 
-Renaming or removing a metric is a breaking change under `VERSIONING.md` and
-goes through the standard's compatibility process.
+From now on, renaming or removing a metric is a breaking change under
+`VERSIONING.md` and goes through the standard's compatibility process.
 
 ## PromQL examples
 
@@ -116,18 +103,12 @@ sum(rate(group_mapping_writes_total{result="error"}[5m])) / sum(rate(group_mappi
 sum(rate(iam_group_mapping_writes_total{result="error"}[5m])) / sum(rate(iam_group_mapping_writes_total[5m]))
 ```
 
-## Deploying the release that introduced the standard
+## Deploying the renamed HPA metric
 
-1. Apply `deploy/monitoring/prometheus-adapter-rule.yaml` **first** (merge it
-   into the adapter's ConfigMap and restart prometheus-adapter). It serves
-   both `iam_group_mapping_requests_per_second` (the new HPA) and
-   `group_mapping_requests_per_second` (the old one).
-2. Upgrade the chart as usual, and reload the flat `deploy/monitoring/*.yml`
-   rule files in a non-operator Prometheus.
-3. During the rollout, old pods emit only legacy names, so for a few minutes
-   alerts and SLO ratios see only the new pods.
-
-Check the adapter:
+Apply `deploy/monitoring/prometheus-adapter-rule.yaml` (merge it into the
+adapter's ConfigMap and restart prometheus-adapter) before the HPA needs it,
+and reload the flat `deploy/monitoring/*.yml` rule files in a non-operator
+Prometheus. Check:
 
 ```sh
 kubectl get --raw /apis/custom.metrics.k8s.io/v1beta1 | jq -r '.resources[].name' | grep requests_per_second
@@ -135,24 +116,3 @@ kubectl get --raw /apis/custom.metrics.k8s.io/v1beta1 | jq -r '.resources[].name
 
 `kubectl describe hpa` showing `<unknown>` for the RPS metric means the
 adapter rule is missing. The HPA still scales on CPU in the meantime.
-
-**Dashboards or alerts outside this repo** that read a legacy name keep
-working until the sunset. Move them to the `iam_group_mapping_*` name: same
-labels and values, plus `domain` and `environment`.
-
-## At the sunset
-
-CI (`check-metrics-standard.py`) fails once `compatibility.sunset` has
-passed. One change then does all of the following:
-
-- delete the `compatibility` block from `deploy/monitoring/metrics-inventory.yaml`
-- delete the `group-mapping-jit-config.slo.deprecated-aliases` rule group
-  from `deploy/helm/group-mapping/templates/prometheusrule.yaml` and
-  `deploy/monitoring/slo-rules.yml`
-- delete the `group_mapping_requests_per_second` rule from
-  `deploy/monitoring/prometheus-adapter-rule.yaml` and its `hpa_metrics`
-  entry
-- delete the `compat-fallback` half of `.github/scripts/health-baseline.sh`
-- run `make metrics-inventory`
-
-Removing the aliases is a breaking change under `VERSIONING.md`.

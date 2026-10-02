@@ -83,6 +83,12 @@ func (h *handlers) respondDomainError(c *gin.Context, err error) {
 		status = http.StatusForbidden
 	case domain.ErrCodeCatalogUnavailable, domain.ErrCodeDBUnavailable, domain.ErrCodeTimeout:
 		status = http.StatusServiceUnavailable
+		// gincommon's platform_http_request_timeouts_total counts only a
+		// timeout no handler answered; this handler always answers, so the
+		// service counts its own (GroupMappingRequestTimeouts).
+		if code == domain.ErrCodeTimeout {
+			h.metrics.RecordRequestTimeout(c.FullPath())
+		}
 		h.logger.WarnContext(ctx, "request failed: dependency unavailable or timed out", "route", c.FullPath(), "code", code, "cause", causeOf(err))
 	}
 	respondError(c, status, code)

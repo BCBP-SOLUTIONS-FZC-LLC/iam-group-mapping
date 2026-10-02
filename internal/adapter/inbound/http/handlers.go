@@ -11,9 +11,10 @@ import (
 )
 
 type handlers struct {
-	svc    port.GroupMappingService
-	tracer observability.Tracer
-	logger observability.SlogStyleLogger
+	svc     port.GroupMappingService
+	tracer  observability.Tracer
+	logger  observability.SlogStyleLogger
+	metrics *observability.Metrics
 }
 
 // actorFrom builds the domain.Actor for a write from the gateway-verified

@@ -34,8 +34,8 @@ belong to this service.
 | Sid | AWS service | Actions | Purpose |
 |---|---|---|---|
 | `ConsumeTenantLifecycleQueue` | SQS | `ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility` | The single SQS consumer (`tenant-lifecycle-groupmap-q`) that drives the tenant offboarding cascade. These are exactly the three calls platform-events' consumer makes: receive, delete on success, and visibility extension for long handlers. |
-| `ResolveTenantLifecycleDLQ` | SQS | `GetQueueAttributes` (source queue only) | platform-events' `DLQPublisher.ResolveDLQ` reads the source queue's `RedrivePolicy` at startup to find its DLQ. If this is denied, the pod logs `DLQ routing disabled` and permanent rejects fall back to SQS redrive after `maxReceiveCount=5`. |
-| `ForwardPermanentRejectsToDLQ` | SQS | `GetQueueUrl`, `SendMessage` (DLQ only) | The consumer forwards a permanent reject to `tenant-lifecycle-groupmap-q-dlq` on its first delivery, then acknowledges the source message. A permanent reject is a schema violation, malformed envelope, payload mismatch or stale purge, and the forwarded message carries the attributes `DLQReason`, `EventType`, `OriginalQueue`, `FailedAt` and `ConsumerName`. Everything else still reaches the DLQ through the queue's own redrive policy. The pod can only send to the DLQ; it can never receive, delete or redrive from it. |
+| `ResolveTenantLifecycleDLQ` | SQS | `GetQueueAttributes` (source queue only) | platform-events' `DLQPublisher.ResolveDLQ` reads the source queue's `RedrivePolicy` at startup to find its DLQ. An AccessDenied here is treated as transient: the pod logs `DLQ not resolved at startup` and retries the lookup on the first forward, which then fails the same way, so forwards fall back to SQS's redrive after `maxReceiveCount=5` (alert `GroupMappingDLQForwardFailing`). A queue with no usable `RedrivePolicy` fails startup instead. |
+| `ForwardPermanentRejectsToDLQ` | SQS | `GetQueueUrl`, `SendMessage` (DLQ only) | The pod forwards three kinds of message to `tenant-lifecycle-groupmap-q-dlq`, then acknowledges the source message: a permanent reject on its first delivery (a schema violation, malformed envelope, payload mismatch or stale purge), a body that is not a valid envelope, and the 5th and last delivery of a message that kept failing. The forwarded message is the original body with the attributes `DLQReason`, `EventType`, `OriginalQueue`, `FailedAt` and `ConsumerName` added. If a forward fails, the message stays on the source queue and SQS's own redrive moves it. The pod can only send to the DLQ; it can never receive, delete or redrive from it. |
 | `UseTenantLifecycleQueueCMK` (optional, `policy-kms.json`) | KMS | `Decrypt`, `GenerateDataKey`, only `kms:ViaService = sqs.<region>.amazonaws.com` | **Only if the queues use SSE-KMS with a customer-managed key.** Receiving from an SSE-KMS queue requires `kms:Decrypt`, and sending to the SSE-KMS DLQ requires `kms:GenerateDataKey`. The condition limits both to calls SQS makes on the pod's behalf. Not needed for SSE-SQS (SQS-managed keys) or an unencrypted queue. |
 
 ## Queue encryption (SNS → SQS)
@@ -142,9 +142,9 @@ Order of operations for production:
      --resource-arns <tenant_lifecycle_groupmap_dlq_arn>            # expect "allowed" x2
    ```
    Apply this **before** deploying a release with DLQ forwarding. Otherwise
-   the pod starts with `DLQ routing disabled` (resolution denied) or logs
-   `DLQ forward failed` (send denied), and permanent rejects fall back to
-   SQS redrive.
+   the pod logs `DLQ not resolved at startup` (resolution denied) and
+   `DLQ forward failed` (send denied), `GroupMappingDLQForwardFailing`
+   warns, and every forward falls back to SQS's redrive.
 3. Deploy the new image + Helm chart.
 4. Watch `iam_group_mapping_tenant_offboarding_cascade_total{result="error"}` —
    a rising rate immediately after rollout means the policy did not apply

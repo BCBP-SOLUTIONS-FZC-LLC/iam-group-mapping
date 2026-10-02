@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -83,10 +84,42 @@ func attr(msg map[string]any, name string) string {
 	return v
 }
 
+// pipeline builds the production pipeline, failing the test on a startup
+// error (a queue without a usable RedrivePolicy).
+func pipeline(t *testing.T, c *consumeradapter.OffboardingConsumer, cfg consumeradapter.PipelineConfig) events.Handler {
+	t.Helper()
+	h, err := c.Pipeline(context.Background(), cfg)
+	require.NoError(t, err)
+	return h
+}
+
+// startForwardingConsumer is startConsumer with production's DLQ forwarding
+// (consumeradapter.Settings.DLQ → events.WithDLQForwarding).
+func startForwardingConsumer(t *testing.T, endpoint, queueURL string, handler events.Handler, dlq events.DLQPublisher, log *errLogger) {
+	t.Helper()
+	cons, err := events.NewSQSConsumer(
+		events.SQSConfig{QueueURL: queueURL, Region: "ap-south-1", EndpointURL: endpoint, MaxMessages: 1, WaitSeconds: 1},
+		handler,
+		consumeradapter.Options(consumeradapter.Settings{Concurrency: 1, VisibilityTimeout: 2 * time.Second, DLQ: dlq}, log, nil)...,
+	)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { _ = cons.Start(ctx) }()
+	t.Cleanup(func() { cancel(); _ = cons.Stop() })
+}
+
+func newDLQPublisher(t *testing.T, endpoint string) events.DLQPublisher {
+	t.Helper()
+	dlq, err := events.NewSQSDLQPublisher(events.DLQConfig{Region: "ap-south-1", EndpointURL: endpoint, ConsumerName: consumeradapter.ConsumerName})
+	require.NoError(t, err)
+	return dlq
+}
+
 // A Glue-framed TenantMembershipsPurged whose data violates the embedded
 // schema is forwarded to the DLQ on its FIRST delivery, with
-// DLQReason=schema_violation, decoded (no dataschema), and never runs the
-// cascade. SQS's own redrive would need five deliveries.
+// DLQReason=schema_violation, as the ORIGINAL message (raw Glue-framed body,
+// dataschema kept, so a redrive replays exactly what arrived), and never
+// runs the cascade. SQS's own redrive would need five deliveries.
 func TestConsumer_SchemaViolationForwardedToDLQ(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping floci integration test in short mode")
@@ -116,24 +149,19 @@ func TestConsumer_SchemaViolationForwardedToDLQ(t *testing.T) {
 	require.NoError(t, err)
 	validator, err := consumeradapter.NewSchemaValidator()
 	require.NoError(t, err)
-	dlq, err := events.NewSQSDLQPublisher(events.DLQConfig{Region: "ap-south-1", EndpointURL: endpoint, ConsumerName: consumeradapter.ConsumerName})
-	require.NoError(t, err)
+	dlq := newDLQPublisher(t, endpoint)
 	cascade := &countingCascade{}
 	c := consumeradapter.NewOffboardingConsumer(cascade, metrics, &errLogger{}, nooptrace.NewTracerProvider().Tracer("test"))
-	startConsumer(t, endpoint, queueURL, c.Pipeline(context.Background(), consumeradapter.PipelineConfig{
+	startForwardingConsumer(t, endpoint, queueURL, pipeline(t, c, consumeradapter.PipelineConfig{
 		Ledger: &memLedger{}, Validator: validator, DLQ: dlq, QueueURL: queueURL,
-	}), &errLogger{})
+	}), dlq, &errLogger{})
 
 	msg := receiveDLQ(t, endpoint, dlqURL)
 	assert.Equal(t, observability.DLQReasonSchemaViolation, attr(msg, events.DLQAttrReason))
 	assert.Equal(t, "TenantMembershipsPurged", attr(msg, events.DLQAttrEventType))
 	assert.Equal(t, consumeradapter.ConsumerName, attr(msg, events.DLQAttrConsumerName))
 
-	var forwarded map[string]any
-	require.NoError(t, json.Unmarshal([]byte(msg["Body"].(string)), &forwarded))
-	assert.Empty(t, forwarded["dataschema"], "dataschema must be cleared so a redrive is not decoded twice")
-	assert.Equal(t, env["id"], forwarded["id"])
-	assert.JSONEq(t, string(bad), mustJSON(t, forwarded["data"]), "data must be forwarded Glue-decoded")
+	assert.JSONEq(t, string(raw), msg["Body"].(string), "the original message body must be forwarded, Glue framing and dataschema included")
 
 	require.Eventually(t, func() bool { return queueDepth(t, endpoint, queueURL) == "0" }, 30*time.Second, 200*time.Millisecond, "source message not acknowledged")
 	assert.Zero(t, cascade.calls.Load(), "a schema violation must never run the cascade")
@@ -167,17 +195,62 @@ func TestConsumer_ValidPurgeThroughPipeline(t *testing.T) {
 
 	validator, err := consumeradapter.NewSchemaValidator()
 	require.NoError(t, err)
-	dlq, err := events.NewSQSDLQPublisher(events.DLQConfig{Region: "ap-south-1", EndpointURL: endpoint})
-	require.NoError(t, err)
+	dlq := newDLQPublisher(t, endpoint)
 	cascade := &countingCascade{}
 	c := consumeradapter.NewOffboardingConsumer(cascade, nil, &errLogger{}, nooptrace.NewTracerProvider().Tracer("test"))
-	startConsumer(t, endpoint, queueURL, c.Pipeline(context.Background(), consumeradapter.PipelineConfig{
+	startForwardingConsumer(t, endpoint, queueURL, pipeline(t, c, consumeradapter.PipelineConfig{
 		Ledger: &memLedger{}, Validator: validator, DLQ: dlq, QueueURL: queueURL,
-	}), &errLogger{})
+	}), dlq, &errLogger{})
 
 	require.Eventually(t, func() bool { return cascade.calls.Load() == 1 }, 30*time.Second, 200*time.Millisecond, "cascade never ran")
 	require.Eventually(t, func() bool { return queueDepth(t, endpoint, queueURL) == "0" }, 30*time.Second, 200*time.Millisecond)
 	assert.Equal(t, "0", queueDepth(t, endpoint, dlqURL))
+}
+
+// A body that is not an event envelope is forwarded to the DLQ by
+// platform-events' WithDLQForwarding instead of being deleted and lost (on
+// this queue that would be a purge that never ran).
+func TestConsumer_MalformedBodyForwardedToDLQ(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping floci integration test in short mode")
+	}
+	endpoint := startFloci(t)
+	queueURL, dlqURL := newQueueWithDLQ(t, endpoint)
+	const body = `{"tenant_id": "not an envelope`
+	sqsCall(t, endpoint, "SendMessage", map[string]any{"QueueUrl": queueURL, "MessageBody": body})
+
+	dlq := newDLQPublisher(t, endpoint)
+	c := consumeradapter.NewOffboardingConsumer(&countingCascade{}, nil, &errLogger{}, nooptrace.NewTracerProvider().Tracer("test"))
+	startForwardingConsumer(t, endpoint, queueURL, pipeline(t, c, consumeradapter.PipelineConfig{Ledger: &memLedger{}, DLQ: dlq, QueueURL: queueURL}), dlq, &errLogger{})
+
+	msg := receiveDLQ(t, endpoint, dlqURL)
+	assert.Equal(t, body, msg["Body"], "the malformed body must reach the DLQ verbatim")
+	assert.Contains(t, attr(msg, events.DLQAttrReason), "malformed")
+	require.Eventually(t, func() bool { return queueDepth(t, endpoint, queueURL) == "0" }, 30*time.Second, 200*time.Millisecond, "source message not deleted after the forward")
+}
+
+// With forwarding, the 5th and last delivery of a message that keeps
+// failing is forwarded by platform-events after DeadLetterHandler succeeds
+// (DLQReason names the receive count), not left for SQS's redrive.
+func TestConsumer_LastDeliveryForwardedToDLQ(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping floci integration test in short mode")
+	}
+	endpoint := startFloci(t)
+	queueURL, dlqURL := newQueueWithDLQ(t, endpoint)
+	sqsCall(t, endpoint, "SendMessage", map[string]any{"QueueUrl": queueURL, "MessageBody": envelopeBody(t, uuid.NewString(), false)})
+
+	var calls atomic.Int32
+	log := &errLogger{}
+	startForwardingConsumer(t, endpoint, queueURL, func(context.Context, events.Envelope[json.RawMessage]) error {
+		calls.Add(1)
+		return fmt.Errorf("transient failure")
+	}, newDLQPublisher(t, endpoint), log)
+
+	msg := receiveDLQ(t, endpoint, dlqURL)
+	assert.Contains(t, attr(msg, events.DLQAttrReason), "receive count")
+	assert.EqualValues(t, 1, log.errors.Load(), "DeadLetterHandler must log the last delivery once")
+	assert.EqualValues(t, 4, calls.Load(), "the handler sees deliveries 1-4, DeadLetterHandler the 5th")
 }
 
 // ITEM 1's counterfactual: the same Glue-framed purge that
@@ -204,11 +277,4 @@ func TestConsumer_WithoutGlueCodec_NeverReachesHandler(t *testing.T) {
 
 	time.Sleep(8 * time.Second) // several receive cycles at a 1s visibility timeout
 	assert.Zero(t, calls.Load(), "without GlueDecodeCodec a Glue-framed payload must never reach the handler")
-}
-
-func mustJSON(t *testing.T, v any) string {
-	t.Helper()
-	b, err := json.Marshal(v)
-	require.NoError(t, err)
-	return string(b)
 }

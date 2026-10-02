@@ -512,3 +512,24 @@ func TestPing_FailedFetchClearsFreshness(t *testing.T) {
 		t.Fatal("expected Ping to fail right after a failed catalog fetch")
 	}
 }
+
+// The caller's x-request-id (bridged into the context by the HTTP adapter)
+// is forwarded, like gincommon.PropagateHeaders does, so Catalog's logs
+// correlate with this service's.
+func TestValidateDepartments_ForwardsRequestID(t *testing.T) {
+	got := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- r.Header.Get("x-request-id")
+		_ = json.NewEncoder(w).Encode(departmentsBody())
+	}))
+	defer srv.Close()
+
+	client := catalogclient.NewClient(srv.URL, srv.Client(), &cacheAdapter{}, testMetrics(t), newLogger(), nooptrace.NewTracerProvider().Tracer("test"))
+	ctx := observability.WithRequestID(context.Background(), "req-123")
+	if _, err := client.ValidateDepartments(ctx, []uuid.UUID{uuid.New()}); err != nil {
+		t.Fatal(err)
+	}
+	if id := <-got; id != "req-123" {
+		t.Fatalf("x-request-id = %q, want req-123", id)
+	}
+}

@@ -33,12 +33,13 @@ import (
 // internal/core/service.OffboardingService, not here — this adapter only
 // dedups and delegates.
 //
-// processed_events' 8-day retention (LLD EVENTS section, matching the SQS
-// DLQ's own message retention so a dedup record never expires while a
-// redelivery could still plausibly arrive) is enforced by a periodic
-// batched-delete sweep against processed_at, not a per-row expiry — see
-// the processedEventRetention constant and the inbox.Store.Prune call in
-// cmd/group-mapping/main.go, not here at MarkProcessed time.
+// processed_events' 8-day retention (LLD EVENTS section, matching the
+// source queue's 8-day message retention so a dedup record never expires
+// while a redelivery could still plausibly arrive; maxEventAge refuses
+// anything older) is enforced by a periodic batched sweep against
+// processed_at, not a per-row expiry — see the processedEventRetention
+// constant and the inbox.Store.Prune call in cmd/group-mapping/main.go, not
+// here at MarkProcessed time.
 
 const tenantMembershipsPurgedEventType = "TenantMembershipsPurged"
 
@@ -118,8 +119,9 @@ const QueueName = "tenant-lifecycle-groupmap-q"
 
 // maxEventAge is the oldest TenantMembershipsPurged this consumer applies
 // automatically. It equals the processed_events retention
-// (cmd/group-mapping's processedEventRetention, 8 days — the DLQ's own
-// message retention): past it the dedup record may be gone.
+// (cmd/group-mapping's processedEventRetention, 8 days — the source queue's
+// message retention; the DLQ keeps 14): past it the dedup record may be
+// gone.
 const maxEventAge = 8 * 24 * time.Hour
 
 // ConsumerName is this consumer's name in platform-events' inbox ledger
@@ -163,7 +165,7 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 			c.metrics.RecordUnknownEventAcknowledged(ConsumerName, env.Type)
 		}
 		c.logger.InfoContext(ctx, "unknown event type — silently acknowledging",
-			"event_type", env.Type, "event_id", env.ID, "consumer", ConsumerName)
+			"event_type", env.Type, "event_id", env.ID, observability.LogFieldTenantID, env.TenantID, "consumer", ConsumerName)
 		return nil
 	}
 

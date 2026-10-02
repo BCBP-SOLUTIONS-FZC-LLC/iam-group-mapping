@@ -54,7 +54,7 @@ func run() error {
 	}
 
 	// The shared, gincommon-backed Zap logger (development console format
-	// for APP_ENV=dev/development/local, JSON otherwise) — built once
+	// for ENVIRONMENT dev/development/local, JSON otherwise) — built once
 	// here and passed to every layer below (HTTP middleware via
 	// router.go, the SQS consumer via platform-events' Logger, the core
 	// services, and catalogclient), matching iam-user-profile's and
@@ -66,8 +66,9 @@ func run() error {
 	// so the concrete *ZapLogger this returns satisfies gincommon's,
 	// platform-events', and this service's own port.Logger with zero
 	// adapter code at any of those boundaries.
-	// gincommon treats only "dev"/"local" as development, so pass the
-	// normalized value: ENVIRONMENT=development gets dev console logging.
+	// gincommon's logger takes the platform vocabulary: only dev and local
+	// get the dev console at debug, so ENVIRONMENT=development is normalized
+	// first (it would otherwise get production JSON at info).
 	logger, err := gincommonlogger.NewLogger(observability.NormalizeEnvironment(cfg.Environment))
 	if err != nil {
 		return fmt.Errorf("init logger: %w", err)
@@ -107,25 +108,25 @@ func run() error {
 	// iam-org-membership's own wiring. Warnings describe invalid/insecure
 	// env values that were replaced by safe defaults.
 	pgCfg, pgWarnings := pgcommon.ConfigFromEnv()
-	if pgErr := finalizePgConfig(&pgCfg, pgWarnings); pgErr != nil {
-		return fmt.Errorf("postgres config: %w", pgErr)
-	}
+	// Logged before finalizePgConfig, so a startup refused for one setting
+	// still reports every other warning (an insecure sslmode, say).
 	for _, w := range pgWarnings {
 		logger.Warn("postgres config warning", map[string]any{"key": w.Key, "reason": w.Reason})
+	}
+	if pgErr := finalizePgConfig(&pgCfg, pgWarnings); pgErr != nil {
+		return fmt.Errorf("postgres config: %w", pgErr)
 	}
 	pgCfg.GUCProvider = pgcommon.GUCSetFromContext
 	// PGBouncerMode is forced on by finalizePgConfig (loadConfig refuses
 	// PG_BOUNCER_MODE=false): pgcommon then binds app.tenant_id
 	// transaction-locally on every RunInTx — the fail-closed invariant
 	// TestRLS_NoGUCLeakageAcrossPooledConnection depends on.
-	// pgcommon v1.2.0 retyped Config.Logger against a public domain.Logger
-	// (previously typed against an internal, externally-unimplementable
-	// interface) — slow-query warnings now route through the same
-	// Zap-backed sink as everything else, at the SlowQueryThreshold already
-	// resolved by ConfigFromEnv above.
+	// Slow-query warnings route through the same Zap-backed sink as
+	// everything else (Config.Logger takes pgcommon's public domain.Logger),
+	// at the SlowQueryThreshold already resolved by ConfigFromEnv above.
 	pgCfg.Logger = postgres.NewLoggerAdapter(logger)
 	// db.query spans export through the TracerProvider
-	// gincommon.InitTracingWithConfig installed above (setupTelemetry) — same OTLP pipeline as
+	// gincommon.InitTracingWithConfig installed above — same OTLP pipeline as
 	// HTTP spans from ObservabilityMiddlewares.
 	pgCfg.Tracer = observability.NewPgTracer(ginCfg.ServiceName)
 
@@ -160,14 +161,13 @@ func run() error {
 		return fmt.Errorf("connect to postgres (if the role cannot log in, provision it: docs/runbooks.md \"Required before the first release\"): %w", err)
 	}
 	defer func() {
-		// DrainAndClose waits (bounded by drainCtx) for in-flight
-		// Pool.WithConn callbacks, then closes the pool. Repository
-		// transactions go through pgcommon.RunInTx, which pgcommon does not
-		// track, so this does not wait for them: they are bounded instead by
-		// HTTP shutdown finishing first (httpShutdownTimeout > the 15s
-		// request timeout), the SQS consumer's Stop draining its handlers,
-		// and the per-transaction statement_timeout. pgxpool's own Close
-		// then waits for any connection still checked out.
+		// DrainAndClose waits (bounded by drainCtx) for in-flight RunInTx
+		// and Pool.WithConn callbacks — pgcommon counts every checked-out
+		// connection — then closes the pool. By the time it runs, HTTP
+		// shutdown has finished (httpShutdownTimeout > the 15s request
+		// timeout) and the SQS consumer's Stop has drained its handlers, so
+		// it rarely has anything left to wait for; the per-transaction
+		// statement_timeout bounds any straggler.
 		drainCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if drainErr := pgPool.DrainAndClose(drainCtx); drainErr != nil {
@@ -207,7 +207,7 @@ func run() error {
 	groupMappingService.SetWriteConcurrency(cfg.WriteConcurrency)
 	offboardingService := service.NewOffboardingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, metrics, logger, tracer)
 
-	router := httpadapter.NewRouter(groupMappingService, newDBReadiness(pgPool, metrics), cache, catalogClient, logger, tracer, ginCfg.BuildVersion, httpadapter.DocsConfig{
+	router := httpadapter.NewRouter(groupMappingService, newDBReadiness(pgPool, metrics), cache, catalogClient, logger, tracer, metrics, ginCfg.BuildVersion, httpadapter.DocsConfig{
 		Environment: cfg.Environment,
 		Enabled:     cfg.DocsEnabled,
 		AuthToken:   cfg.DocsAuthToken,
@@ -236,7 +236,7 @@ func run() error {
 	}
 
 	metricsMux := http.NewServeMux()
-	// gincommon's registry (gincommon.MetricsRegisterer): http_* plus every
+	// gincommon's registry (gincommon.MetricsRegisterer): platform_http_* plus every
 	// business / events / pgcommon collector registered onto it.
 	metricsMux.Handle("/metrics", observability.MetricsHandler())
 	metricsServer := &http.Server{
@@ -253,10 +253,11 @@ func run() error {
 		logger.Warn("stale-purge override active", map[string]any{"event_ids": fmt.Sprint(cfg.StalePurgeOverrideEventIDs)})
 	}
 	// Consumed payloads are validated against the embedded schemas
-	// (make extract-schemas) and permanent rejects are forwarded to the
-	// queue's own RedrivePolicy DLQ at once, through platform-events'
-	// DLQPublisher. A queue whose RedrivePolicy cannot be resolved logs a
-	// warning and falls back to SQS redrive (consumer.Pipeline).
+	// (make extract-schemas). Permanent rejects are forwarded to the queue's
+	// own RedrivePolicy DLQ at once by Pipeline, and platform-events'
+	// WithDLQForwarding (Options) forwards malformed bodies and the last
+	// delivery of a message that kept failing — all through the same
+	// DLQPublisher. A missing or malformed RedrivePolicy fails startup.
 	schemaValidator, err := consumeradapter.NewSchemaValidator()
 	if err != nil {
 		return fmt.Errorf("load consumed event schemas: %w", err)
@@ -270,6 +271,15 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("create DLQ publisher: %w", err)
 	}
+	handler, err := offboardingConsumer.Pipeline(baseCtx, consumeradapter.PipelineConfig{
+		Ledger:    inboxStore,
+		Validator: schemaValidator,
+		DLQ:       dlqPublisher,
+		QueueURL:  cfg.SQSQueueURL,
+	})
+	if err != nil {
+		return fmt.Errorf("build consumer pipeline: %w", err)
+	}
 	eventsConsumer, err := events.NewSQSConsumer(events.SQSConfig{
 		QueueURL:    cfg.SQSQueueURL,
 		Region:      cfg.AWSRegion,
@@ -277,13 +287,13 @@ func run() error {
 		MaxMessages: 10,
 		WaitSeconds: 20,
 		Logger:      logger,
-	}, offboardingConsumer.Pipeline(baseCtx, consumeradapter.PipelineConfig{
-		Ledger:    inboxStore,
-		Validator: schemaValidator,
-		DLQ:       dlqPublisher,
-		QueueURL:  cfg.SQSQueueURL,
-	}),
-		consumeradapter.Options(cfg.ConsumerConcurrency, logger, metrics)...,
+	}, handler, consumeradapter.Options(consumeradapter.Settings{
+		Concurrency:       cfg.ConsumerConcurrency,
+		VisibilityTimeout: cfg.SQSVisibilityTimeout,
+		HandlerTimeout:    cfg.SQSHandlerTimeout,
+		DrainTimeout:      cfg.SQSDrainTimeout,
+		DLQ:               dlqPublisher,
+	}, logger, metrics)...,
 	)
 	if err != nil {
 		return fmt.Errorf("create events consumer: %w", err)
@@ -353,14 +363,16 @@ func run() error {
 		return nil
 	})
 
-	logger.Info("group-mapping started", map[string]any{"environment": cfg.Environment, "build_version": buildVersion})
+	logger.Info("group-mapping started", map[string]any{"environment": cfg.Environment, "build_version": ginCfg.BuildVersion})
 	return group.Wait()
 }
 
 // processedEventRetention is how long a processed_events row is kept
 // before it becomes eligible for cleanup (LLD EVENTS section: 8 days),
-// matching the SQS DLQ's own message retention so a dedup record never
-// expires while a redelivery could still plausibly arrive. Applied at
+// matching the source queue's 8-day message retention so a dedup record
+// never expires while a redelivery could still plausibly arrive. (The DLQ
+// keeps messages 14 days; a redrive older than 8 days is refused by the
+// consumer's stale-purge guard, maxEventAge.) Applied at
 // inbox.Store.Prune time as a batched-delete cutoff against processed_at, not
 // stored as a per-row expires_at.
 const processedEventRetention = 8 * 24 * time.Hour

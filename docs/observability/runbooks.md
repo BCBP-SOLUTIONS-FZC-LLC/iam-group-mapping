@@ -41,7 +41,7 @@ kubectl -n $NS get pods -l app.kubernetes.io/name=group-mapping -o wide
 kubectl logs -n $NS -l app.kubernetes.io/name=group-mapping --prefix --max-log-requests=20 --since=1h | grep -E '"level":"(error|warn)"'
 kubectl -n $NS port-forward $DEPLOY 8080:8080 9090:9090 &
 curl -s localhost:8080/readyz | jq .         # checks.postgres / valkey / catalog
-curl -s localhost:9090/metrics | grep -E '^(iam_group_mapping_|platform_|events_|sqs_)'
+curl -s localhost:9090/metrics | grep -E '^(iam_group_mapping_|platform_)'
 ```
 
 Error codes that appear in logs and responses are listed in
@@ -169,9 +169,12 @@ follow [GroupMappingDatabaseDown](#groupmappingdatabasedown).
 healthy (`up == 1`). Readiness gates on Postgres, so pods leave the Service and
 GM-I1 fails on every login. Writes return `503 db_unavailable`.
 
-`iam_group_mapping_db_up` is updated **only** by a real Postgres ping. A saturated
-pool (every connection busy) no longer sets it, so a 0 here means a failed
-round trip, not load. There is no `absent()` arm: a fleet that is simply down
+`iam_group_mapping_db_up` is updated by every `/readyz` Postgres check except
+one shortcut (pgcommon's `Pool.Health`): a saturated pool whose server answered
+a query in the last 10 seconds (`Saturated && Healthy`) is reported ready
+without a ping and leaves it untouched. Every other result is a real ping — a
+saturated pool whose server stopped answering is pinged and sets it to 0 — so
+a 0 here means a failed round trip, not load. There is no `absent()` arm: a fleet that is simply down
 or not scraped pages as [GroupMappingDown](#groupmappingdown), not here.
 
 **Likely causes:** the RDS instance, RDS Proxy or PgBouncer is down or failing
@@ -184,7 +187,7 @@ SQLSTATE class 53) on PgBouncer or RDS.
 
 ```sh
 kubectl logs -n $NS -l app.kubernetes.io/name=group-mapping --prefix --max-log-requests=20 --since=15m | grep -iE 'postgres|pgx|db_unavailable|password|connect'
-curl -s localhost:9090/metrics | grep -E '^iam_group_mapping_db_up|^pg'   # via port-forward
+curl -s localhost:9090/metrics | grep -E '^iam_group_mapping_db_up|^platform_db_pool'   # via port-forward
 aws rds describe-db-instances --region $REGION --query 'DBInstances[].[DBInstanceIdentifier,DBInstanceStatus]'
 aws rds describe-events --region $REGION --source-type db-instance --duration 60
 psql "$PGURL" -c "select count(*), state from pg_stat_activity where usename = 'group_mapping_app' group by state;"
@@ -281,8 +284,12 @@ safe to repeat.
 
 ## GroupMappingRequestTimeouts
 
-**Meaning:** the gincommon `TimeoutMiddleware` (15s) has been cancelling
-requests before the handler responded, continuously for 5 minutes.
+**Meaning:** for 5 minutes, requests have been answered `503 request_timeout`:
+the 15s request deadline (gincommon `Config.RequestTimeout`) or a Postgres
+statement timeout expired. The handlers answer these themselves, counted in
+`iam_group_mapping_request_timeouts_total{route}`. gincommon's
+`platform_http_request_timeouts_total` counts only a timeout no handler
+answered, and is the backstop for a handler that ignores its context.
 
 **Likely causes:** a request blocked on Postgres (lock waits, pool exhaustion with
 goroutines queued in `pgxpool.Acquire`, RDS I/O saturation), a slow Catalog
@@ -293,6 +300,7 @@ until its dial timeout).
 **Diagnosis:**
 
 ```promql
+sum by (route) (rate(iam_group_mapping_request_timeouts_total{job="group-mapping"}[5m]))
 sum by (route) (rate(platform_http_request_timeouts_total{job="group-mapping"}[5m]))
 ```
 
@@ -356,7 +364,7 @@ psql "$PGURL" -c "select calls, mean_exec_time, left(query,80) from pg_stat_stat
 kubectl -n $NS top pods -l app.kubernetes.io/name=group-mapping
 ```
 
-Also check the pgcommon pool metrics on `:9090/metrics` (acquire wait) and the
+Also check the pgcommon pool metrics on `:9090/metrics` (`platform_db_pool_acquire_duration_seconds`) and the
 `db.query` spans in tracing.
 
 **Mitigation:** `ANALYZE` the three mapping tables if their stats are stale,
@@ -451,8 +459,8 @@ the key by hand: `valkey-cli DEL gm:mappings:<tenant>:local`.
 
 **Meaning:** at least one `TenantMembershipsPurged` cascade delete failed in the
 last 30 minutes. The message is not acknowledged and SQS redelivers it. After 5
-receives the dead-letter handler fires and SQS redrives it to
-`tenant-lifecycle-groupmap-q-dlq`. **This is the GDPR deletion path**: until the
+receives the dead-letter handler fires and platform-events forwards it to
+`tenant-lifecycle-groupmap-q-dlq` (SQS's redrive is the backstop). **This is the GDPR deletion path**: until the
 cascade succeeds, the tenant's mappings still exist.
 
 **Likely causes:** Postgres errors (connectivity, `lock_not_available`, a
@@ -515,7 +523,7 @@ queue (they are retained for its retention period). Watch
 (`platform_dependency_request_seconds_count{dependency="sqs",operation="delete_message",outcome="error"}`, platform-events). The purge was applied, but
 the message was not removed, so it becomes visible again and is redelivered.
 Each redelivery is a no-op (`processed_events` dedups it), but the message keeps
-consuming receives until SQS redrives it to the DLQ.
+consuming receives until platform-events forwards its 5th delivery to the DLQ.
 
 **Likely causes:** `sqs:DeleteMessage` missing from the IRSA policy, a receipt
 handle that expired because the handler outlived the visibility timeout, or
@@ -534,21 +542,30 @@ already applied; redriving them is harmless.
 
 ## GroupMappingPurgeMessageMalformed
 
-**Meaning:** platform-events counted a message on the queue whose body is not a
-valid event envelope (`platform_messages_failed_total{reason="malformed"}`), and then
-**deleted it**. It is not retried and never reaches the DLQ. If it was a
-`TenantMembershipsPurged`, that tenant's group mappings were **not** erased. This
-pages because it is silent data retention on the GDPR deletion path.
+**Meaning:** platform-events received a message on the queue whose body is not
+a valid event envelope (`platform_messages_failed_total{reason="malformed"}`).
+It was **forwarded to `tenant-lifecycle-groupmap-q-dlq` verbatim**
+(`WithDLQForwarding`; message attribute `DLQReason` = `malformed message body:
+...`) and only then deleted from the source queue. It is not retried. If it was
+a `TenantMembershipsPurged`, that tenant's group mappings were **not** erased.
+This pages because a purge on the GDPR deletion path did not apply. If the
+forward itself failed, the message stays on the source queue and SQS's
+redrive moves it to the same DLQ after 5 deliveries.
 
 **Likely causes:** a producer bug or schema change (a non-JSON body, or a raw SNS
 envelope because `RawMessageDelivery` was switched off on the subscription),
 someone sending test messages to the queue by hand, or a new producer publishing
 to the wrong topic.
 
-**Diagnosis:** the platform-events log line carries the (truncated) body:
+**Diagnosis:** the body is in the DLQ. The platform-events log line records
+only its size and SHA-256 (`sqs: message body is not a valid event envelope`,
+fields `body_bytes` / `body_sha256`), never the body itself:
 
 ```sh
-kubectl logs -n $NS -l app.kubernetes.io/name=group-mapping --prefix --max-log-requests=20 --since=2h | grep 'failed to unmarshal message body'
+kubectl logs -n $NS -l app.kubernetes.io/name=group-mapping --prefix --max-log-requests=20 --since=2h | grep 'message body is not a valid event envelope'
+aws sqs receive-message --region $REGION --queue-url "$DLQ_URL" --max-number-of-messages 10 \
+  --visibility-timeout 0 --message-attribute-names All \
+  --query 'Messages[?starts_with(MessageAttributes.DLQReason.StringValue, `malformed`)]'
 aws sns list-subscriptions-by-topic --topic-arn <tenant-lifecycle-topic-arn> \
   | jq '.Subscriptions[] | select(.Endpoint|test("groupmap"))'
 aws sns get-subscription-attributes --subscription-arn <sub-arn> | jq .Attributes.RawMessageDelivery
@@ -556,7 +573,7 @@ aws sns get-subscription-attributes --subscription-arn <sub-arn> | jq .Attribute
 
 **Mitigation:**
 
-1. From the logged body (or the producer's own logs or outbox), identify the
+1. From the DLQ body (or the producer's own logs or outbox), identify the
    tenant(s) whose purge was lost.
 2. Apply the cascade by hand. It is the same three idempotent DELETEs the
    service runs:
@@ -571,19 +588,24 @@ aws sns get-subscription-attributes --subscription-arn <sub-arn> | jq .Attribute
    ```
 
    Alternatively, ask the producer to republish a well-formed event.
-3. Fix the producer or subscription, and record the incident for the GDPR
-   deletion log.
+3. Fix the producer or subscription, record the incident for the GDPR
+   deletion log, then delete the message from the DLQ. Do not redrive it: the
+   body is still malformed and would be forwarded straight back.
 
 ## GroupMappingPurgeMessageDeadLettered
 
 **Meaning:** in the last 15 minutes, a `TenantMembershipsPurged` went to
 the DLQ. Either it was a permanent reject forwarded on its first delivery
-(`platform_dlq_messages_total{reason}`, and the DLQ message's `DLQReason`
-attribute: `malformed_envelope`, `payload_mismatch` or `stale_purge`), it
-exhausted its retries (the dead-letter handler fired:
-`reason="retries_exhausted"`), or it failed Glue decode
-(`platform_messages_failed_total{reason="decode_error"}`: left visible, so it burns
-receives until SQS redrives it). Either way, the message ends up on
+(`iam_group_mapping_dead_lettered_messages_total{reason}`, and the DLQ
+message's `DLQReason` attribute: `malformed_envelope`, `payload_mismatch` or
+`stale_purge`; platform-events records these forwards only as
+`platform_dlq_messages_total{reason="explicit"}`), it exhausted its retries
+(the dead-letter handler fired: `reason="retries_exhausted"`, and
+platform-events forwarded the 5th delivery,
+`platform_dlq_messages_total{reason="max_receive_count"}`), or it failed Glue
+decode (`platform_messages_failed_total{reason="decode_error"}`: left visible,
+so it burns receives until platform-events forwards it past the receive
+limit, `platform_dlq_messages_total{reason="decode_error"}`). Either way, the message ends up on
 `tenant-lifecycle-groupmap-q-dlq` **un-applied**. This fires minutes before
 [GroupMappingOffboardingDLQGrowing](#groupmappingoffboardingdlqgrowing) and does
 not need the CloudWatch exporter.
@@ -660,6 +682,34 @@ The other permanent rejects (`DLQReason` `malformed_envelope`,
 `payload_mismatch`, `stale_purge`) are forwarded the same way and page
 [GroupMappingPurgeMessageDeadLettered](#groupmappingpurgemessagedeadlettered).
 
+## GroupMappingDLQForwardFailing
+
+**Meaning:** in the last 15 minutes, platform-events could not forward a
+message to `tenant-lifecycle-groupmap-q-dlq`
+(`platform_messages_failed_total{reason="dead_letter_error"}`). That covers
+the 5th and last delivery of a message that kept failing, and a malformed
+body. The message stays on the source queue, and SQS's own redrive moves it
+to the same DLQ, so nothing is lost. But the cause usually also blocks the
+first-delivery forwarding of permanent rejects, which then burn their full
+retry budget.
+
+**Likely causes:** the pod role lost `sqs:SendMessage` / `sqs:GetQueueUrl`
+on the DLQ, or `kms:GenerateDataKey` on a CMK-encrypted DLQ; the DLQ was
+deleted or renamed; SQS throttling.
+
+**Diagnosis:**
+
+```sh
+kubectl logs -n $NS -l app.kubernetes.io/name=group-mapping --prefix --max-log-requests=20 --since=1h | grep -iE 'dlq|dead.letter|AccessDenied'
+aws iam simulate-principal-policy --policy-source-arn <role-arn> \
+  --action-names sqs:GetQueueUrl sqs:SendMessage --resource-arns <dlq-arn>
+aws sqs get-queue-attributes --region $REGION --queue-url "$Q_URL" --attribute-names RedrivePolicy
+```
+
+**Mitigation:** restore the grants (`deploy/iam/policy.json`,
+`policy-kms.json`) or the DLQ. No redrive is needed for messages SQS already
+moved; check the DLQ depth afterwards.
+
 ## GroupMappingOffboardingQueueStalled
 
 **Meaning:** the oldest message on `tenant-lifecycle-groupmap-q` has been older
@@ -734,6 +784,122 @@ up{job=~".*cloudwatch.*"}
 `alerts.consumer.cloudwatchExporter=false`, which drops the two queue alerts and
 this meta-alert. Until it is fixed, check depth by hand with the `aws` commands
 in [GroupMappingOffboardingQueueStalled](#groupmappingoffboardingqueuestalled).
+
+## GroupMappingConsumerHandlerErrors
+
+**Meaning:** for 10 minutes, deliveries of a consumed event have failed in
+the handler (`platform_messages_failed_total{reason="handler_error"}`) or
+panicked (`reason="handler_panic"`). platform-events retries each one, and
+forwards it to the DLQ after the 5th delivery. Permanent rejects (schema
+violation, malformed envelope, tenant mismatch, stale purge) are not counted
+here: they are forwarded to the DLQ and acknowledged on the first delivery.
+
+**Likely causes:** a failing cascade (see
+[GroupMappingOffboardingCascadeFailing](#groupmappingoffboardingcascadefailing)),
+an inbox ledger failure (`processed_events` unreachable or the app role
+lacking its grants), or a panic in the handler (a code defect).
+
+**Diagnosis:**
+
+```sh
+kubectl logs -n $NS -l app.kubernetes.io/name=group-mapping --prefix --max-log-requests=20 --since=1h | grep -E 'handler (error|panic)|processed_events|cascade'
+```
+
+**Mitigation:** fix the dependency or roll back the defect. Messages that
+exhaust their deliveries in the meantime are in the DLQ; redrive them once
+the cause is fixed (see
+[GroupMappingPurgeMessageDeadLettered](#groupmappingpurgemessagedeadlettered)).
+
+## GroupMappingDBPoolSaturated
+
+**Meaning:** on the worst replica, more than 90% of the Postgres pool's
+connections (`PG_MAX_CONNS`, Helm 20) have been checked out for 10 minutes.
+`/readyz` stays green while the server still answers (pgcommon's
+`Pool.Health` saturated shortcut), so this is the early warning that GM-I1
+logins and the consumer are about to queue for connections.
+
+**Diagnosis:** compare with GM-I1 traffic and latency on the dashboard, and
+check for long-running statements:
+
+```sh
+psql "$PGURL" -c "SELECT pid, now() - query_start AS age, state, left(query, 80) FROM pg_stat_activity WHERE datname = current_database() ORDER BY age DESC LIMIT 20;"
+```
+
+**Mitigation:** a real load increase → scale out (the HPA does so on CPU or
+RPS) and check PgBouncer's `default_pool_size` before raising
+`PG_MAX_CONNS`. Stuck statements → find the blocking query
+(`pg_blocking_pids`) and terminate it.
+
+## GroupMappingDBPoolAcquireErrors
+
+**Meaning:** on the worst replica, more than 5% of connection acquires have
+failed for 5 minutes (acquire timeout, closed pool, or the database or
+PgBouncer is unreachable). Requests on that pod fail with `503
+db_unavailable`. Pages.
+
+**Diagnosis:** check [GroupMappingDatabaseDown](#groupmappingdatabasedown)
+and PgBouncer health, then the pod's logs for `db_unavailable`.
+
+**Mitigation:** restore connectivity (database, PgBouncer, NetworkPolicy
+egress). If only one pod is affected, delete it so it reconnects.
+
+## GroupMappingDBQueryErrorRatioHigh
+
+**Meaning:** more than 5% of this service's own SQL statements have failed
+for 10 minutes. Library-internal statements (GUC binding, BEGIN/COMMIT) are
+counted only when they fail.
+
+**Diagnosis:** the slow-query and error logs carry the SQLSTATE:
+
+```sh
+kubectl logs -n $NS -l app.kubernetes.io/name=group-mapping --prefix --max-log-requests=20 --since=1h | grep -E 'SQLSTATE|db_unavailable|mapping_conflict'
+```
+
+**Mitigation:** depends on the SQLSTATE: `55P03`/`40P01`/`40001` mean
+contention (see [GroupMappingDBRetriesExhausted](#groupmappingdbretriesexhausted)),
+class `08`/`53`/`57` mean connectivity or resources, `42501` means a missing
+grant (a migration not applied — see [Startup refused](../runbooks.md#startup-refused-unsafe-role-or-schema-out-of-date)).
+
+## GroupMappingDBQueryLatencyHigh
+
+**Meaning:** the p99 statement latency has been above 1s for 10 minutes.
+The statement timeout is 5s, so requests are close to `503 request_timeout`.
+
+**Diagnosis:** `pg_stat_statements` for the slowest statements, and lock
+waits in `pg_stat_activity` (`wait_event_type = 'Lock'`).
+
+**Mitigation:** a lock queue → find and end the blocker. A plan regression
+→ `ANALYZE` the mapping tables. Database saturation → scale the database or
+shed load.
+
+## GroupMappingDBRetriesExhausted
+
+**Meaning:** transactions kept failing with a deadlock (`40P01`) or a
+serialization failure (`40001`) through every retry pgcommon made. The
+caller of that reconcile PUT got `409 mapping_conflict`.
+
+**Diagnosis:** concurrent PUTs for the same tenant normally serialize on the
+per-tenant advisory lock, so repeated exhaustion points at an unexpected
+lock order or a long transaction holding row locks. Check `pg_stat_activity`
+and the `mapping_conflict` log lines.
+
+**Mitigation:** usually self-limiting (the caller retries). If sustained,
+find the conflicting writer.
+
+## GroupMappingDBSlowQueriesSustained
+
+**Meaning:** more than one statement every 10 seconds has exceeded the
+slow-query threshold (`PG_SLOW_QUERY_THRESHOLD`, 200ms) for 15 minutes.
+Ticket, not page.
+
+**Diagnosis:** the slow-query WARN lines name the statement and duration:
+
+```sh
+kubectl logs -n $NS -l app.kubernetes.io/name=group-mapping --prefix --max-log-requests=20 --since=1h | grep -i 'slow query'
+```
+
+**Mitigation:** tune the statement or index, or raise the threshold if the
+latency is expected.
 
 ## GroupMappingSLO1_GMI1LatencyFastBurn
 

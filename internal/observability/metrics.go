@@ -134,6 +134,7 @@ type Metrics struct {
 	invalidationFails  *gincommon.CounterVec
 	dbUp               *gincommon.GaugeVec
 	deadLetters        *gincommon.CounterVec
+	requestTimeouts    *gincommon.CounterVec
 
 	// Two cache regions this service owns (LLD §6/§11.2): gm:departments
 	// (GM-4 write-time validity checks) and gm:mappings:{tenant}:local
@@ -236,7 +237,9 @@ func newMetrics(reg gincommon.Registerer) (*Metrics, error) {
 	m.dbUp = gaugeVec("db_up",
 		"1 if the last real Postgres readiness ping succeeded, 0 if it failed")
 	m.deadLetters = counterVec("dead_lettered_messages_total",
-		"Messages on their way to the DLQ, by queue, event_type and this service's reason: retries_exhausted (the last delivery before SQS's redrive) or a permanent reject the consumer forwarded at once (malformed_envelope, payload_mismatch, stale_purge, schema_violation). platform_dlq_messages_total (platform-events) counts the forwards too, under reason=explicit", "queue", "event_type", "reason")
+		"Messages on their way to the DLQ, by queue, event_type and this service's reason: retries_exhausted (the 5th and last delivery, which platform-events then forwards; platform_dlq_messages_total{reason=max_receive_count}) or a permanent reject the consumer forwarded at once (malformed_envelope, payload_mismatch, stale_purge, schema_violation; platform_dlq_messages_total{reason=explicit})", "queue", "event_type", "reason")
+	m.requestTimeouts = counterVec("request_timeouts_total",
+		"Requests answered 503 request_timeout by this service's own handlers (a deadline or statement timeout expired), by route template. platform_http_request_timeouts_total counts only timeouts no handler answered, which these handlers never leave", "route")
 	if err != nil {
 		return nil, err
 	}
@@ -261,7 +264,9 @@ func newMetrics(reg gincommon.Registerer) (*Metrics, error) {
 }
 
 // Reasons on iam_group_mapping_dead_lettered_messages_total.
-// DLQReasonRetriesExhausted is the SQS redrive after the last delivery. The
+// DLQReasonRetriesExhausted is the 5th and last delivery of a message that
+// kept failing (forwarded by platform-events, or left for SQS's redrive when
+// forwarding is off). The
 // others are permanent rejects the consumer forwards to the DLQ at once
 // (consumer.dlqReason), and are also the DLQReason message attribute on the
 // forwarded message. platform-events cannot carry them: its
@@ -409,6 +414,28 @@ func (m *Metrics) RecordCacheInvalidationFailure() {
 		return
 	}
 	incVec(m.invalidationFails)
+}
+
+// InitRequestTimeoutSeries creates iam_group_mapping_request_timeouts_total
+// at 0 for each route, so GroupMappingRequestTimeouts' increase() sees the
+// first timeout after a restart.
+func (m *Metrics) InitRequestTimeoutSeries(routes ...string) {
+	if m == nil || m.requestTimeouts == nil {
+		return
+	}
+	for _, r := range routes {
+		m.requestTimeouts.WithLabelValues(r)
+	}
+}
+
+// RecordRequestTimeout increments iam_group_mapping_request_timeouts_total
+// for a request a handler answered 503 request_timeout. route is the gin
+// route template (bounded), never the raw path.
+func (m *Metrics) RecordRequestTimeout(route string) {
+	if m == nil || m.requestTimeouts == nil {
+		return
+	}
+	m.requestTimeouts.WithLabelValues(route).Inc()
 }
 
 // SetDBUp sets iam_group_mapping_db_up from the latest readiness check.

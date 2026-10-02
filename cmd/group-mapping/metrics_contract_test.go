@@ -125,6 +125,7 @@ func TestMetricsContract_ScrapeMatchesInventory(t *testing.T) {
 	metrics.RecordUnknownEventAcknowledged(consumeradapter.ConsumerName, "SomethingNew")
 	metrics.RecordCacheInvalidationFailure()
 	metrics.SetDBUp(true)
+	metrics.RecordRequestTimeout("/api/v1/tenants/:id/group-mappings/departments")
 	metrics.InitDeadLetterSeries(consumeradapter.QueueName, "TenantMembershipsPurged")
 	metrics.RecordMessageDeadLettered(consumeradapter.QueueName, "TenantMembershipsPurged", observability.DLQReasonRetriesExhausted)
 	engine.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/probe", http.NoBody))

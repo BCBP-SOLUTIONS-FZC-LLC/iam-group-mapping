@@ -38,9 +38,7 @@ qfail() {
 }
 
 traffic=$(prom_value "sum(rate(platform_http_requests_total{${SEL},${NOPROBE}}[10m]))") || qfail
-# The release being replaced may predate the observability-standard rename
-# and emit only the legacy (un-prefixed) name, so fall back to that.
-resolution=$(prom_value "sum(rate(iam_group_mapping_resolution_calls_total{${SEL}}[10m])) or sum(rate(group_mapping_resolution_calls_total{${SEL}}[10m]))") || qfail # compat-fallback: drop the legacy half at the sunset
+resolution=$(prom_value "sum(rate(iam_group_mapping_resolution_calls_total{${SEL}}[10m]))") || qfail
 # shellcheck disable=SC2153  # MISROUTED comes from lib-prom.sh
 misrouted=$(prom_value "sum(rate(platform_http_requests_total{${SEL},${MISROUTED}}[10m]))") || qfail
 traffic=$(num "$traffic"); resolution=$(num "$resolution"); misrouted=$(num "$misrouted")
