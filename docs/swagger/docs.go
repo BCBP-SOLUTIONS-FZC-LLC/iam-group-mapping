@@ -45,11 +45,6 @@ const docTemplate = `{
     "paths": {
         "/api/v1/tenants/{id}/group-mappings/department-roles": {
             "get": {
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
                 "description": "Returns every group→role_code mapping configured for the tenant. Never returns null — an empty tenant gets an empty array.",
                 "produces": [
                     "application/json"
@@ -104,14 +99,14 @@ const docTemplate = `{
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
                     }
-                }
-            },
-            "put": {
+                },
                 "security": [
                     {
                         "BearerAuth": []
                     }
-                ],
+                ]
+            },
+            "put": {
                 "description": "Full-replacement reconcile: the request body is the complete desired state for this tenant. Retains unchanged rows, inserts new ones, deletes removed ones — atomically, transactionally, and idempotently.",
                 "consumes": [
                     "application/json"
@@ -190,16 +185,16 @@ const docTemplate = `{
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
                     }
-                }
-            }
-        },
-        "/api/v1/tenants/{id}/group-mappings/departments": {
-            "get": {
+                },
                 "security": [
                     {
                         "BearerAuth": []
                     }
-                ],
+                ]
+            }
+        },
+        "/api/v1/tenants/{id}/group-mappings/departments": {
+            "get": {
                 "description": "Returns every group→department mapping configured for the tenant. Never returns null.",
                 "produces": [
                     "application/json"
@@ -254,14 +249,14 @@ const docTemplate = `{
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
                     }
-                }
-            },
-            "put": {
+                },
                 "security": [
                     {
                         "BearerAuth": []
                     }
-                ],
+                ]
+            },
+            "put": {
                 "description": "Full-replacement reconcile, atomic and idempotent. Every referenced department is validated against the Catalog Service (cache-aside, 600s TTL) before any write — see the 422/503 responses.",
                 "consumes": [
                     "application/json"
@@ -346,16 +341,16 @@ const docTemplate = `{
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
                     }
-                }
-            }
-        },
-        "/api/v1/tenants/{id}/group-mappings/tenant-roles": {
-            "get": {
+                },
                 "security": [
                     {
                         "BearerAuth": []
                     }
-                ],
+                ]
+            }
+        },
+        "/api/v1/tenants/{id}/group-mappings/tenant-roles": {
+            "get": {
                 "description": "Returns every group→tenant_role mapping configured for the tenant. Never returns null.",
                 "produces": [
                     "application/json"
@@ -410,14 +405,14 @@ const docTemplate = `{
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
                     }
-                }
-            },
-            "put": {
+                },
                 "security": [
                     {
                         "BearerAuth": []
                     }
-                ],
+                ]
+            },
+            "put": {
                 "description": "Full-replacement reconcile, atomic and idempotent. role_code must not be \"member\" — every tenant member already holds it implicitly, so assigning it via a group mapping is rejected with invalid_role.",
                 "consumes": [
                     "application/json"
@@ -496,7 +491,12 @@ const docTemplate = `{
                             "$ref": "#/definitions/gincommon.ErrorResponse"
                         }
                     }
-                }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ]
             }
         },
         "/healthz": {
