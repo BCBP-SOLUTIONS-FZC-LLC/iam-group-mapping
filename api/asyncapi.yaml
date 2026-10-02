@@ -42,11 +42,10 @@ info:
 
     - **SQS retry:** a message whose `Handle` call returns a non-nil
       error is not deleted and becomes eligible for redelivery once its
-      visibility timeout expires. `VisibilityTimeout` is deliberately
-      **not** overridden by this service's consumer config
-      (`cmd/group-mapping/main.go`) — the SQS queue's own configured
-      value is the sole source of truth for how long a received message
-      stays invisible, matching every sibling IAM consumer's convention.
+      visibility timeout expires. `SQS_VISIBILITY_TIMEOUT` (60s) must
+      equal the queue's own VisibilityTimeout: the consumer extends a
+      message's visibility while it is still being processed, and bounds
+      each handler call with `SQS_HANDLER_TIMEOUT` (30s).
     - **Permanent rejects go to the DLQ at once:** a message that fails
       the same way on every delivery is forwarded to
       `tenant-lifecycle-groupmap-q-dlq` on its **first** delivery and
@@ -54,27 +53,32 @@ info:
       schema, a malformed envelope, a `data.tenant_id` mismatch, or a purge
       older than 8 days. The forward goes through platform-events'
       `DLQPublisher`, to the DLQ named by the queue's own `RedrivePolicy`
-      (resolved at startup). The forwarded envelope keeps its body with
-      `dataschema` cleared, since `data` is already Glue-decoded, and carries
-      the message attributes `DLQReason` (`schema_violation`,
-      `malformed_envelope`, `payload_mismatch`, `stale_purge`), `EventType`,
-      `OriginalQueue`, `FailedAt` and `ConsumerName`. They are counted as
-      `platform_dlq_messages_total{reason}`. If the `RedrivePolicy` cannot be
-      resolved at startup (logged as `DLQ routing disabled`), or a forward
-      fails, the reject falls back to the retry path below. Required IAM:
+      (resolved at startup; a missing or malformed policy fails startup).
+      The forwarded message is the ORIGINAL SQS message — raw body,
+      Glue framing and `dataschema` included, plus its attributes — so a
+      redrive replays exactly what arrived, with the attributes `DLQReason`
+      (`schema_violation`, `malformed_envelope`, `payload_mismatch`,
+      `stale_purge`), `EventType`, `OriginalQueue`, `FailedAt` and
+      `ConsumerName` added. They are counted as
+      `iam_group_mapping_dead_lettered_messages_total{reason}` (platform-events
+      records them as `platform_dlq_messages_total{reason="explicit"}`). If a
+      forward fails, the reject falls back to the retry path below. Required IAM:
       `sqs:GetQueueAttributes` on the queue, and `sqs:GetQueueUrl` +
       `sqs:SendMessage` on the DLQ (`deploy/iam/policy.json`).
-    - **DLQ routing for everything else:** after `maxReceiveCount=5`
-      deliveries — four processing attempts by the handler, then the fifth
-      observed only by the dead-letter handler below — SQS itself moves the
-      message to `tenant-lifecycle-groupmap-q-dlq` (8-day retention;
-      `reason="retries_exhausted"`). This service's `WithDeadLetterHandler` callback
-      (`WithMaxReceiveCount(4)` — platform-events calls it only when the
-      receive count *exceeds* that value, so it takes the 5th and last
-      delivery, just before SQS moves the message) is deliberately
-      **observability-only**: it always returns a non-nil error so
-      `platform-events` never deletes the message on our behalf. For these
-      messages, the DLQ move is SQS's own redrive policy.
+    - **DLQ routing for everything else:** four processing attempts by the
+      handler, then the 5th and last delivery goes to the dead-letter
+      handler (`WithMaxReceiveCount(4)` — platform-events calls it only
+      when the receive count *exceeds* that value). It logs the tenant whose
+      purge did not apply and counts
+      `iam_group_mapping_dead_lettered_messages_total{reason="retries_exhausted"}`;
+      platform-events then forwards the original message to
+      `tenant-lifecycle-groupmap-q-dlq` (`WithDLQForwarding`;
+      `platform_dlq_messages_total{reason="max_receive_count"}`) and deletes
+      it only once the forward succeeds. A body that is not a valid
+      envelope is forwarded the same way, verbatim. If a forward fails
+      (`platform_messages_failed_total{reason="dead_letter_error"}`), SQS's
+      own redrive policy (`maxReceiveCount=5`) moves the message. The DLQ
+      keeps messages 14 days.
     - **Poison message SOP** (LLD Appendix C.1 — triggered by the
       `tenant-lifecycle-groupmap-q-dlq` depth > 0 alert): inspect the
       DLQ'd message to identify the failing `tenant_id` and the
@@ -109,8 +113,10 @@ info:
     ## Replay & recovery
 
     This service keeps no event store and runs no outbox: SQS/DLQ redrive
-    (above) is the only replay mechanism available, and it is only useful
-    within the DLQ's 8-day retention window. No REST backfill endpoint
+    (above) is the only replay mechanism available. The DLQ keeps messages
+    14 days, but a redrive keeps each message's original timestamp and the
+    consumer refuses a purge older than 8 days (its dedup window), so in
+    practice a redrive only applies within 8 days of the original event. No REST backfill endpoint
     exists, and none is needed — the cascade-delete's only input is
     `tenant_id`, so if a `TenantMembershipsPurged` event is ever lost past the
     redrive window, an operator can recover by re-issuing the identical
@@ -121,7 +127,7 @@ info:
     ## Consumer conformance (this service's own decode settings)
 
     This service decodes every message as `events.Envelope[json.RawMessage]`
-    (`platform-events` v1.5.0's canonical wire format) and reads `id`,
+    (`platform-events` v2.0.0's canonical wire format) and reads `id`,
     `type`, `tenant_id` and `time` from it, plus `data.tenant_id`
     (`offboarding_consumer.go`).
     When the producer (iam-org-membership) has its Glue registry
@@ -164,12 +170,14 @@ info:
         never publishes any event, under any circumstance (no outbox, no
         SNS/EventBridge producer).
       retry_and_dlq: >-
-        At-least-once redelivery; maxReceiveCount=5 before DLQ routing;
-        WithDeadLetterHandler is observability-only (never acks on our
-        behalf). See "Retry & DLQ behavior" above for the full poison-
+        At-least-once redelivery. Permanent rejects are forwarded to the DLQ
+        on first delivery; anything else after 4 attempts, the 5th delivery
+        being forwarded by platform-events (WithDLQForwarding), with SQS's
+        redrive (maxReceiveCount=5) as the backstop. See "Retry & DLQ behavior" above for the full poison-
         message SOP and redrive decision matrix.
       replay: >-
-        No event store, no outbox — SQS/DLQ redrive (8-day window) is the
+        No event store, no outbox — SQS/DLQ redrive (effectively 8 days: the
+        consumer's stale-purge window) is the
         only replay path. Past that window, recovery is a direct re-run
         of the tenant-scoped DELETE, not an event replay. See "Replay &
         recovery" above.
@@ -313,7 +321,7 @@ components:
     platformEventsEnvelope:
       description: |
         Message body is the platform-events canonical envelope
-        (`events.Envelope[json.RawMessage]`, platform-events v1.5.0) as
+        (`events.Envelope[json.RawMessage]`, platform-events v2.0.0) as
         UTF-8 JSON. `data` is plain JSON when the producer runs without a
         Glue registry (dev/test); otherwise it is a base64 string of the
         Glue wire format (`[0x03][0x00][16-byte schema version UUID]` +

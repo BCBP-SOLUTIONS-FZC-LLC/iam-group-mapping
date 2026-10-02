@@ -182,24 +182,33 @@ env:
   # default_pool_size (and check RDS max_connections) rather than this
   # value if pods queue on PgBouncer; raise this only if pgxpool acquire
   # waits show up in pgcommon's pool metrics while PgBouncer is idle.
+  # PG_MIN_CONNS is deliberately unset: behind PgBouncer pgcommon keeps no
+  # idle client connections (MinConns 0) and lets PgBouncer manage the
+  # server-side pool, as platform-pgcommon recommends.
   PG_MAX_CONNS: "20"
-  PG_MIN_CONNS: "2"
 
   # AWS SQS — TenantMembershipsPurged consumer (receive-only; this service
   # publishes zero events, so there is no SNS topic to configure). The DLQ
-  # (tenant-lifecycle-groupmap-q-dlq) is configured entirely via the source
-  # queue's SQS redrive policy — no SQS_DLQ_URL setting is needed here.
+  # (tenant-lifecycle-groupmap-q-dlq) is the one named by the source
+  # queue's RedrivePolicy — no SQS_DLQ_URL setting is needed; startup fails
+  # if that policy is missing or malformed.
   SQS_QUEUE_URL: ""
   AWS_REGION: "us-east-1"
   CONSUMER_CONCURRENCY: "4"
+  # SQS_VISIBILITY_TIMEOUT must equal the queue's own VisibilityTimeout
+  # (60s); the consumer extends it while a message is still being
+  # processed. SQS_HANDLER_TIMEOUT bounds one message (a cascade is three
+  # DELETEs at the 5s statement timeout). SQS_DRAIN_TIMEOUT is the shutdown
+  # drain terminationGracePeriodSeconds below is sized for.
+  SQS_VISIBILITY_TIMEOUT: "60s"
+  SQS_HANDLER_TIMEOUT: "30s"
+  SQS_DRAIN_TIMEOUT: "35s"
 
   # OpenTelemetry — tracing is bootstrapped by platform-gincommon's
-  # InitTracing (otlptracegrpc, cmd/group-mapping/telemetry.go). The trace
-  # resource's service.name is the service's own name (APP_NAME, else
-  # group-mapping), the same as the metrics' service label; gincommon sets it
-  # explicitly, so OTEL_SERVICE_NAME would be ignored and is not set.
-  # Endpoint must be a bare host:port — otlptracegrpc.WithEndpoint rejects a
-  # "http://" scheme prefix — so this is port 4317 (gRPC), not 4318 (HTTP).
+  # InitTracingWithConfig with the same identity as metrics (service.name
+  # is APP_NAME, so there is no OTEL_SERVICE_NAME: it would be ignored).
+  # Endpoint must be a bare host:port — otlptracegrpc.WithEndpoint rejects
+  # a "http://" scheme prefix — so this is port 4317 (gRPC), not 4318.
   OTEL_EXPORTER_OTLP_ENDPOINT: "otel-collector.observability.svc.cluster.local:4317"
   # The in-cluster collector has no TLS listener on 4317; without this,
   # gincommon's exporter defaults to secure (TLS) outside APP_ENV=dev and
@@ -216,9 +225,8 @@ env:
   # "true" only if traffic can reach the pods without passing the gateway,
   # so an outside caller cannot force 100% sampling.
   OTEL_TRACES_IGNORE_REMOTE_PARENT_SAMPLED: "false"
-  # gincommon's logger: info in production; Zap sampling off (gincommon's
-  # default, set explicitly) so no tenant-offboarding or rejected-request
-  # audit line is ever dropped.
+  # gincommon's logger: info in production; Zap sampling off so no
+  # tenant-offboarding or rejected-request audit line is ever dropped.
   LOG_LEVEL: "info"
   LOG_SAMPLING: "false"
 
@@ -276,8 +284,9 @@ secretResourcePolicyKeep: false
 #
 # enabled: false falls back to in-process migrations at startup
 # (RUN_MIGRATIONS=true); the app pod then reads MIGRATION_DATABASE_URL from
-# migration.existingSecret if set (else the binary falls back to
-# DATABASE_URL, which only works if that role owns the schema).
+# migration.existingSecret, which is required (the chart fails to render
+# without it). The binary never falls back to DATABASE_URL: the migration
+# runner's session advisory lock does not survive PgBouncer.
 migration:
   enabled: true
   # existingSecret — preferred for production: a pre-provisioned Secret

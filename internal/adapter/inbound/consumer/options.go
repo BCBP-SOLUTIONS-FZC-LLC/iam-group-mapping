@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 
@@ -16,66 +17,95 @@ import (
 // one short of the queue's RedrivePolicy maxReceiveCount=5.
 const dlqObserveReceiveCount = 4
 
+// Settings is what Options builds tenant-lifecycle-groupmap-q's consumer
+// from. A zero duration leaves that option at the library default.
+type Settings struct {
+	Concurrency int
+	// VisibilityTimeout is the queue's own VisibilityTimeout (60s in
+	// deploy/iam/policy.tf.example). Setting it makes platform-events
+	// extend visibility while a message is still being processed, so a slow
+	// cascade is not redelivered mid-run, and bounds each DLQ forward to
+	// half of it.
+	VisibilityTimeout time.Duration
+	// HandlerTimeout bounds one message's processing (decode, dead-letter
+	// handler and handler). A hung cascade is then canceled and redelivered
+	// instead of holding the message invisible forever.
+	HandlerTimeout time.Duration
+	// DrainTimeout is how long Stop waits for in-flight messages.
+	DrainTimeout time.Duration
+	// DLQ enables events.WithDLQForwarding: a body that is not a valid
+	// envelope, and the last delivery of a message that kept failing, are
+	// forwarded (raw body and attributes) to the queue's RedrivePolicy DLQ
+	// and deleted only once the forward succeeds. Without it (nil — tests)
+	// a malformed body is deleted and lost, and the last delivery is left
+	// for SQS's own redrive.
+	DLQ events.DLQPublisher
+}
+
 // Options is the option set tenant-lifecycle-groupmap-q's consumer
 // is built with. Lives here, not in cmd/group-mapping, so both unit tests and
 // test/integration exercise the exact options run() uses.
 // metrics may be nil (tests); DeadLetterHandler then only logs.
-func Options(concurrency int, logger port.Logger, metrics *observability.Metrics) []events.ConsumerOption {
-	return []events.ConsumerOption{
-		events.WithConcurrency(concurrency),
+func Options(s Settings, logger port.Logger, metrics *observability.Metrics) []events.ConsumerOption {
+	opts := []events.ConsumerOption{
+		events.WithConcurrency(s.Concurrency),
 		// WithMaxReceiveCount is one short of tenant-lifecycle-groupmap-q's
 		// own RedrivePolicy maxReceiveCount=5 (api/asyncapi.yaml):
 		// platform-events routes a delivery to the dead-letter handler only
 		// when ApproximateReceiveCount EXCEEDS this value, and SQS never
-		// makes a 6th delivery — it redrives after the 5th. At 5 (the
-		// previous value) DeadLetterHandler therefore never fired, proven by
-		// test/integration/consumer_floci_test.go. At 4 the handler sees
-		// deliveries 1-4 and DeadLetterHandler observes the 5th, just before
-		// SQS moves the message. Deliberately observability-only: it always
-		// returns a non-nil error, so platform-events never deletes the
-		// message itself, and a message that keeps failing transiently
-		// reaches the DLQ through SQS's own redrive policy. Permanent rejects
-		// don't wait for that: Pipeline forwards them to the DLQ on their
-		// first delivery (dlq.go). WithVisibilityTimeout is deliberately not
-		// set here, matching every sibling service's own consumer — the SQS
-		// queue's own configured VisibilityTimeout remains the source of
-		// truth.
+		// makes a 6th delivery — it redrives after the 5th. At 4 the handler
+		// sees deliveries 1-4 and DeadLetterHandler the 5th. With DLQ
+		// forwarding, platform-events then forwards that 5th delivery
+		// itself; permanent rejects don't wait for it at all (Pipeline
+		// forwards them on their first delivery, dlq.go).
 		events.WithMaxReceiveCount(dlqObserveReceiveCount),
-		events.WithDeadLetterHandler(DeadLetterHandler(logger, metrics)),
+		events.WithDeadLetterHandler(DeadLetterHandler(logger, metrics, s.DLQ != nil)),
 		// WithConsumerCodec strips the Glue header iam-org-membership adds
 		// when its registry is configured — without it, platform-events
 		// fails to decode every such TenantMembershipsPurged before Handle
 		// ever runs (events.GlueDecodeCodec, platform-events).
 		events.WithConsumerCodec(events.GlueDecodeCodec{}),
 	}
+	if s.DLQ != nil {
+		opts = append(opts, events.WithDLQForwarding(s.DLQ))
+	}
+	if s.VisibilityTimeout > 0 {
+		opts = append(opts, events.WithVisibilityTimeout(s.VisibilityTimeout))
+	}
+	if s.HandlerTimeout > 0 {
+		opts = append(opts, events.WithHandlerTimeout(s.HandlerTimeout))
+	}
+	if s.DrainTimeout > 0 {
+		opts = append(opts, events.WithDrainTimeout(s.DrainTimeout))
+	}
+	return opts
 }
 
 // DeadLetterHandler returns an events.Handler invoked when a message's
-// ApproximateReceiveCount exceeds dlqObserveReceiveCount — i.e. on the 5th
-// and last delivery of a message that kept failing, which SQS's own redrive
-// policy is about to move to the DLQ. This handler is deliberately
-// observability-only: it always returns a non-nil error, so platform-events
-// never deletes the message itself on our behalf and the redrive does the
-// move. (Permanent rejects are forwarded by Pipeline instead, on their first
-// delivery.)
-// Its only job is to emit one clearly-labeled, immediately-actionable log
-// line — with the tenant id that's about to fail cascade-delete — before
-// the CloudWatch DLQ-depth alert (deploy/monitoring/app-alerts.yml) would
-// otherwise be the first signal an operator sees — and to count it in
+// ApproximateReceiveCount exceeds dlqObserveReceiveCount — the 5th and last
+// delivery of a message that kept failing. It logs one actionable line (with
+// the tenant whose purge did not apply) and counts the message in
 // iam_group_mapping_dead_lettered_messages_total{reason="retries_exhausted"}.
-// (platform-events counts the delivery in platform_messages_received_total
-// and, since this handler returns an error, platform_messages_failed_total{
-// reason="dead_letter_error"} and platform_retry_total.) A permanent
-// reject gets here only when DLQ routing is disabled (its RedrivePolicy
-// could not be resolved at startup) or its forward kept failing.
-func DeadLetterHandler(logger port.Logger, metrics *observability.Metrics) events.Handler {
-	return func(_ context.Context, env events.Envelope[json.RawMessage]) error {
+//
+// With DLQ forwarding (forwarding true) it returns nil, so platform-events
+// forwards the original message to the DLQ (platform_dlq_messages_total{
+// reason="max_receive_count"}) and deletes it only once that succeeds.
+// Without forwarding it must return an error: nil would delete the message
+// outright, so the error leaves it for SQS's own redrive. If the forward
+// that follows fails, the message stays on the queue and SQS's redrive
+// (maxReceiveCount=5) moves it to the same DLQ; platform-events counts that
+// as platform_messages_failed_total{reason="dead_letter_error"}, which
+// GroupMappingDLQForwardFailing alerts on.
+func DeadLetterHandler(logger port.Logger, metrics *observability.Metrics, forwarding bool) events.Handler {
+	log := observability.NewSlogStyleLogger(logger)
+	return func(ctx context.Context, env events.Envelope[json.RawMessage]) error {
 		metrics.RecordMessageDeadLettered(QueueName, env.Type, observability.DLQReasonRetriesExhausted)
-		logger.Error("tenant-lifecycle-groupmap-q: message exhausted retries, SQS will move it to the DLQ", map[string]any{
-			"event_id":                     env.ID,
-			"event_type":                   env.Type,
-			observability.LogFieldTenantID: env.TenantID,
-		})
-		return errors.New("deadLetterHandler: observability-only, leaving DLQ routing to SQS's own redrive policy")
+		// ErrorContext attaches the delivery's trace_id.
+		log.ErrorContext(ctx, "tenant-lifecycle-groupmap-q: message exhausted retries, moving it to the DLQ",
+			"event_id", env.ID, "event_type", env.Type, observability.LogFieldTenantID, env.TenantID)
+		if forwarding {
+			return nil
+		}
+		return errors.New("deadLetterHandler: no DLQ forwarding configured, leaving the message for SQS's own redrive")
 	}
 }

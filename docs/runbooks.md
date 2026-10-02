@@ -32,7 +32,7 @@ kubectl -n $NS get pods -l app.kubernetes.io/name=group-mapping -o wide
 kubectl logs -n $NS -l app.kubernetes.io/name=group-mapping --prefix --max-log-requests=20 --since=1h | grep -E '"level":"(error|warn)"'
 kubectl -n $NS port-forward $DEPLOY 8080:8080 9090:9090 &
 curl -s localhost:8080/readyz | jq .         # checks.postgres / valkey / catalog
-curl -s localhost:9090/metrics | grep -E '^(iam_group_mapping_|platform_|events_|sqs_)'
+curl -s localhost:9090/metrics | grep -E '^(iam_group_mapping_|platform_)'
 ```
 
 Error codes that appear in logs and responses are listed in
@@ -44,14 +44,14 @@ Error codes that appear in logs and responses are listed in
 
 **Meaning:** the consumer refuses to apply a `TenantMembershipsPurged` whose
 envelope timestamp is **more than 8 days old**. Eight days is the
-`processed_events` dedup retention, which equals the DLQ's message retention.
-Past that age the dedup record may already be gone. A late redelivery or a DLQ
+`processed_events` dedup retention, which equals the source queue's message
+retention (8 days; the DLQ keeps messages 14 days). Past that age the dedup record may already be gone. A late redelivery or a DLQ
 redrive would then re-run the cascade, possibly against a tenant that has
 since been **re-onboarded under the same id**, wiping its live mappings.
 
-The handler returns an error, so the message is retried until
-`maxReceiveCount`, and SQS then moves it to `tenant-lifecycle-groupmap-q-dlq`.
-This pages
+The handler returns a permanent reject, so the consumer forwards the original
+message to `tenant-lifecycle-groupmap-q-dlq` on its first delivery
+(`DLQReason=stale_purge`) instead of retrying it. This pages
 [GroupMappingPurgeMessageDeadLettered](observability/runbooks.md#groupmappingpurgemessagedeadlettered).
 A purge that was already applied, and is still in `processed_events`, is acked
 quietly as a duplicate and never reaches this check. An envelope with no
@@ -284,10 +284,12 @@ In the cluster, before the first release:
   - `tenant-lifecycle-groupmap-q` and its DLQ `tenant-lifecycle-groupmap-q-dlq`.
   - A redrive policy with **`maxReceiveCount=5`**. The consumer's
     `WithMaxReceiveCount(4)` fires the dead-letter handler on the 5th
-    delivery, just before SQS redrives. Any other value breaks
-    `GroupMappingPurgeMessageDeadLettered`.
-  - DLQ retention of **at least 8 days**, matching the dedup window and the
-    stale-purge guard.
+    delivery, after which platform-events forwards it to the DLQ (SQS's own
+    redrive is the backstop). Any other value breaks
+    `GroupMappingPurgeMessageDeadLettered`. A missing or malformed
+    RedrivePolicy fails startup (`build consumer pipeline`).
+  - Source-queue retention of 8 days (691200 s), matching the dedup window
+    and the stale-purge guard, and DLQ retention of 14 days.
   - The SNS subscription from Core's tenant-lifecycle topic with
     `RawMessageDelivery=true`.
   - **The queue resource policy** (`deploy/iam/queue-policy.json`, see
@@ -363,7 +365,16 @@ running in production, for example a backport `v1.2.5` after `v1.3.0`. The job
 stops before `helm upgrade` with `Downgrade refused`. To deploy an older
 version on purpose, re-run the workflow with `allow_downgrade=true`.
 Migrations are forward-only, so the older code must tolerate the current
-schema.
+schema. An older binary that runs migrations at startup
+(`RUN_MIGRATIONS=true`) refuses to start against a schema with a newer
+version (`ErrVersionNotInSource`, since pgcommon v1.4.1). The same applies to
+the migration hook: a downgrade with `allow_downgrade=true` is still a
+`helm upgrade`, so with `migration.enabled=true` (the default) the
+pre-upgrade migration Job runs the **older** binary with `MIGRATE_ONLY=true`.
+Across a schema change, pgcommon's `migrate.Runner` returns
+`ErrVersionNotInSource`, the Job fails and the release stops before any pod
+rolls. To go back across a schema change, use `helm rollback` (below), which
+runs no migration hook.
 
 **Automatic rollback:** any failure or cancellation after a successful
 `helm upgrade` rolls back to the exact pre-deploy revision (`PRE_REV`). A
@@ -386,10 +397,16 @@ kubectl -n $NS rollout status deploy/group-mapping
 kubectl -n $NS get deploy group-mapping -o jsonpath='{.spec.template.spec.containers[0].image}'
 ```
 
-- `helm rollback` does **not** run the pre-upgrade migration hook backwards.
-  Migrations are forward-only (`pgcommon_migrations`). Rolling back the binary
-  is safe only if the older binary tolerates the newer schema. Check
-  `CHANGELOG.md` for the release you are leaving.
+- `helm rollback` does **not** run the pre-upgrade migration hook (there is no
+  pre-rollback hook), so unlike a `helm upgrade` to an older image it is not
+  stopped by `ErrVersionNotInSource` in the migration Job. Migrations are
+  forward-only (`pgcommon_migrations`). Rolling back the binary
+  is safe only if the older binary tolerates the newer schema, and it must
+  not run migrations at startup: with `RUN_MIGRATIONS=true` an older binary
+  refuses to start against a newer schema version (`ErrVersionNotInSource`,
+  since pgcommon v1.4.1). The chart sets `RUN_MIGRATIONS=false` whenever
+  `migration.enabled` is true. Check `CHANGELOG.md` for the release you are
+  leaving.
 - Use `helm rollback`, not `kubectl rollout undo`. The kubectl command leaves Helm's
   release history pointing at the wrong baseline.
 - If a migration hook failed, its Job and pod are kept for diagnosis until the

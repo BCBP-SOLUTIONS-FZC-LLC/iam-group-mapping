@@ -71,7 +71,11 @@ func (tc testConsumer) Handle(ctx context.Context, env events.Envelope[json.RawM
 func newTestConsumer(svc *fakeOffboardingService, store *fakeIdempotencyStore) testConsumer {
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
 	c := consumer.NewOffboardingConsumer(svc, nil, nil, tracer)
-	return testConsumer{OffboardingConsumer: c, handle: c.Pipeline(context.Background(), consumer.PipelineConfig{Ledger: store})}
+	h, err := c.Pipeline(context.Background(), consumer.PipelineConfig{Ledger: store})
+	if err != nil {
+		panic(err) // no DLQ, so Pipeline cannot fail
+	}
+	return testConsumer{OffboardingConsumer: c, handle: h}
 }
 
 // envelope builds a platform-events Envelope carrying only the fields

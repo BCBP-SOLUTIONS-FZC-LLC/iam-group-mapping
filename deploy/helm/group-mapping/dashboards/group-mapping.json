@@ -56,6 +56,51 @@
         "definition": "label_values(platform_http_requests_total{namespace=\"$namespace\"}, job)",
         "refresh": 2,
         "current": {}
+      },
+      {
+        "name": "domain",
+        "type": "query",
+        "label": "domain",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "query": "label_values(platform_build_info{namespace=\"$namespace\", job=\"$job\"}, domain)",
+          "refId": "domain"
+        },
+        "definition": "label_values(platform_build_info{namespace=\"$namespace\", job=\"$job\"}, domain)",
+        "refresh": 2
+      },
+      {
+        "name": "service",
+        "type": "query",
+        "label": "service",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "query": "label_values(platform_build_info{namespace=\"$namespace\", job=\"$job\"}, service)",
+          "refId": "service"
+        },
+        "definition": "label_values(platform_build_info{namespace=\"$namespace\", job=\"$job\"}, service)",
+        "refresh": 2
+      },
+      {
+        "name": "environment",
+        "type": "query",
+        "label": "environment",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "query": "label_values(platform_build_info{namespace=\"$namespace\", job=\"$job\"}, environment)",
+          "refId": "environment"
+        },
+        "definition": "label_values(platform_build_info{namespace=\"$namespace\", job=\"$job\"}, environment)",
+        "refresh": 2
       }
     ]
   },
@@ -122,7 +167,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (route) (rate(platform_http_requests_total{job=\"$job\", namespace=\"$namespace\", route!~\"/healthz|/readyz\"}[5m]))",
+          "expr": "sum by (route) (rate(platform_http_requests_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\", route!~\"/healthz|/readyz\"}[5m]))",
           "legendFormat": "{{route}}",
           "datasource": {
             "type": "prometheus",
@@ -176,7 +221,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(platform_http_requests_total{job=\"$job\", namespace=\"$namespace\", status_class=\"5xx\"}[5m])) / sum(rate(platform_http_requests_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
+          "expr": "sum(rate(platform_http_requests_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\", status_class=\"5xx\"}[5m])) / sum(rate(platform_http_requests_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"}[5m]))",
           "legendFormat": "all routes",
           "datasource": {
             "type": "prometheus",
@@ -185,7 +230,7 @@
         },
         {
           "refId": "B",
-          "expr": "sum(rate(platform_http_requests_total{job=\"$job\", namespace=\"$namespace\", route!~\"/healthz|/readyz\", status_class=\"5xx\"}[5m])) / sum(rate(platform_http_requests_total{job=\"$job\", namespace=\"$namespace\", route!~\"/healthz|/readyz\"}[5m]))",
+          "expr": "sum(rate(platform_http_requests_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\", route!~\"/healthz|/readyz\", status_class=\"5xx\"}[5m])) / sum(rate(platform_http_requests_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\", route!~\"/healthz|/readyz\"}[5m]))",
           "legendFormat": "excl. probes",
           "datasource": {
             "type": "prometheus",
@@ -239,7 +284,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le, route) (rate(platform_http_request_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\", route!~\"/healthz|/readyz\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, route) (rate(platform_http_request_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\", route!~\"/healthz|/readyz\"}[5m])))",
           "legendFormat": "{{route}}",
           "datasource": {
             "type": "prometheus",
@@ -293,7 +338,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(platform_http_request_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\", route=\"/internal/tenants/:id/group-resolution\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(platform_http_request_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\", route=\"/internal/tenants/:id/group-resolution\"}[5m])))",
           "legendFormat": "p95",
           "datasource": {
             "type": "prometheus",
@@ -302,7 +347,7 @@
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(platform_http_request_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\", route=\"/internal/tenants/:id/group-resolution\"}[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(platform_http_request_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\", route=\"/internal/tenants/:id/group-resolution\"}[5m])))",
           "legendFormat": "p99",
           "datasource": {
             "type": "prometheus",
@@ -356,7 +401,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (route, status_class) (rate(platform_http_requests_total{job=\"$job\", namespace=\"$namespace\", route!~\"/healthz|/readyz\"}[5m]))",
+          "expr": "sum by (route, status_class) (rate(platform_http_requests_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\", route!~\"/healthz|/readyz\"}[5m]))",
           "legendFormat": "{{route}} {{status_class}}",
           "datasource": {
             "type": "prometheus",
@@ -410,7 +455,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (route) (rate(platform_http_request_timeouts_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
+          "expr": "sum by (route) (rate(platform_http_request_timeouts_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"}[5m]))",
           "legendFormat": "{{route}}",
           "datasource": {
             "type": "prometheus",
@@ -477,7 +522,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (mapping_type, result) (rate(iam_group_mapping_writes_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
+          "expr": "sum by (mapping_type, result) (rate(iam_group_mapping_writes_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"}[5m]))",
           "legendFormat": "{{mapping_type}} {{result}}",
           "datasource": {
             "type": "prometheus",
@@ -531,7 +576,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (key) (rate(iam_group_mapping_cache_requests_total{job=\"$job\", namespace=\"$namespace\", result=\"hit\"}[15m])) / sum by (key) (rate(iam_group_mapping_cache_requests_total{job=\"$job\", namespace=\"$namespace\"}[15m]))",
+          "expr": "sum by (key) (rate(iam_group_mapping_cache_requests_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\", result=\"hit\"}[15m])) / sum by (key) (rate(iam_group_mapping_cache_requests_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"}[15m]))",
           "legendFormat": "{{key}}",
           "datasource": {
             "type": "prometheus",
@@ -585,7 +630,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (result) (rate(iam_group_mapping_resolution_calls_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
+          "expr": "sum by (result) (rate(iam_group_mapping_resolution_calls_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"}[5m]))",
           "legendFormat": "{{result}}",
           "datasource": {
             "type": "prometheus",
@@ -639,7 +684,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (result) (increase(iam_group_mapping_tenant_offboarding_cascade_total{job=\"$job\", namespace=\"$namespace\"}[1h]))",
+          "expr": "sum by (result) (increase(iam_group_mapping_tenant_offboarding_cascade_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"}[1h]))",
           "legendFormat": "{{result}}",
           "datasource": {
             "type": "prometheus",
@@ -665,7 +710,7 @@
       "id": 14,
       "type": "timeseries",
       "title": "Message failures by reason",
-      "description": "platform-events platform_messages_failed_total{reason}: malformed = deleted without DLQ (lost purge); decode_error = Glue decode failed (redelivered until SQS redrives it); handler_error / handler_panic = Handle failed; dead_letter_error = the observability-only DeadLetterHandler saw the 5th delivery (iam_group_mapping_dead_lettered_messages_total{reason=\"retries_exhausted\"}).",
+      "description": "platform-events platform_messages_failed_total{reason}: malformed = the body is not an event envelope (forwarded to the DLQ verbatim, the purge did not apply); decode_error = Glue decode failed (retried, forwarded to the DLQ past the receive limit); handler_error / handler_panic = Handle failed (retried); dead_letter_error = the dead-letter handler or the DLQ forward after the 5th delivery failed (GroupMappingDLQForwardFailing; SQS redrive is the backstop).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -706,7 +751,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (reason) (increase(platform_messages_failed_total{job=\"$job\", namespace=\"$namespace\"}[1h]))",
+          "expr": "sum by (reason) (increase(platform_messages_failed_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"}[1h]))",
           "legendFormat": "{{reason}}",
           "datasource": {
             "type": "prometheus",
@@ -760,7 +805,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(platform_dependency_request_seconds_count{job=\"$job\", namespace=\"$namespace\", dependency=\"sqs\", operation=\"receive_message\", outcome=\"error\"}[5m]))",
+          "expr": "sum(rate(platform_dependency_request_seconds_count{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\", dependency=\"sqs\", operation=\"receive_message\", outcome=\"error\"}[5m]))",
           "legendFormat": "receive errors",
           "datasource": {
             "type": "prometheus",
@@ -769,7 +814,7 @@
         },
         {
           "refId": "B",
-          "expr": "sum(rate(platform_dependency_request_seconds_count{job=\"$job\", namespace=\"$namespace\", dependency=\"sqs\", operation=\"delete_message\", outcome=\"error\"}[5m]))",
+          "expr": "sum(rate(platform_dependency_request_seconds_count{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\", dependency=\"sqs\", operation=\"delete_message\", outcome=\"error\"}[5m]))",
           "legendFormat": "delete errors",
           "datasource": {
             "type": "prometheus",
@@ -778,7 +823,7 @@
         },
         {
           "refId": "C",
-          "expr": "sum(rate(platform_dependency_request_seconds_count{job=\"$job\", namespace=\"$namespace\", dependency=\"sqs\", operation=\"change_message_visibility\", outcome=\"error\"}[5m]))",
+          "expr": "sum(rate(platform_dependency_request_seconds_count{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\", dependency=\"sqs\", operation=\"change_message_visibility\", outcome=\"error\"}[5m]))",
           "legendFormat": "visibility-extension errors",
           "datasource": {
             "type": "prometheus",
@@ -787,7 +832,7 @@
         },
         {
           "refId": "D",
-          "expr": "sum(rate(platform_messages_failed_total{job=\"$job\", namespace=\"$namespace\", reason=\"decode_error\"}[5m]))",
+          "expr": "sum(rate(platform_messages_failed_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\", reason=\"decode_error\"}[5m]))",
           "legendFormat": "Glue decode errors",
           "datasource": {
             "type": "prometheus",
@@ -841,7 +886,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(platform_message_processing_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\"}[15m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(platform_message_processing_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"}[15m])))",
           "legendFormat": "p95",
           "datasource": {
             "type": "prometheus",
@@ -895,7 +940,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(platform_duplicate_messages_total{job=\"$job\", namespace=\"$namespace\"}[1h]))",
+          "expr": "sum(increase(platform_duplicate_messages_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"}[1h]))",
           "legendFormat": "duplicates skipped",
           "datasource": {
             "type": "prometheus",
@@ -904,7 +949,7 @@
         },
         {
           "refId": "B",
-          "expr": "sum(increase(iam_group_mapping_unknown_event_acknowledged_total{job=\"$job\", namespace=\"$namespace\"}[1h]))",
+          "expr": "sum(increase(iam_group_mapping_unknown_event_acknowledged_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"}[1h]))",
           "legendFormat": "unknown types acked",
           "datasource": {
             "type": "prometheus",
@@ -917,7 +962,7 @@
       "id": 23,
       "type": "timeseries",
       "title": "Platform messages (Tier 1: received / processed / failed / retried / dead-lettered)",
-      "description": "platform_* shared metrics, emitted by platform-events' SQS consumer (Enterprise Platform Observability Standard). received = processed + failed + dead-lettered (a forward to the DLQ by this service counts as dead-lettered, reason=\"explicit\", not as failed; its own reason is iam_group_mapping_dead_lettered_messages_total). Decode failures are failed{reason=\"decode_error\"}.",
+      "description": "platform_* shared metrics, emitted by platform-events' SQS consumer (Enterprise Platform Observability Standard). Each delivery counts once in processed, failed or dead-lettered, except a malformed or undecodable message, which counts as failed and, once forwarded, as dead-lettered too. A permanent reject this service forwards counts only as dead-lettered (reason=\"explicit\"; its own reason is in iam_group_mapping_dead_lettered_messages_total), and the 5th delivery as reason=\"max_receive_count\".",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -958,7 +1003,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(platform_messages_received_total{job=\"$job\", namespace=\"$namespace\"}[1h]))",
+          "expr": "sum(increase(platform_messages_received_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"}[1h]))",
           "legendFormat": "received",
           "datasource": {
             "type": "prometheus",
@@ -967,7 +1012,7 @@
         },
         {
           "refId": "B",
-          "expr": "sum(increase(platform_messages_processed_total{job=\"$job\", namespace=\"$namespace\"}[1h]))",
+          "expr": "sum(increase(platform_messages_processed_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"}[1h]))",
           "legendFormat": "processed",
           "datasource": {
             "type": "prometheus",
@@ -976,7 +1021,7 @@
         },
         {
           "refId": "C",
-          "expr": "sum(increase(platform_messages_failed_total{job=\"$job\", namespace=\"$namespace\"}[1h]))",
+          "expr": "sum(increase(platform_messages_failed_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"}[1h]))",
           "legendFormat": "failed",
           "datasource": {
             "type": "prometheus",
@@ -985,7 +1030,7 @@
         },
         {
           "refId": "D",
-          "expr": "sum(increase(platform_retry_total{job=\"$job\", namespace=\"$namespace\"}[1h]))",
+          "expr": "sum(increase(platform_retry_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"}[1h]))",
           "legendFormat": "retried",
           "datasource": {
             "type": "prometheus",
@@ -994,7 +1039,7 @@
         },
         {
           "refId": "E",
-          "expr": "sum(increase(platform_dlq_messages_total{job=\"$job\", namespace=\"$namespace\"}[1h]))",
+          "expr": "sum(increase(platform_dlq_messages_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"}[1h]))",
           "legendFormat": "dead-lettered",
           "datasource": {
             "type": "prometheus",
@@ -1061,8 +1106,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(platform_db_pool_connections{job=\"$job\", namespace=\"$namespace\"})",
-          "legendFormat": "total",
+          "expr": "sum by (pool) (platform_db_pool_connections{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"})",
+          "legendFormat": "total ({{pool}})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1070,8 +1115,8 @@
         },
         {
           "refId": "B",
-          "expr": "sum(platform_db_pool_connections{job=\"$job\", namespace=\"$namespace\", state=\"acquired\"})",
-          "legendFormat": "acquired",
+          "expr": "sum by (pool) (platform_db_pool_connections{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\", state=\"acquired\"})",
+          "legendFormat": "acquired ({{pool}})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1079,8 +1124,8 @@
         },
         {
           "refId": "C",
-          "expr": "sum(platform_db_pool_connections{job=\"$job\", namespace=\"$namespace\", state=\"idle\"})",
-          "legendFormat": "idle",
+          "expr": "sum by (pool) (platform_db_pool_connections{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\", state=\"idle\"})",
+          "legendFormat": "idle ({{pool}})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1133,8 +1178,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(platform_db_pool_acquire_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\"}[5m])))",
-          "legendFormat": "acquire p95 (s)",
+          "expr": "histogram_quantile(0.95, sum by (le, pool) (rate(platform_db_pool_acquire_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"}[5m])))",
+          "legendFormat": "acquire p95 (s) ({{pool}})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1142,8 +1187,8 @@
         },
         {
           "refId": "B",
-          "expr": "sum by (outcome) (rate(platform_db_pool_acquires_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
-          "legendFormat": "acquire {{outcome}} /s",
+          "expr": "sum by (outcome, pool) (rate(platform_db_pool_acquires_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"}[5m]))",
+          "legendFormat": "acquire {{outcome}} /s ({{pool}})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1196,8 +1241,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le, operation) (rate(platform_db_query_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\"}[5m])))",
-          "legendFormat": "{{operation}}",
+          "expr": "histogram_quantile(0.95, sum by (le, operation, pool) (rate(platform_db_query_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"}[5m])))",
+          "legendFormat": "{{operation}} ({{pool}})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1250,8 +1295,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (operation) (rate(platform_db_queries_total{job=\"$job\", namespace=\"$namespace\", outcome=\"error\"}[5m]))",
-          "legendFormat": "{{operation}} errors",
+          "expr": "sum by (operation, pool) (rate(platform_db_queries_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\", outcome=\"error\"}[5m]))",
+          "legendFormat": "{{operation}} errors ({{pool}})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1259,8 +1304,8 @@
         },
         {
           "refId": "B",
-          "expr": "sum by (reason) (rate(platform_db_transaction_retries_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
-          "legendFormat": "retry {{reason}}",
+          "expr": "sum by (reason, pool) (rate(platform_db_transaction_retries_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"}[5m]))",
+          "legendFormat": "retry {{reason}} ({{pool}})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1268,8 +1313,63 @@
         },
         {
           "refId": "C",
-          "expr": "sum(rate(platform_db_slow_queries_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
-          "legendFormat": "slow queries",
+          "expr": "sum by (pool) (rate(platform_db_slow_queries_total{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"}[5m]))",
+          "legendFormat": "slow queries ({{pool}})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "Pool utilisation per replica (acquired / max)",
+      "description": "Checked-out connections over PG_MAX_CONNS, per pod and pool. GroupMappingDBPoolSaturated fires when the worst replica stays above 90% for 10 minutes; the fleet average would hide one saturated pod.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 84
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "stacking": {
+              "mode": "none"
+            }
+          },
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (pool, instance) (platform_db_pool_connections{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\", state=\"acquired\"}) / sum by (pool, instance) (platform_db_pool_max_connections{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"})",
+          "legendFormat": "{{instance}} ({{pool}})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"

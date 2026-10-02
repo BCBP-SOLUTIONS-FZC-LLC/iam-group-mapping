@@ -20,7 +20,7 @@ import (
 // migrationsFS embeds every .sql file under migrations/ into the binary,
 // matching iam-user-profile's and iam-org-membership's own pattern —
 // migrations ship with the service, applied by the service itself at
-// startup via pgmigrate.Runner (platform-pgcommon/pkg/migrate), rather
+// startup via pgmigrate.Runner (platform-pgcommon/v2/pkg/migrate), rather
 // than by a separate external golang-migrate CLI invocation.
 //
 //go:embed migrations/*.sql

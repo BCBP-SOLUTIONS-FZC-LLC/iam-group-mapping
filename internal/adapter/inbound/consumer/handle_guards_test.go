@@ -2,7 +2,6 @@ package consumer_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -80,12 +79,10 @@ func TestPipeline_UnencodableEnvelopeFallsBackToRedrive(t *testing.T) {
 	env := purge(uuid.NewString(), `{}`) // schema violation: tenant_id missing
 	env.Timestamp = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
 	err := f.h(context.Background(), env)
+	// A failed forward returns the original reject (routeRejectsToDLQ logs
+	// the forward error), so SQS redelivers and its redrive is the backstop.
 	if !errors.Is(err, consumer.ErrSchemaViolation) {
 		t.Fatalf("got %v, want the original ErrSchemaViolation", err)
-	}
-	var mErr *json.MarshalerError
-	if !errors.As(err, &mErr) {
-		t.Fatalf("got %v, want the envelope encode error joined in", err)
 	}
 	if n := len(f.dlq.Sent()); n != 0 {
 		t.Fatalf("nothing may be sent to the DLQ, got %d", n)

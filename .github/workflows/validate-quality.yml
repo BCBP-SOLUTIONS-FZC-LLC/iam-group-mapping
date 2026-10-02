@@ -112,6 +112,12 @@ jobs:
       - name: Lint
         run: make lint
 
+      # platform-gincommon's own metricslint: registry compliance and label
+      # vocabulary on a real scrape, plus legacy/unregistered names in alert
+      # rules and dashboards (mirrors iam-org-membership).
+      - name: Observability standard lint (metricslint)
+        run: make metrics-lint
+
       - name: Vulnerability check
         run: |
           if ! make vuln-check; then

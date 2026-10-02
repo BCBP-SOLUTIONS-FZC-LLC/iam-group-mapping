@@ -14,8 +14,8 @@ For the public contract (endpoints, request/response shapes, environment variabl
 graph TD
     subgraph cmd["Composition Root  —  cmd/group-mapping/"]
         main["main.go\nbuild the shared gincommon-backed logger · pgcommon.ConfigFromEnv() + pgcommon.Pool\n(migrations applied in-process via pgmigrate.Runner) + Valkey client + Catalog Service client\nrouter: Handler() on HTTP_PORT, InternalHandler() (GM-I1 only) on INTERNAL_HTTP_PORT · SQS consumer goroutine\nbackground: runProcessedEventsCleanup (startup sweep after ≤1m jitter, then hourly)\ngraceful shutdown order: HTTP + internal servers concurrently (20s) -> metrics server -> SQS Stop() -> pool DrainAndClose -> gincommon.Shutdown"]
-        config["config.go\nenv-driven config (non-Postgres settings), errors.Join of every problem:\nmissing CATALOG_SERVICE_BASE_URL / SQS_QUEUE_URL, invalid booleans (ParseBool),\nunknown ENVIRONMENT, PG_BOUNCER_MODE=false, clashing ports, lock ≥ statement timeout"]
-        readiness["readiness.go\ndbReadiness — /readyz Postgres Pinger; saturated pool still\nacquiring = ready without a ping; real pings feed iam_group_mapping_db_up"]
+        config["config.go\nenv-driven config (non-Postgres settings), errors.Join of every problem:\nmissing CATALOG_SERVICE_BASE_URL / SQS_QUEUE_URL, invalid booleans (ParseBool),\nunknown ENVIRONMENT, PG_BOUNCER_MODE=false, clashing ports, lock ≥ statement timeout,\nbad SQS_* timeouts, no MIGRATION_DATABASE_URL while migrating"]
+        readiness["readiness.go\ndbReadiness — /readyz Postgres Pinger via pgcommon Pool.Health:\nsaturated pool answered within 10s = ready without a ping, real pings feed iam_group_mapping_db_up"]
         swagger_info["swagger_info.go\nSwaggo API metadata annotations"]
     end
 
@@ -27,7 +27,7 @@ graph TD
     subgraph adapters_out["Outbound Adapters  —  internal/adapter/outbound/"]
         postgres["postgres/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · GroupResolutionRepository (GM-I1, one tx)\nall tenant-scoped repos go through withTenantTx\nmigrations/ (embedded) · migrate.go (RunMigrations) · logger_adapter.go"]
         valkey["valkey/\nCache (go-redis/v9)\ngm:departments (600s) · gm:mappings:{tenant}:local (120s)"]
-        catalogclient["catalogclient/\nClient — Catalog Service HTTP integration\nCache-Aside department validation (GM-4)"]
+        catalogclient["catalogclient/\nClient — Catalog Service HTTP integration\nCache-Aside department validation (GM-4)\nforwards traceparent + x-request-id"]
     end
 
     subgraph docs_swagger["Generated Docs  —  docs/swagger/"]
@@ -45,7 +45,7 @@ graph TD
     end
 
     subgraph observability_grp["Cross-cutting  —  internal/observability/"]
-        observability["observability/\nMetrics — the nine iam_group_mapping_* collectors (gincommon constructors)\nlogging / tracing facades over platform-gincommon\nlog field-name constants (trace_id, request_id, tenant_id, user_id)"]
+        observability["observability/\nMetrics — the ten iam_group_mapping_* collectors (gincommon constructors)\nlogging / tracing facades over platform-gincommon\nlog field-name constants (trace_id, request_id, tenant_id, user_id)"]
     end
 
     subgraph tests["Tests  —  test/"]
@@ -271,18 +271,18 @@ The natural key per table, enforced case-insensitively by the unique `uq_*_group
 
 ## Event consumer flow
 
-This service is **receive-only** on the event bus: it consumes exactly one event type and publishes zero. There is no outbox table, no SNS/EventBridge producer, and no Glue schema registration anywhere in this codebase. The one Glue-aware piece is inbound: Core publishes `TenantMembershipsPurged` through its Glue codec when its registry is configured, and platform-events decodes `data` before `Handle` whenever `dataschema` is set, so the consumer carries a registry-free `GlueDecodeCodec` (platform-events `pkg/events/glue.go`) that strips the 18-byte header. The consumer's options live in `internal/adapter/inbound/consumer/options.go` (`Options(concurrency, logger, metrics)`): `WithConcurrency`, `WithMaxReceiveCount(4)` + `WithDeadLetterHandler(DeadLetterHandler)`, so the observability-only dead-letter handler (log + `iam_group_mapping_dead_lettered_messages_total{reason="retries_exhausted"}`, then a non-nil error) fires on the 5th and last delivery before SQS's own redrive (`maxReceiveCount=5`), and `WithConsumerCodec(events.GlueDecodeCodec{})`.
+This service is **receive-only** on the event bus: it consumes exactly one event type and publishes zero. There is no outbox table, no SNS/EventBridge producer, and no Glue schema registration anywhere in this codebase. The one Glue-aware piece is inbound: Core publishes `TenantMembershipsPurged` through its Glue codec when its registry is configured, and platform-events decodes `data` before `Handle` whenever `dataschema` is set, so the consumer carries a registry-free `GlueDecodeCodec` (platform-events `pkg/events/glue.go`) that strips the 18-byte header. The consumer's options live in `internal/adapter/inbound/consumer/options.go` (`Options(Settings{Concurrency, VisibilityTimeout, HandlerTimeout, DrainTimeout, DLQ}, logger, metrics)`): `WithConcurrency`, `WithMaxReceiveCount(4)` + `DeadLetterHandler`, so the dead-letter handler runs on the 5th and last delivery, `events.WithDLQForwarding(dlq)` and `WithConsumerCodec(events.GlueDecodeCodec{})`. With forwarding, platform-events itself forwards the original message (raw body and attributes) to the DLQ in two cases, deleting the source only once the forward succeeds: a body that is not a valid envelope (`DLQReason` `malformed message body: ...` — it is no longer deleted and lost), and that 5th delivery once `DeadLetterHandler` has logged it, counted `iam_group_mapping_dead_lettered_messages_total{reason="retries_exhausted"}` and returned nil. SQS's own redrive remains the backstop if a forward fails. `SQS_VISIBILITY_TIMEOUT` (60s, the queue's own; visibility is extended while a message is processed), `SQS_HANDLER_TIMEOUT` (30s) and `SQS_DRAIN_TIMEOUT` (35s) set the consumer's timeouts.
 
 The handler is `OffboardingConsumer.Pipeline(ctx, PipelineConfig{Ledger, Validator, DLQ, QueueURL})` (`pipeline.go`). From the outside in, its layers are:
 
-1. **DLQ routing** (`dlq.go`).
-2. **Envelope and consumed-schema checks.** `rejectMalformed` requires a type and a UUID `id`; `validateConsumed` checks `data` against the JSON Schema embedded from `api/asyncapi.yaml` by `make extract-schemas`. It makes no Glue call, and an event type with no schema passes through.
+1. **DLQ routing** (`dlq.go`, `routeRejectsToDLQ`).
+2. **Envelope and consumed-schema checks.** `rejectMalformed` refuses an empty type or a non-UUID id. `validateConsumed` checks `data` against the JSON Schema embedded from `api/asyncapi.yaml` by `make extract-schemas`. It makes no Glue call, and an event type with no schema passes through.
 3. **The platform-events inbox** (`WithDedup` → `inbox.Handler`): a recorded `id` is acknowledged without running `Handle` and counted in `platform_duplicate_messages_total`; an `id` is recorded only after `Handle` returns nil.
 4. **`Handle`.**
 
-There is no counting layer of the service's own: platform-events' SQS consumer records the Tier 1 `platform_messages_*`, `platform_retry_total` and `platform_dlq_messages_total` around the whole pipeline.
+The Tier 1 `platform_messages_*` metrics are platform-events' own, recorded by its SQS consumer around this handler; the pipeline adds no metrics layer.
 
-A **permanent reject** is an error that fails the same way on every redelivery: `schema_violation`, `malformed_envelope`, `payload_mismatch` or `stale_purge` (`dlqReason`). The router forwards it through platform-events' `DLQPublisher` to the DLQ in the queue's own `RedrivePolicy`, on the message's **first** delivery. The DLQ URL is resolved once at startup. The forwarded envelope has `dataschema` cleared, and carries the `DLQReason`/`EventType` attributes. The forward is counted in `iam_group_mapping_dead_lettered_messages_total` under its own reason (platform-events counts it only as `platform_dlq_messages_total{reason="explicit"}`). The source message is then acknowledged. Anything else is retried until SQS's redrive, as before. If the RedrivePolicy can't be resolved at startup, or a forward fails, the reject falls back to that same retry-then-redrive path.
+A **permanent reject** is an error that fails the same way on every redelivery: `schema_violation`, `malformed_envelope`, `payload_mismatch` or `stale_purge` (`dlqReason`). The router forwards it through platform-events' `DLQPublisher` to the DLQ in the queue's own `RedrivePolicy`, on the message's **first** delivery, counted in `iam_group_mapping_dead_lettered_messages_total{reason}` (platform-events records it as `platform_dlq_messages_total{reason="explicit"}`). It forwards the **original** SQS message (`events.SourceMessageFromContext`: the raw body, Glue framing and `dataschema` included, plus the original attributes such as `traceparent`) with the `DLQReason`; only if the original is unavailable or the DLQ rejects it as `ErrDLQInvalidMessage` does it fall back to the decoded envelope with `dataschema` cleared. The source message is then acknowledged. Anything else is retried until the 5th delivery, as above. At startup `checkDLQ` resolves the DLQ: a missing or malformed RedrivePolicy (`ErrDLQNotConfigured` / `ErrDLQInvalidRedrivePolicy`) fails startup (`build consumer pipeline`), while a transient lookup error is logged and routing stays on (`SendToDLQ` resolves it again lazily). If a forward fails, the original error is returned and the reject falls back to normal retry and redrive.
 
 ```mermaid
 sequenceDiagram
@@ -301,12 +301,16 @@ sequenceDiagram
     Note over SQS,DLQ: This service is receive-only on the event bus.<br/>It consumes exactly one event type and publishes zero — no outbox, no SNS producer.<br/>platform-events records platform_messages_* / platform_retry_total / platform_dlq_messages_total around the handler.
 
     SQS ->>+ PE: TenantMembershipsPurged{id, type, tenant_id, time, data}
+    alt body is not a valid envelope
+        PE ->> DLQ: WithDLQForwarding — forward the raw body + attributes (DLQReason "malformed message body: ..."), then delete the source
+    end
     opt dataschema set (Core published through its Glue codec)
         PE ->> PE: GlueDecodeCodec.Decode — strip 18-byte header, no registry lookup<br/>(without WithConsumerCodec this decode fails and Handle never runs)
     end
     alt ApproximateReceiveCount > 4 (5th and last delivery)
-        PE ->> PE: DeadLetterHandler — log "exhausted retries", count iam_group_mapping_dead_lettered_messages_total{reason="retries_exhausted"}, return error (never acks)
-        Note over PE,DLQ: SQS's RedrivePolicy (maxReceiveCount=5) then moves it to the DLQ
+        PE ->> PE: DeadLetterHandler — log "exhausted retries", count iam_group_mapping_dead_lettered_messages_total{reason="retries_exhausted"}, return nil
+        PE ->> DLQ: WithDLQForwarding — forward the original body + attributes (DLQReason "receive count N exceeded..."), then delete the source
+        Note over PE,DLQ: forward failed → the message stays and SQS's RedrivePolicy (maxReceiveCount=5) is the backstop
     end
     PE ->>+ P: Pipeline(env) — deliveries 1-4
     P ->> P: rejectMalformed — env.Type set, env.ID a UUID
@@ -343,16 +347,16 @@ sequenceDiagram
         else cascade failed
             C -->> Idem: error (not recorded)
             Idem -->> SQS: error (message stays on queue for redelivery)
-            Note over SQS,DLQ: redelivered — Handle sees deliveries 1-4, DeadLetterHandler the 5th,<br/>then SQS moves the message to the DLQ (8-day retention)
+            Note over SQS,DLQ: redelivered — Handle sees deliveries 1-4, DeadLetterHandler the 5th,<br/>then platform-events forwards it to the DLQ (14-day retention)
         end
     end
     alt permanent reject (schema_violation, malformed_envelope, payload_mismatch, stale_purge)
-        P ->>+ DLQP: SendToDLQ(queue, envelope with dataschema cleared, DLQReason)
+        P ->>+ DLQP: SendToDLQ(queue, ORIGINAL body + attributes, DLQReason)<br/>(decoded envelope, dataschema cleared, only if the original is unavailable or ErrDLQInvalidMessage)
         DLQP ->> DLQ: SendMessage (+ EventType, DLQReason, OriginalQueue, FailedAt, ConsumerName)
         DLQP -->>- P: ok
         P ->> P: count iam_group_mapping_dead_lettered_messages_total{reason}
         P -->> SQS: nil (ack — forwarded on the FIRST delivery, never retried)
-        Note over P,DLQ: forward failed, or RedrivePolicy unresolved at startup →<br/>the original error is returned: normal retry, then SQS redrive
+        Note over P,DLQ: forward failed → the original error is returned: normal retry, then redrive.<br/>A missing or malformed RedrivePolicy fails startup instead (checkDLQ)
     end
     deactivate P
     deactivate PE
@@ -507,14 +511,14 @@ All three mapping tables have both `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LE
 ```mermaid
 graph LR
     subgraph request["Per-request middleware chain (router.go)"]
-        obs_mw["gincommon.ObservabilityMiddlewares\n· panic recovery — defer recover(), log panic + stack, 500 JSON\n· request-id — read/generate X-Request-Id\n· OTel HTTP server span — extracts incoming traceparent\n· correlation response headers — X-Trace-Id / X-Request-Id\n· platform_http_* Prometheus metrics\n· structured http_request log"]
+        obs_mw["gincommon.ObservabilityMiddlewares\n· panic recovery — defer recover(), log panic + stack, 500 JSON\n· request-id — read/generate X-Request-Id\n· OTel HTTP server span — extracts incoming traceparent\n· correlation response headers — X-Trace-Id / X-Request-Id\n· platform_http_* Prometheus metrics\n· structured http_request log\n· request timeout (Config.RequestTimeout, 15s)"]
         reqctx["gincommon.ProtectedMiddlewares (GM-1..GM-6 only)\n· parse X-Tenant-Id / X-User-Id / X-Tenant-Roles\n· store RequestContext in Gin context"]
     end
 
     subgraph prom["Prometheus metrics  →  GET /metrics (separate port, METRICS_PORT)"]
         p1["platform_http_requests_total\n{method, route, status_class, error_class}\n(gincommon)"]
         p2["platform_http_request_duration_seconds\n{method, route, status_class, error_class}\n(gincommon)"]
-        p2b["platform_http_request_timeouts_total\n{method, route} — fires on gincommon.TimeoutMiddleware\n(router.go's requestTimeout, 15s)"]
+        p2b["platform_http_request_timeouts_total\n{method, route} — gincommon's Config.RequestTimeout (15s)\nfired with no handler answer (backstop only)"]
         ptier1["platform_messages_received/processed/failed_total,\nplatform_retry_total, platform_dlq_messages_total,\nplatform_duplicate_messages_total\n{queue / operation, event_type, reason} — platform-events,\naround the offboarding consumer handler\n(every series carries domain, environment, service,\ninjected centrally — version only on platform_build_info)"]
         p3["iam_group_mapping_writes_total\n{mapping_type, result}\nmapping_type ∈ {dept_role, tenant_role, dept}"]
         p4["iam_group_mapping_resolution_calls_total\n{result}  — GM-I1 calls\n(client cancel → result=canceled, not error)"]
@@ -525,6 +529,7 @@ graph LR
         p9["iam_group_mapping_db_up\ngauge 1/0 — /readyz Postgres check (dbReadiness)"]
         p10["iam_group_mapping_unknown_event_acknowledged_total\n{consumer, event_type} — unwired event types acked"]
         p11["iam_group_mapping_dead_lettered_messages_total\n{queue, event_type, reason} — retries_exhausted (5th delivery)\nand permanent rejects forwarded to the DLQ"]
+        p12["iam_group_mapping_request_timeouts_total\n{route} — handler answered 503 request_timeout\n(respondDomainError, pre-initialized per route)"]
     end
 
     subgraph otel["OpenTelemetry Traces"]
@@ -558,11 +563,11 @@ graph LR
 
 > Source: [`docs/architecture/mermaid/observability-stack.mmd`](docs/architecture/mermaid/observability-stack.mmd)
 
-Metrics follow the Enterprise Platform Observability Standard; [`docs/observability/README.md`](docs/observability/README.md) explains how, and [`deploy/monitoring/metrics-inventory.yaml`](deploy/monitoring/metrics-inventory.yaml) is the contract. Tier 1 (`platform_*`) comes only from the libraries: `platform_http_*` and `platform_build_info` (platform-gincommon v1.5.0), `platform_messages_*`, `platform_retry_total`, `platform_dlq_messages_total` and `platform_duplicate_messages_total` (platform-events v2.0.0), and `platform_db_*`, labelled `pool` (platform-pgcommon v2.0.0). Tier 2 (`iam_*`) has none adopted. Tier 3 is the nine `iam_group_mapping_*` collectors in `internal/observability/metrics.go`, built with gincommon's constructors on `gincommon.MetricsRegisterer()`, which `events.InitMetrics` and `pgmetrics.InitWithIdentity` also register on, so one scrape of `METRICS_PORT` serves all of them.
+Metrics follow the Enterprise Platform Observability Standard; [`docs/observability/README.md`](docs/observability/README.md) explains how, and [`deploy/monitoring/metrics-inventory.yaml`](deploy/monitoring/metrics-inventory.yaml) is the contract. Tier 1 (`platform_*`) comes only from the libraries: `platform_http_*` and `platform_build_info` (platform-gincommon v1.5.0), `platform_messages_*`, `platform_retry_total`, `platform_dlq_messages_total` and `platform_duplicate_messages_total` (platform-events v2.0.0), and `platform_db_*`, labelled `pool` (platform-pgcommon v2.0.0). Tier 2 (`iam_*`) has none adopted. Tier 3 is the ten `iam_group_mapping_*` collectors in `internal/observability/metrics.go`, built with gincommon's constructors on `gincommon.MetricsRegisterer()`, which `events.InitMetrics` and `pgmetrics.InitWithIdentity` also register on, so one scrape of `METRICS_PORT` serves all of them.
 
 Every series carries `domain="iam"`, `service` (`APP_NAME`, else `group-mapping`) and `environment` (`ENVIRONMENT` normalized to `dev`/`test`/`staging`/`prod` by `observability.MetricsEnvironment`), injected once in `cmd/group-mapping/telemetry.go` and passed as the same identity to both libraries. `version` is only on `platform_build_info`, by design: join on it to break a query down by build. The `go_*`/`process_*`/`promhttp_*` runtime families carry none and are exempt. `cmd/group-mapping/metrics_contract_test.go` checks the real `/metrics` wiring against the inventory, and `.github/scripts/check-metrics-standard.py` (`make metrics-check`, `validate-chart.sh`) checks the inventory against the registry mirror and every rule, dashboard and HPA reference against the inventory. [`docs/observability/metric-registry.md`](docs/observability/metric-registry.md) is generated from these files by `make metrics-inventory`; CI fails when it is stale.
 
-The legacy `group_mapping_*` metric twins are gone. The `group_mapping:*` recording-rule aliases and the HPA alias `group_mapping_requests_per_second` remain until the sunset, 2026-12-31 (proposed); [`docs/observability/migration.md`](docs/observability/migration.md) maps the old names and lists the removal checklist. Every alert's `runbook_url` resolves to a heading in [`docs/observability/runbooks.md`](docs/observability/runbooks.md).
+The pre-standard names were removed outright, with no compatibility period: no `group_mapping_*` metric, no `group_mapping:*` recording-rule alias and no `group_mapping_requests_per_second` HPA alias is served. [`docs/observability/migration.md`](docs/observability/migration.md) maps the old names to their replacements. Every alert's `runbook_url` resolves to a heading in [`docs/observability/runbooks.md`](docs/observability/runbooks.md).
 
 ## Concurrency
 
@@ -570,17 +575,17 @@ There is no per-row optimistic-locking `WHERE ... AND record_version = $n` anywh
 
 The actual concurrency control is a transaction-scoped advisory lock, `pg_advisory_xact_lock(hashtextextended('<table>:<tenant>', 0))` (`lockTenantTable`, `tenanttx.go`), taken first in every `ReplaceMappings` and `DeleteTenantMappings` transaction, before the current-state read (see [Reconcile write flow](#reconcile-write-flow)). Two concurrent `PUT`s for the same tenant and mapping type serialize on it rather than racing to compute conflicting `{toInsert, toDelete}` sets. It replaced `SELECT ... FOR UPDATE`, which locks nothing on a tenant with no rows and, under READ COMMITTED, never shows a waiter rows a concurrent transaction inserted. Being transaction-scoped, it is safe under PgBouncer transaction pooling.
 
-Every transaction also sets `statement_timeout`/`lock_timeout` transaction-locally (`PG_STATEMENT_TIMEOUT`/`PG_LOCK_TIMEOUT`, defaults 5s/3s — honored with `DATABASE_URL` and behind PgBouncer). `PG_LOCK_TIMEOUT` must be non-zero and less than `PG_STATEMENT_TIMEOUT` (startup fails otherwise), so a lock wait gives up before the statement does. A reconcile-lock waiter that exceeds `lock_timeout` (`55P03` raised by `lockTenantTable` itself), a residual `23505` unique violation, or a deadlock/serialization failure (`40P01`/`40001`) that exhausted `RunInTxWithRetryOpts`' attempts surfaces as `409 mapping_conflict` — a retryable concurrent-write signal, not a 500. A `55P03` from any *other* lock wait (e.g. a read behind a migration's DDL lock) is a database-side stall: `503 db_unavailable`. Inserts and updates are each one statement over `unnest()`ed arrays, so the lock is held for a bounded number of round trips regardless of body size.
+Every transaction also sets `statement_timeout`/`lock_timeout` transaction-locally (`PG_STATEMENT_TIMEOUT`/`PG_LOCK_TIMEOUT`, defaults 5s/3s — honored with `DATABASE_URL` and behind PgBouncer). `PG_LOCK_TIMEOUT` must be non-zero and less than `PG_STATEMENT_TIMEOUT` (startup fails otherwise), so a lock wait gives up before the statement does. A reconcile-lock waiter that exceeds `lock_timeout` (`55P03` raised by `lockTenantTable` itself), a residual `23505` unique violation, or a deadlock/serialization failure (`40P01`/`40001`) that exhausted `RunInTxWithRetryOpts`' attempts surfaces as `409 mapping_conflict` — a retryable concurrent-write signal, not a 500. A query cancellation (`57014`) or an expired deadline is checked first and is `503 request_timeout` — including a deadline that expires during a retry backoff, which pgcommon returns wrapping both the context error and the last deadlock/serialization failure. A `55P03` from any *other* lock wait (e.g. a read behind a migration's DDL lock) is a database-side stall: `503 db_unavailable`. Inserts and updates are each one statement over `unnest()`ed arrays, so the lock is held for a bounded number of round trips regardless of body size.
 
 ## Failure domains
 
 | Dependency | Failure mode | Effect |
 |---|---|---|
 | PostgreSQL | unreachable | `/readyz` returns 503 (the only dependency that gates readiness) and `iam_group_mapping_db_up` drops to 0; all reads/writes fail (`503 db_unavailable`, including a request that lands after shutdown closed the pool); RLS never bypassed even under connection errors |
-| PostgreSQL | pool saturated (every connection acquired) | `/readyz` reports ready without pinging while connections are still being acquired between probes (pinging through a full pool timed out on every pod at once under login load); a saturated pool making no progress — hung database, leaked connections — is pinged and fails |
+| PostgreSQL | pool saturated (every connection acquired) | `/readyz` uses pgcommon's `Pool.Health`: a saturated pool whose server answered a query within the last 10s reports ready without pinging (pinging through a full pool timed out on every pod at once under login load); otherwise it is pinged, so a pool stuck on a hung database fails. Every result except that saturated-and-recently-alive shortcut (`Saturated && Healthy`) comes from a real ping and sets `iam_group_mapping_db_up`, so a saturated pool whose server stopped answering drives it to 0 |
 | Valkey | unreachable | `/readyz` reports `"degraded"` but stays 200; GM-1/3/6 reads fall through to Postgres (GM-I1 never uses the cache anyway); GM-4 catalog validation falls through to a live Catalog Service call; writes proceed, cache invalidation is logged and swallowed |
 | Catalog Service | unreachable | GM-4 `PUT` fails closed with `ErrCatalogUnavailable` (503, cause kept via `domain.WithCause`) if `gm:departments` is also cold — no write is applied without a validated department list. `/readyz` reports it `"degraded"` without failing, so GM-I1 and every other route keep serving; its check answers without I/O after a successful fetch within 10 minutes, otherwise refreshes, and treats any non-200 (incl. 401/403) as unhealthy |
-| SQS (`tenant-lifecycle-groupmap-q`) | consumer down or erroring | Messages redeliver (SQS visibility timeout) until `maxReceiveCount=5`, then move to the DLQ — `DeadLetterHandler` logs the 5th delivery first (`WithMaxReceiveCount(4)`); no data loss, cascade delay only |
+| SQS (`tenant-lifecycle-groupmap-q`) | consumer down or erroring | Messages redeliver (SQS visibility timeout) up to 5 times; on the 5th `DeadLetterHandler` logs and counts it (`WithMaxReceiveCount(4)`) and platform-events forwards it to the DLQ (`WithDLQForwarding`), with SQS's `maxReceiveCount=5` redrive as the backstop; no data loss, cascade delay only |
 | Producer (Core) publishing Glue-encoded | `dataschema` set, `data` = base64 Glue wire format | The consumer's `GlueDecodeCodec` (`events.WithConsumerCodec`) strips the header before `Handle` — no registry lookup, no AWS permission. Without it every such message would fail decode and land in the DLQ with the cascade never run |
 | This service, entirely down | — | No other service is blocked: nothing publishes to this service, and the only caller of GM-I1 (JIT resolution) is on a login-time path, not every request |
 
@@ -610,7 +615,7 @@ Two-stage `Dockerfile`: `golang:1.26.6-bookworm` builder (digest-pinned), runtim
 
 ### Migration safety
 
-Migrations are embedded in the binary and applied via `platform-pgcommon/pkg/migrate.Runner`. Under Helm they run in a **pre-install/pre-upgrade hook Job** (`templates/migration-job.yaml`: same image, `MIGRATE_ONLY=true` — migrate, then exit; own hook ServiceAccount, Secret and NetworkPolicy), so a failed migration fails the release before any pod rolls, and the DDL-role `MIGRATION_DATABASE_URL` never lives in the long-running app pods (they get `RUN_MIGRATIONS=false`). Without the Job (`migration.enabled=false`, or local dev) the server migrates in-process at startup — **before** `pgcommon.NewPool` opens the app-role pool: the migration is what creates the `group_mapping_app` role (`NOLOGIN`, password set out of band) on a fresh database, and `pgcommon.NewPool` eagerly `Ping()`s the pool it opens, so opening the app pool first would fail on every genuinely fresh database (LLD revision 2.14). `MIGRATION_DATABASE_URL` must be a direct, non-PgBouncer DSN, because the runner's advisory lock is session-scoped and breaks under transaction pooling — concurrent runners serialize on that lock instead of racing. It is used verbatim: migrations never inherit the 5s request-path `PG_STATEMENT_TIMEOUT`.
+Migrations are embedded in the binary and applied via `platform-pgcommon/v2/pkg/migrate.Runner`. Under Helm they run in a **pre-install/pre-upgrade hook Job** (`templates/migration-job.yaml`: same image, `MIGRATE_ONLY=true` — migrate, then exit; own hook ServiceAccount, Secret and NetworkPolicy), so a failed migration fails the release before any pod rolls, and the DDL-role `MIGRATION_DATABASE_URL` never lives in the long-running app pods (they get `RUN_MIGRATIONS=false`). Without the Job (`migration.enabled=false`, or local dev) the server migrates in-process at startup — **before** `pgcommon.NewPool` opens the app-role pool: the migration is what creates the `group_mapping_app` role (`NOLOGIN`, password set out of band) on a fresh database, and `pgcommon.NewPool` eagerly `Ping()`s the pool it opens, so opening the app pool first would fail on every genuinely fresh database (LLD revision 2.14). `MIGRATION_DATABASE_URL` must be a direct, non-PgBouncer DSN, and is required whenever `MIGRATE_ONLY` or `RUN_MIGRATIONS` is true (startup fails without it — there is no fallback to `DATABASE_URL`, and the chart refuses `migration.enabled=false` without `migration.existingSecret` or `MIGRATION_DATABASE_URL` in `envFromSecret`, which it then renders as a required key so a missing one fails at container creation), because the runner's advisory lock is session-scoped and breaks under transaction pooling — concurrent runners serialize on that lock instead of racing. It is used verbatim: migrations never inherit the 5s request-path `PG_STATEMENT_TIMEOUT`.
 
 `0001_init` is the single pre-deploy migration, including the `group_key` columns and their case-insensitive unique indexes. The service has never been deployed, so schema changes are still folded into it; once a real environment exists, migrations become additive only.
 
@@ -668,7 +673,7 @@ A small number of judgment calls and bug fixes came out of a post-implementation
 1. **`ApplyStatementTimeout`'s query-string separator.** `internal/adapter/outbound/postgres/dsn.go` unconditionally appended `&options=...` to a DSN when `PG_STATEMENT_TIMEOUT` was set, assuming the DSN already had a `?`-prefixed query string. Every DSN this service ships in `.env.example`/Helm values does (`?sslmode=...`), which masked the bug — but a `MIGRATION_DATABASE_URL` supplied as a bare `postgres://user:pass@host:5432/db` (a normal way to hand a DSN via a secrets manager) would produce a malformed `.../db&options=...` DSN with no preceding `?`, breaking the in-process migration step this service's own startup depends on (see [Migration safety](#migration-safety)) on a genuinely fresh deploy. Fixed to pick `?` vs `&` based on whether the DSN already carries a query string; covered by `TestApplyStatementTimeout_BareDSNWithNoQueryString`. *(Later superseded: `dsn.go` was removed. DSNs come from `pgcommon.ConfigFromEnv`/`MigrationDSNFromEnv` with no timeout options, and timeouts are pgcommon's per-transaction `Config.StatementTimeout`/`LockTimeout`.)*.
 2. **SQLSTATE classification by structured code, not error text.** `tenanttx.go`'s `isOperatorOrSystemErrorSQLState` (SQLSTATE class 57/58 → `db_unavailable`, 503) substring-matched the *formatted* error text for `"SQLSTATE 57"`/`"SQLSTATE 58"` rather than inspecting `*pgconn.PgError.Code` directly. This conflated `query_canceled` (57014 — what Postgres reports when the `PG_STATEMENT_TIMEOUT` introduced above actually fires on a slow-but-healthy query) with a genuine connectivity/resource outage, making an ordinary statement timeout indistinguishable from a real incident in monitoring. Fixed to classify via `errors.As(err, &pgconn.PgError{})` and `.Code`, with `query_canceled` explicitly excluded; covered by `TestWrapConnErr_QueryCanceledPassesThrough` and `TestWrapConnErr_ClassifiesByStructuredCodeNotMessageText`.
 3. **`ObservabilityMiddlewares`' `ServiceName` resolved independently in two places.** `cmd/group-mapping/telemetry.go`'s composition-root call resolved `ServiceName` from `APP_NAME` (falling back to a constant); `router.go`'s own call hardcoded the constant directly. The two would silently disagree whenever `APP_NAME` was customized (e.g. a per-cell deployment), splitting metrics/traces/logs across two different `service` labels for the same process. Fixed by giving `router.go` its own `resolveServiceName()` that resolves `APP_NAME` the same way.
-4. **`setupTelemetry` mutated its own process environment.** A prior revision called `os.Setenv` on `APP_ENV`/`APP_NAME`/`OTEL_SERVICE_NAME`/`BUILD_VERSION` purely to feed `gincommon.InitTracingFromEnv`'s own env-reading, even though every one of those values was already known in Go at that point (and every real deployment already sets them explicitly in `.env.example`/Helm values, so the fallback logic was doing nothing in practice). Replaced with a direct `gincommon.InitTracingWithConfig(service, version, endpoint)` call — same resolved values, no global mutable-state side effect for other code to observe during or after startup.
+4. **`setupTelemetry` mutated its own process environment.** A prior revision called `os.Setenv` on `APP_ENV`/`APP_NAME`/`OTEL_SERVICE_NAME`/`BUILD_VERSION` purely to feed `gincommon.InitTracingFromEnv`'s own env-reading, even though every one of those values was already known in Go at that point (and every real deployment already sets them explicitly in `.env.example`/Helm values, so the fallback logic was doing nothing in practice). Replaced with a direct `gincommon.InitTracing(service, version, endpoint)` call — same resolved values, no global mutable-state side effect for other code to observe during or after startup. *(Later superseded: tracing now starts with `gincommon.InitTracingWithConfig(TracingConfig{ServiceName, BuildVersion, Domain, Environment, Logger, Tracing.Endpoint})`, the same identity metrics carry.)*
 5. **`processed_events` retention floored to whole days.** `inbox.Store.Prune` (platform-events)/`Prune` converted the caller's `time.Duration` retention to `int(retention.Hours()/24)` before building the `make_interval(days => $1)` cutoff — a sub-day retention (e.g. 90 minutes, plausible in a test or a future non-default config) silently rounded up to a full day, deleting nothing until 24h had passed regardless of what was actually requested. `Prune` now takes `time.Duration` straight through to `make_interval(secs => $1)`, honoring the exact value; covered at the time by the integration test `TestProcessedEventsRepository_CleanupExpired_HonorsSubDayPrecision` against a real Postgres. *(Later superseded: dedup moved to platform-events' inbox, that repository and its test were removed, and `inbox.Store.Prune` takes the duration the same way; `TestInboxStore_AsAppRole` covers retention pruning.)*
 
 ## Documentation assets
@@ -680,9 +685,9 @@ A small number of judgment calls and bug fixes came out of a post-implementation
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Development setup, extending the service, testing, PR process |
 | [CHANGELOG.md](CHANGELOG.md) | Keep a Changelog — required entry under `[Unreleased]` for any change touching `cmd/`, `internal/`, `api/`, or `deploy/` |
 | [docs/architecture/README.md](docs/architecture/README.md) | Index of the Mermaid source files embedded above |
-| [docs/observability/README.md](docs/observability/README.md) | How the observability standard is applied: tiers, identity labels, library metrics, CI enforcement, compatibility period, governance, SLOs, HPA |
+| [docs/observability/README.md](docs/observability/README.md) | How the observability standard is applied: tiers, identity labels, library metrics, CI enforcement, governance, SLOs, HPA |
 | [docs/observability/metric-registry.md](docs/observability/metric-registry.md) | Generated (`make metrics-inventory`) metric, label, rule and alert reference — never hand-edited |
-| [docs/observability/migration.md](docs/observability/migration.md) | Pre-standard metric names → replacements, deprecated aliases, sunset checklist |
+| [docs/observability/migration.md](docs/observability/migration.md) | Removed pre-standard metric names → their replacements |
 | [docs/observability/runbooks.md](docs/observability/runbooks.md) | One runbook per alert; every `runbook_url` points here |
 | [docs/runbooks.md](docs/runbooks.md) | Operational procedures: deploy/rollback, startup refused, stale purge refused, accepted risks, backup/restore |
 | [api/asyncapi.yaml](api/asyncapi.yaml) | Hand-maintained source-of-truth spec, embedded exactly once by `api/embed.go` and served at `/asyncapi.yaml` — the REST contract has no equivalent; `docs/swagger/` (generated) is the only REST API doc surface |

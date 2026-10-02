@@ -38,8 +38,7 @@ spec:
     # with the rule at deploy/monitoring/prometheus-adapter-rule.yaml.
     # Without it this metric is silently absent from the custom metrics API
     # and HPA falls back to CPU/memory only. The adapter rule serves this
-    # name (observability standard: <domain>_<service>_*) and, until the
-    # compatibility sunset, the legacy un-prefixed one as well. Apply the
+    # name (observability standard: <domain>_<service>_*). Apply the
     # adapter rule BEFORE upgrading the chart, or this metric is absent
     # until you do. Source: platform_http_requests_total (gincommon;
     # metric_status: proposed, awaiting registry ratification). The adapter

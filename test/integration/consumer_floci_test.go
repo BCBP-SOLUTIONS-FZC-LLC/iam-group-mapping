@@ -148,7 +148,7 @@ func startConsumer(t *testing.T, endpoint, queueURL string, handler events.Handl
 	cons, err := events.NewSQSConsumer(
 		events.SQSConfig{QueueURL: queueURL, Region: "ap-south-1", EndpointURL: endpoint, MaxMessages: 1, WaitSeconds: 1},
 		handler,
-		append(consumeradapter.Options(1, log, nil), events.WithVisibilityTimeout(time.Second))...,
+		consumeradapter.Options(consumeradapter.Settings{Concurrency: 1, VisibilityTimeout: time.Second}, log, nil)...,
 	)
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())

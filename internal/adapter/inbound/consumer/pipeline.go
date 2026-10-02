@@ -10,6 +10,8 @@ import (
 
 	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/inbox"
+
+	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
 
 // ErrSchemaViolation marks a consumed payload that fails its embedded JSON
@@ -23,8 +25,8 @@ type PayloadValidator interface {
 }
 
 // PipelineConfig is what Pipeline wires around Handle. Only Ledger is
-// required: a nil Validator skips schema validation, and a nil DLQ (or one
-// whose RedrivePolicy cannot be resolved) skips DLQ routing.
+// required: a nil Validator skips schema validation, and a nil DLQ skips DLQ
+// routing (tests).
 type PipelineConfig struct {
 	Ledger    inbox.Ledger
 	Validator PayloadValidator
@@ -47,17 +49,22 @@ type PipelineConfig struct {
 // "explicit"}, and this service's reason in
 // iam_group_mapping_dead_lettered_messages_total.
 //
-// ctx is used once, for the startup RedrivePolicy lookup.
-func (c *OffboardingConsumer) Pipeline(ctx context.Context, cfg PipelineConfig) events.Handler {
+// ctx is used once, for the startup RedrivePolicy lookup (checkDLQ). A
+// missing or malformed RedrivePolicy is returned as an error so startup
+// fails; a transient lookup failure leaves routing on.
+func (c *OffboardingConsumer) Pipeline(ctx context.Context, cfg PipelineConfig) (events.Handler, error) {
 	h := c.WithDedup(cfg.Ledger)
 	if cfg.Validator != nil {
 		h = c.validateConsumed(h, cfg.Validator)
 	}
 	h = rejectMalformed(h)
-	if cfg.DLQ != nil && resolveDLQ(ctx, cfg.DLQ, cfg.QueueURL, c.logger) {
+	if cfg.DLQ != nil {
+		if err := checkDLQ(ctx, cfg.DLQ, cfg.QueueURL, c.logger); err != nil {
+			return nil, err
+		}
 		h = c.routeRejectsToDLQ(h, cfg.DLQ, cfg.QueueURL)
 	}
-	return h
+	return h, nil
 }
 
 // rejectMalformed refuses an envelope with no type or a non-UUID id before
@@ -92,7 +99,7 @@ func (c *OffboardingConsumer) validateConsumed(h events.Handler, v PayloadValida
 			return h(ctx, env)
 		}
 		c.logger.WarnContext(ctx, "consumed event violates its embedded schema — rejecting to the DLQ",
-			"event_id", env.ID, "event_type", env.Type, "source", env.Source, "error", err.Error())
+			"event_id", env.ID, "event_type", env.Type, observability.LogFieldTenantID, env.TenantID, "source", env.Source, "error", err.Error())
 		return fmt.Errorf("%w: %w", ErrSchemaViolation, err)
 	}
 }

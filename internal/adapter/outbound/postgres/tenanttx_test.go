@@ -137,3 +137,19 @@ func TestWrapConnErr_RetryExhaustedContentionMapsToConflict(t *testing.T) {
 		}
 	}
 }
+
+// TestWrapConnErr_DeadlineDuringRetryBackoffIsATimeout: when the deadline
+// expires during a retry backoff, pgcommon wraps both ctx.Err() and the last
+// deadlock. That request timed out (503), it is not a conflict (409).
+func TestWrapConnErr_DeadlineDuringRetryBackoffIsATimeout(t *testing.T) {
+	deadlock := &pgconn.PgError{Code: "40P01", Message: "deadlock detected"}
+	err := fmt.Errorf("pgcommon: retry wait after attempt 2 interrupted: %w (last error: %w)", context.DeadlineExceeded, deadlock)
+	gotCode, ok := domain.CodeOf(wrapConnErr(err))
+	if !ok || gotCode != domain.ErrCodeTimeout {
+		t.Fatalf("wrapConnErr(deadline + deadlock) code=%q ok=%v, want request_timeout", gotCode, ok)
+	}
+	// A deadlock that exhausted the retries without a deadline stays a conflict.
+	if gotCode, ok = domain.CodeOf(wrapConnErr(deadlock)); !ok || gotCode != domain.ErrCodeConflict {
+		t.Fatalf("wrapConnErr(deadlock) code=%q ok=%v, want mapping_conflict", gotCode, ok)
+	}
+}

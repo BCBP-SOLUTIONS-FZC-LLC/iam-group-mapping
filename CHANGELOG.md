@@ -14,22 +14,68 @@ This service has never been deployed and no version has ever been tagged —
 everything to date lives here under `[Unreleased]`.
 
 ### Added
-- Event pipeline hardening, matching iam-org-membership (requires platform-events v1.5.0):
-  - **Permanent rejects go straight to the DLQ.** A schema violation, malformed envelope, `data.tenant_id` mismatch or stale purge is forwarded on its first delivery, instead of after four retries. It goes through platform-events' `DLQPublisher`, to the queue's own `RedrivePolicy` DLQ, resolved at startup. The forwarded message has `dataschema` cleared and carries the `DLQReason`/`EventType` attributes. If resolution or the forward fails, the reject falls back to SQS redrive. New IAM grants: `sqs:GetQueueAttributes` on the queue, and `sqs:GetQueueUrl` + `sqs:SendMessage` on the DLQ, plus `kms:GenerateDataKey` for a CMK-encrypted DLQ.
+- `make metrics-lint` (`.github/scripts/metricslint.sh`, run by
+  `validate-quality.yml`) runs platform-gincommon's `metricslint`, as
+  iam-org-membership does. `check` validates the production `/metrics`
+  scrape, which `TestMetricsContract_ScrapeMatchesInventory` writes to
+  `METRICS_SCRAPE_OUT`. `refs deploy docs` looks for legacy or unregistered
+  metric names.
+- `iam_group_mapping_request_timeouts_total{route}` (Tier 3): requests this
+  service's handlers answered `503 request_timeout`, recorded in
+  `respondDomainError` and pre-initialized at 0 for every `/api/*` and
+  `/internal/*` route. `httpadapter.NewRouter` takes a
+  `*observability.Metrics` after `tracer`.
+- Alert `GroupMappingDLQForwardFailing` (warning) on
+  `platform_messages_failed_total{reason="dead_letter_error"}`: a dead-letter
+  handler or a platform-events DLQ forward that failed (usually the pod
+  role's DLQ grants or a deleted DLQ). SQS redrive is the backstop.
+- promtool tests for every `group_mapping_postgres` alert, the zero-errors
+  padded query-error ratio, `GroupMappingDLQForwardFailing` and
+  `GroupMappingRequestTimeouts`.
+- **platform-events `WithDLQForwarding`** (`consumer.Options` with
+  `Settings.DLQ`): a body that is not a valid envelope, and the 5th/last
+  delivery of a message that kept failing (after `DeadLetterHandler`), are
+  forwarded with their raw body and attributes to the RedrivePolicy DLQ and
+  deleted only once the forward succeeds. Malformed bodies were previously
+  deleted and lost; they are now read from the DLQ (the library logs only
+  `body_bytes`/`body_sha256`). SQS's own redrive stays the backstop.
+- `SQS_VISIBILITY_TIMEOUT` (default 60s, the queue's own; 1s..12h, extended
+  while a message is processed), `SQS_HANDLER_TIMEOUT` (30s) and
+  `SQS_DRAIN_TIMEOUT` (35s); `AWS_REGION` falls back to
+  `AWS_DEFAULT_REGION`, then `us-east-1`.
+- Alert group `group_mapping_postgres` (recording rules
+  `iam_group_mapping:db_*`; `GroupMappingDBPoolSaturated`,
+  `GroupMappingDBPoolAcquireErrors` (page), `GroupMappingDBQueryErrorRatioHigh`,
+  `GroupMappingDBQueryLatencyHigh`, `GroupMappingDBRetriesExhausted`,
+  `GroupMappingDBSlowQueriesSustained`, all `metric_status: proposed`, adapted
+  from pgcommon's reference rules) and `GroupMappingConsumerHandlerErrors`
+  (`platform_messages_failed_total{reason=~"handler_error|handler_panic"}`).
+- Dashboards: `domain`/`service`/`environment` variables applied to every
+  query, `platform_db_*` panels aggregated by `pool`, and a "Pool utilisation
+  per replica" panel.
+- `x-request-id` is forwarded to the Catalog Service with `traceparent`
+  (`observability.WithRequestID`).
+- golangci `depguard` rule `platform-libraries-current-major` bans the
+  pre-`/v2` platform-events and platform-pgcommon import paths.
+- Event pipeline hardening, matching iam-org-membership (platform-events v2.0.0):
+  - **Permanent rejects go straight to the DLQ.** A schema violation, malformed envelope, `data.tenant_id` mismatch or stale purge is forwarded on its first delivery, instead of after four retries. It goes through platform-events' `DLQPublisher`, to the queue's own `RedrivePolicy` DLQ, resolved at startup. The forwarded message is the original SQS message (raw body, Glue framing included, and its attributes such as `traceparent`) with a `DLQReason` attribute; only when the original is unavailable or the DLQ refuses it as invalid is the decoded envelope sent instead, with `dataschema` cleared. If the forward fails, the reject falls back to SQS retry and redrive. New IAM grants: `sqs:GetQueueAttributes` on the queue, and `sqs:GetQueueUrl` + `sqs:SendMessage` on the DLQ, plus `kms:GenerateDataKey` for a CMK-encrypted DLQ.
   - **Consumed payloads are validated** against the embedded JSON Schema, which `make extract-schemas` (platform-schemagov 0.4) derives from `api/asyncapi.yaml`. `make schema-validate` gates extract drift. There are no Glue calls on the receive path, and a type with no schema passes through. A violation pages the new `GroupMappingConsumedSchemaViolation` alert.
-  - **`platform_dlq_messages_total` gains `event_type` and `reason` labels:** `retries_exhausted`, `schema_violation`, `malformed_envelope`, `payload_mismatch` and `stale_purge`. `GroupMappingPurgeMessageDeadLettered` now excludes `schema_violation`, and a forwarded reject is no longer counted in `platform_retry_total`.
+  - **`iam_group_mapping_dead_lettered_messages_total{queue,event_type,reason}`** carries this service's reasons: `retries_exhausted`, `schema_violation`, `malformed_envelope`, `payload_mismatch` and `stale_purge`. platform-events counts the same forwards as `platform_dlq_messages_total{reason="explicit"}`. `GroupMappingPurgeMessageDeadLettered` reads the Tier 3 metric and excludes `schema_violation`.
   - **The consumer is now built by `OffboardingConsumer.Pipeline`**, which replaces `Instrument`. There is also a floci test proving a Glue-framed message never reaches the handler without `GlueDecodeCodec`.
 - Metrics follow the Enterprise Platform Observability Standard
   (`docs/observability.md`):
-  - Tier 1: `platform_messages_{received,processed,failed}_total`,
-    `platform_retry_total` and `platform_dlq_messages_total{queue}` from the
-    offboarding consumer (`OffboardingConsumer.Instrument`,
-    `DeadLetterHandler`), pre-initialized at 0.
+  - Tier 1: `platform_http_*` (platform-gincommon v1.4.0),
+    `platform_messages_{received,processed,failed}_total`,
+    `platform_retry_total`, `platform_dlq_messages_total`,
+    `platform_duplicate_messages_total` (platform-events v2.0.0) and
+    `platform_db_*` (platform-pgcommon v2.0.0), all recorded by the
+    libraries themselves.
   - Tier 3: every business metric is renamed `iam_group_mapping_*`.
-  - Every series carries the required `domain`/`environment` labels,
-    injected centrally through gincommon `Config.MetricsConstLabels` and
-    `WrapRegistererWith`. This requires those additions to
-    platform-gincommon v1.4.0.
+  - Every series carries the required `domain`/`service`/`environment`
+    const labels from one identity: `gincommon.Config{Domain, ServiceName,
+    Environment}`, passed on to `events.InitMetrics` and
+    `pgmetrics.InitWithIdentity` on `gincommon.MetricsRegisterer()`.
+    `version` appears only on `platform_build_info`.
   - The contract is `deploy/monitoring/metrics-inventory.yaml`, checked
     against the registry mirror `deploy/monitoring/metrics-registry.yaml`
     by the new `make metrics-check` gate (`check-metrics-standard.py`, run
@@ -158,7 +204,7 @@ everything to date lives here under `[Unreleased]`.
 - Docs aligned with the current code: `.claude/*`, README, ARCHITECTURE and
   the LLD (revision 2.23). The changes cover library versions, the
   `docs/observability/` layout, the identity labels, the nine Tier 3
-  metrics, the alias compatibility period, the consumer pipeline and inbox,
+  metrics, the consumer pipeline and inbox,
   and `pgcommon.Is*` error classification.
   - The `docs/architecture/mermaid/*.mmd` sources match ARCHITECTURE.md again.
   - The reconcile writes are now labelled GM-2/GM-4/GM-5 everywhere,
@@ -175,35 +221,82 @@ everything to date lives here under `[Unreleased]`.
     and the flat rules by `make metrics-inventory`.
     `.github/scripts/render-metric-registry.py --check`, run by
     `make metrics-check` and `validate-chart.sh`, fails when it is stale.
-  - `migration.md`, which maps every pre-standard name to its replacement,
-    covers the deprecated aliases, and has the sunset checklist.
+  - `migration.md`, which maps every removed pre-standard name to its
+    replacement.
   - `runbooks.md`, which now holds the alert runbooks.
 
   Every alert's `runbook_url` (`alerts.runbookBaseURL`) now points at
   `docs/observability/runbooks.md`, and the anchor check follows it.
   `docs/runbooks.md` keeps only the operational procedures.
-- platform-gincommon v1.4.0 → v1.5.0. v1.5.0 changes only its central
-  registry (four new proposed `iam_*` metrics), no API. The IAM Tier 2 section
-  of `deploy/monitoring/metrics-registry.yaml` now matches that registry: all
-  eight `iam_*` entries are `proposed` with the central labels, plus the
-  `violation_type` label. Four had wrongly been listed as `canonical` with
-  extra labels.
-- Metric rename, with a compatibility period (sunset 2026-12-31, pending
-  governance confirmation):
-  - `group_mapping_*` becomes `iam_group_mapping_*`, and the old names are
-    still emitted in parallel with `DEPRECATED` help text.
-  - Recording rules `group_mapping:*` become `iam_group_mapping:*`, and the
-    old names survive as aliases.
-  - The HPA custom metric `group_mapping_requests_per_second` becomes
-    `iam_group_mapping_requests_per_second`, and the adapter serves both.
-    Apply `prometheus-adapter-rule.yaml` before upgrading the chart.
-  - Dashboards, alerts, SLOs, promtool tests and the health gate read only
-    the new names.
+- `/readyz` (`dbReadiness`, pgcommon `Pool.Health`) leaves
+  `iam_group_mapping_db_up` untouched only on the saturated-and-recently-alive
+  shortcut (`Saturated && Healthy`, no ping). Every other result is a real
+  ping, so a saturated pool whose server stopped answering sets it to 0 and
+  `GroupMappingDatabaseDown` can fire.
+- `observability.FallbackLogger` (unwired paths, `ReportFatal`) builds
+  gincommon's `NewLogger` from `ENVIRONMENT` (default `production`),
+  normalized like the main logger, instead of `logger.Default()`, which read
+  `APP_ENV`/`ENVIRONMENT` raw. `DeadLetterHandler` logs through the
+  context-aware logger (with `trace_id`); the consumer's reject,
+  schema-violation and unknown-type lines carry `tenant_id`. The
+  `group-mapping started` line reports `ginCfg.BuildVersion` (`BUILD_VERSION`,
+  else the ldflags value), the same version as the metrics.
+- `setupTelemetry` passes no OTLP endpoint override: gincommon reads
+  `OTEL_EXPORTER_OTLP_ENDPOINT` itself (default `localhost:4317`). Its
+  plaintext and sample-ratio defaults follow `APP_ENV`, so the chart sets
+  `OTEL_EXPORTER_OTLP_INSECURE` and `OTEL_TRACES_SAMPLER_RATIO` explicitly.
+- With `migration.enabled=false`, a `MIGRATION_DATABASE_URL` from
+  `envFromSecret` is rendered required (no `optional: true`): a missing key
+  stops the pod at container creation (`CreateContainerConfigError`) instead
+  of crash-looping.
+- `.github/scripts/health-baseline.sh` no longer falls back to the legacy
+  `group_mapping_resolution_calls_total`.
+- Libraries: platform-gincommon v1.5.0, platform-pgcommon/v2 v2.0.0 and
+  platform-events/v2 v2.0.0, with no `replace` directives. gincommon v1.5.0
+  changes only its central registry (four new proposed `iam_*` metrics), no
+  API.
+- `deploy/monitoring/metrics-registry.yaml`: the IAM Tier 2 mirror now
+  matches gincommon v1.5.0's registry. All eight `iam_*` entries are
+  `proposed` with the central labels, and the `violation_type` label was added.
+  The mirror had listed four of them as `canonical` with extra labels.
+- A missing or malformed queue RedrivePolicy (`ErrDLQNotConfigured` /
+  `ErrDLQInvalidRedrivePolicy`) now fails startup ("build consumer
+  pipeline"); a transient lookup failure is logged and resolved again on the
+  first forward. `DeadLetterHandler` returns nil when forwarding is on, so
+  the library forwards the last delivery.
+- `MIGRATION_DATABASE_URL` is required whenever `MIGRATE_ONLY` or
+  `RUN_MIGRATIONS` is true, with no fallback to `DATABASE_URL` (the migration
+  runner's session advisory lock does not survive PgBouncer); the chart
+  refuses to render `migration.enabled=false` without
+  `migration.existingSecret` or `MIGRATION_DATABASE_URL` in `envFromSecret`.
+- `PG_MIN_CONNS` defaults to 0 (PgBouncer manages the server pool); the chart
+  no longer sets it.
+- `/readyz`'s Postgres check is pgcommon's `Pool.Health`: a saturated pool
+  whose server answered within 10s is ready without a ping; every other
+  result is a real ping and sets `iam_group_mapping_db_up`.
+- Tracing starts with `gincommon.InitTracingWithConfig`, with the same
+  identity as metrics; the request timeout is gincommon's
+  `Config.RequestTimeout` (15s) inside `ObservabilityMiddlewares`, so metrics,
+  the access log and the span record the same 503.
+- The logger gets `observability.NormalizeEnvironment(ENVIRONMENT)`:
+  `development` now gets the dev console like `dev`/`local`.
+- `ProtectedMiddlewares` gets the logger, so every 401/400 rejection is
+  audit-logged.
+- Helm: `OTEL_SERVICE_NAME` removed (ignored);
+  `OTEL_TRACES_IGNORE_REMOTE_PARENT_SAMPLED="false"`, `LOG_LEVEL="info"` and
+  `LOG_SAMPLING="false"` set explicitly.
+- Metric rename with no compatibility period, because nothing had been
+  deployed: `group_mapping_*` became `iam_group_mapping_*`, recording rules
+  `group_mapping:*` became `iam_group_mapping:*`, and the HPA custom metric
+  is `iam_group_mapping_requests_per_second`. The pre-standard names, the
+  deprecated recording-rule aliases and the legacy prometheus-adapter rule
+  were removed, not kept in parallel. The libraries' pre-standard families
+  (`http_*`, `events_*`, `sqs_*`, `outbox_*`, `pgcommon_*`) are gone too.
 - The ServiceMonitor sets `honorLabels: true`
   (`serviceMonitor.honorLabels`). Without it, the app's `service` label
   loses to prometheus-operator's target label.
 - Events, dedup and (future) outbox go through platform-events only
-  (requires platform-events v1.5.0): processed-message dedup is
+  (platform-events v2.0.0): processed-message dedup is
   platform-events' inbox — `inbox.ApplySchema` owns `processed_events`
   (applied before `0001_init`, which now only grants on it),
   `OffboardingConsumer.WithDedup(inbox.Store)` wraps the handler, and
@@ -211,11 +304,11 @@ everything to date lives here under `[Unreleased]`.
   `events.GlueDecodeCodec`. Removed the service's own
   `ProcessedEventsRepository`, `port.IdempotencyStore`, `dedup.go` and
   `GlueDecoder`; the duplicate metric is now
-  `events_inbox_duplicates_total{consumer="offboarding_consumer"}` (was
+  `platform_duplicate_messages_total{queue,event_type}` (was
   `group_mapping_processed_events_duplicates_total`; Grafana panels
   updated). golangci `depguard` bans the AWS SQS/SNS/EventBridge SDKs.
 - Every database connection, configuration and operation goes through
-  platform-pgcommon (requires platform-pgcommon v1.4.0): repositories use
+  platform-pgcommon (platform-pgcommon v2.0.0): repositories use
   `pgcommon.Tx`/`Rows`/`TxOptions`; errors are classified with pgcommon's
   `Is*` helpers (incl. new `IsQueryCanceled`, `IsLockNotAvailable`,
   `IsOperatorIntervention`, `IsSystemError`, `IsPoolClosed`); statement/lock
@@ -295,8 +388,8 @@ everything to date lives here under `[Unreleased]`.
   a non-owner cannot change even the casing of an owner mapping.
 - Catalog failures keep their cause (`domain.WithCause`).
 - Migrations no longer inherit `PG_STATEMENT_TIMEOUT`:
-  `MigrationDSNFromEnv` returns `MIGRATION_DATABASE_URL` verbatim, falling
-  back to the pgcommon DSN without a timeout.
+  `MigrationDSNFromEnv` returns `MIGRATION_DATABASE_URL` verbatim (now
+  required whenever migrations run, see below).
 - Release: validate jobs get `secrets: inherit`; the health gate passes with
   a warning when there is no non-probe traffic; version/`latest` tags are
   applied only after deploy-gate (`promote` job) and existing version tags
@@ -365,6 +458,31 @@ everything to date lives here under `[Unreleased]`.
   `OTEL_TRACES_IGNORE_REMOTE_PARENT_SAMPLED=false`, `LOG_LEVEL` and
   `LOG_SAMPLING=false` explicitly. `events.InitMetrics` pre-registers
   `TenantMembershipsPurged` (`events.WithEventTypes`).
+- `GroupMappingRequestTimeouts` could never fire: it read only gincommon's
+  `platform_http_request_timeouts_total`, which counts a timeout no handler
+  answered, and this service's handlers always answer `503 request_timeout`
+  themselves. It now fires on `iam_group_mapping_request_timeouts_total` or
+  the gincommon counter.
+- A saturated pool on an unresponsive database never set
+  `iam_group_mapping_db_up` to 0 (see Changed), masking
+  `GroupMappingDatabaseDown`.
+- A malformed `PG_MAX_CONNS` or `PG_MIN_CONNS` now fails startup; pgcommon
+  silently fell back to its default (for `PG_MIN_CONNS`, 2 idle connections
+  per pod). `SQS_DRAIN_TIMEOUT` shorter than `SQS_HANDLER_TIMEOUT` fails
+  startup. pgcommon config warnings are logged before `finalizePgConfig`, so a
+  refused startup still reports every warning.
+- `api/asyncapi.yaml`'s retry and DLQ text: the 5th delivery is forwarded by
+  platform-events after `DeadLetterHandler` returns nil (it is no longer
+  "observability-only"), and a forwarded reject is the original SQS message.
+- Docs: `docs/observability/README.md` no longer counts forwarded permanent rejects
+  in `platform_messages_processed_total` (platform-events counts them only as
+  `platform_dlq_messages_total{reason="explicit"}`); the rollback runbook
+  explains why a `helm upgrade` downgrade across a schema change fails in the
+  migration hook while `helm rollback` does not; the LLD body (revision 2.25)
+  matches the library wiring.
+- A deadline that expired during a write-retry backoff was `409
+  mapping_conflict`; `wrapConnErr` checks the deadline/`query_canceled`
+  first, so it is `503 request_timeout`.
 - `api/asyncapi.yaml`'s `TenantMembershipsPurgedPayload` described the envelope (it required `id`/`type`/`time`) instead of `data`. Extracted as-is, it would have rejected every real purge. It now matches the producer's schema exactly, and the envelope is documented as `PlatformEventsEnvelope`. The stale claims that this consumer "never parses `data`" and "validates no schema" are gone.
 - Health gate: the Istio check matched `response_flags="RBAC"`, which Envoy
   never emits (a policy denial has `response_flags="-"`), so it could not

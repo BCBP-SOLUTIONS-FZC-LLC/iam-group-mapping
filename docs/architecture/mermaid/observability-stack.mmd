@@ -1,13 +1,13 @@
 graph LR
     subgraph request["Per-request middleware chain (router.go)"]
-        obs_mw["gincommon.ObservabilityMiddlewares\n· panic recovery — defer recover(), log panic + stack, 500 JSON\n· request-id — read/generate X-Request-Id\n· OTel HTTP server span — extracts incoming traceparent\n· correlation response headers — X-Trace-Id / X-Request-Id\n· platform_http_* Prometheus metrics\n· structured http_request log"]
+        obs_mw["gincommon.ObservabilityMiddlewares\n· panic recovery — defer recover(), log panic + stack, 500 JSON\n· request-id — read/generate X-Request-Id\n· OTel HTTP server span — extracts incoming traceparent\n· correlation response headers — X-Trace-Id / X-Request-Id\n· platform_http_* Prometheus metrics\n· structured http_request log\n· request timeout (Config.RequestTimeout, 15s)"]
         reqctx["gincommon.ProtectedMiddlewares (GM-1..GM-6 only)\n· parse X-Tenant-Id / X-User-Id / X-Tenant-Roles\n· store RequestContext in Gin context"]
     end
 
     subgraph prom["Prometheus metrics  →  GET /metrics (separate port, METRICS_PORT)"]
         p1["platform_http_requests_total\n{method, route, status_class, error_class}\n(gincommon)"]
         p2["platform_http_request_duration_seconds\n{method, route, status_class, error_class}\n(gincommon)"]
-        p2b["platform_http_request_timeouts_total\n{method, route} — fires on gincommon.TimeoutMiddleware\n(router.go's requestTimeout, 15s)"]
+        p2b["platform_http_request_timeouts_total\n{method, route} — gincommon's Config.RequestTimeout (15s)\nfired with no handler answer (backstop only)"]
         ptier1["platform_messages_received/processed/failed_total,\nplatform_retry_total, platform_dlq_messages_total,\nplatform_duplicate_messages_total\n{queue / operation, event_type, reason} — platform-events,\naround the offboarding consumer handler\n(every series carries domain, environment, service,\ninjected centrally — version only on platform_build_info)"]
         p3["iam_group_mapping_writes_total\n{mapping_type, result}\nmapping_type ∈ {dept_role, tenant_role, dept}"]
         p4["iam_group_mapping_resolution_calls_total\n{result}  — GM-I1 calls\n(client cancel → result=canceled, not error)"]
@@ -18,6 +18,7 @@ graph LR
         p9["iam_group_mapping_db_up\ngauge 1/0 — /readyz Postgres check (dbReadiness)"]
         p10["iam_group_mapping_unknown_event_acknowledged_total\n{consumer, event_type} — unwired event types acked"]
         p11["iam_group_mapping_dead_lettered_messages_total\n{queue, event_type, reason} — retries_exhausted (5th delivery)\nand permanent rejects forwarded to the DLQ"]
+        p12["iam_group_mapping_request_timeouts_total\n{route} — handler answered 503 request_timeout\n(respondDomainError, pre-initialized per route)"]
     end
 
     subgraph otel["OpenTelemetry Traces"]

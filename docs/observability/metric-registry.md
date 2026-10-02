@@ -37,7 +37,8 @@ None adopted. The `iam` domain registry lists the metrics below; this service em
 | `iam_group_mapping_cache_invalidation_failures_total` | counter | - | Post-commit gm:mappings invalidations that failed after retry. |
 | `iam_group_mapping_unknown_event_acknowledged_total` | counter | `consumer`, `event_type`<br>`consumer` ∈ `offboarding_consumer` | Events acked with no wired handler. event_type is capped at 20 values plus "other". |
 | `iam_group_mapping_db_up` | gauge | - | 1 if the last real Postgres readiness ping succeeded, else 0. |
-| `iam_group_mapping_dead_lettered_messages_total` | counter | `queue`, `event_type`, `reason`<br>`queue` ∈ `tenant-lifecycle-groupmap-q`<br>`reason` ∈ `retries_exhausted`, `malformed_envelope`, `payload_mismatch`, `stale_purge`, `schema_violation` | Messages on their way to the DLQ, under this service's reason. retries_exhausted is the last delivery before SQS's redrive (DeadLetterHandler, observability-only). The other reasons are permanent rejects the consumer forwarded to the DLQ on first delivery through platform-events' DLQPublisher. platform-events counts those forwards in platform_dlq_messages_total too, but only as reason="explicit", and does not count the DeadLetterHandler's observation at all, so the alerts read this metric. Pre-initialized at 0 for TenantMembershipsPurged; event_type is capped at 20 values plus "other". Source: `internal/adapter/inbound/consumer (DeadLetterHandler, routeRejectsToDLQ)`. |
+| `iam_group_mapping_request_timeouts_total` | counter | `route` | Requests this service's handlers answered 503 request_timeout (the 15s request deadline or a statement timeout expired), by gin route template. Pre-initialized at 0 for every /api and /internal route. gincommon's platform_http_request_timeouts_total counts only timeouts no handler answered, which these handlers never leave; GroupMappingRequestTimeouts reads both. Source: `internal/adapter/inbound/http (respondDomainError)`. |
+| `iam_group_mapping_dead_lettered_messages_total` | counter | `queue`, `event_type`, `reason`<br>`queue` ∈ `tenant-lifecycle-groupmap-q`<br>`reason` ∈ `retries_exhausted`, `malformed_envelope`, `payload_mismatch`, `stale_purge`, `schema_violation` | Messages on their way to the DLQ, under this service's reason. retries_exhausted is the 5th and last delivery (DeadLetterHandler), which platform-events then forwards (platform_dlq_messages_total{ reason="max_receive_count"}). The other reasons are permanent rejects the consumer forwarded to the DLQ on first delivery through platform-events' DLQPublisher, which platform-events counts only as reason="explicit". The alerts read this metric because only it carries the service's reason. Pre-initialized at 0 for TenantMembershipsPurged; event_type is capped at 20 values plus "other". Source: `internal/adapter/inbound/consumer (DeadLetterHandler, routeRejectsToDLQ)`. |
 
 ## Library metrics
 
@@ -68,6 +69,7 @@ Emitted by the shared libraries on this service's `/metrics` under the same iden
 | `platform_telemetry_label_overflow_total` | platform-events | counter | proposed | `label` |
 | `platform_outbox_errors_total` | platform-events | counter | proposed | `operation` |
 | `platform_outbox_dead_letter_operations_total` | platform-events | counter | proposed | `operation` |
+| `platform_library_info` | platform-events | gauge | proposed | `library`, `library_version` |
 | `platform_db_queries_total` | platform-pgcommon | counter | proposed | `pool`, `operation`, `outcome`<br>`outcome` ∈ `success`, `error` |
 | `platform_db_query_duration_seconds` | platform-pgcommon | histogram | proposed | `pool`, `operation` |
 | `platform_db_pool_acquires_total` | platform-pgcommon | counter | proposed | `pool`, `outcome`<br>`outcome` ∈ `success`, `error` |
@@ -78,7 +80,6 @@ Emitted by the shared libraries on this service's `/metrics` under the same iden
 | `platform_db_pool_connections` | platform-pgcommon | gauge | proposed | `pool`, `state`<br>`state` ∈ `idle`, `acquired`, `constructing` |
 | `platform_db_pool_max_connections` | platform-pgcommon | gauge | proposed | `pool` |
 | `platform_db_pool_empty_acquires_total` | platform-pgcommon | counter | proposed | `pool` |
-| `platform_library_info` | platform-events and platform-pgcommon | gauge | proposed | `library`, `library_version` |
 
 ## Recording rules and alerts
 
@@ -103,10 +104,22 @@ Emitted by the shared libraries on this service's `/metrics` under the same iden
 | [`GroupMappingSQSDeleteErrors`](runbooks.md#groupmappingsqsdeleteerrors) | alert | `group_mapping_offboarding` | warning | proposed |
 | [`GroupMappingPurgeMessageMalformed`](runbooks.md#groupmappingpurgemessagemalformed) | alert | `group_mapping_offboarding` | page | - |
 | [`GroupMappingPurgeMessageDeadLettered`](runbooks.md#groupmappingpurgemessagedeadlettered) | alert | `group_mapping_offboarding` | page | - |
+| [`GroupMappingDLQForwardFailing`](runbooks.md#groupmappingdlqforwardfailing) | alert | `group_mapping_offboarding` | warning | - |
 | [`GroupMappingConsumedSchemaViolation`](runbooks.md#groupmappingconsumedschemaviolation) | alert | `group_mapping_offboarding` | page | - |
 | [`GroupMappingOffboardingQueueStalled`](runbooks.md#groupmappingoffboardingqueuestalled) | alert | `group_mapping_offboarding` | warning | - |
 | [`GroupMappingOffboardingDLQGrowing`](runbooks.md#groupmappingoffboardingdlqgrowing) | alert | `group_mapping_offboarding` | ticket | - |
 | [`GroupMappingSQSCloudWatchMetricsAbsent`](runbooks.md#groupmappingsqscloudwatchmetricsabsent) | alert | `group_mapping_offboarding` | ticket | - |
+| [`GroupMappingConsumerHandlerErrors`](runbooks.md#groupmappingconsumerhandlererrors) | alert | `group_mapping_offboarding` | warning | - |
+| `iam_group_mapping:db_query_error_ratio:rate5m` | recording | `group_mapping_postgres` | - | - |
+| `iam_group_mapping:db_query_duration_seconds:p99_5m` | recording | `group_mapping_postgres` | - | - |
+| `iam_group_mapping:db_pool_acquire_error_ratio:rate5m` | recording | `group_mapping_postgres` | - | - |
+| `iam_group_mapping:db_pool_utilization:ratio` | recording | `group_mapping_postgres` | - | - |
+| [`GroupMappingDBPoolSaturated`](runbooks.md#groupmappingdbpoolsaturated) | alert | `group_mapping_postgres` | warning | proposed |
+| [`GroupMappingDBPoolAcquireErrors`](runbooks.md#groupmappingdbpoolacquireerrors) | alert | `group_mapping_postgres` | page | proposed |
+| [`GroupMappingDBQueryErrorRatioHigh`](runbooks.md#groupmappingdbqueryerrorratiohigh) | alert | `group_mapping_postgres` | warning | proposed |
+| [`GroupMappingDBQueryLatencyHigh`](runbooks.md#groupmappingdbquerylatencyhigh) | alert | `group_mapping_postgres` | warning | proposed |
+| [`GroupMappingDBRetriesExhausted`](runbooks.md#groupmappingdbretriesexhausted) | alert | `group_mapping_postgres` | warning | proposed |
+| [`GroupMappingDBSlowQueriesSustained`](runbooks.md#groupmappingdbslowqueriessustained) | alert | `group_mapping_postgres` | ticket | proposed |
 | `iam_group_mapping:gm_i1_latency_sli:ratio_rate_5m` | recording | `group-mapping-jit-config.slo.records` | - | - |
 | `iam_group_mapping:gm_i1_latency_sli:ratio_rate_30m` | recording | `group-mapping-jit-config.slo.records` | - | - |
 | `iam_group_mapping:gm_i1_latency_sli:ratio_rate_1h` | recording | `group-mapping-jit-config.slo.records` | - | - |
@@ -122,16 +135,6 @@ Emitted by the shared libraries on this service's `/metrics` under the same iden
 | [`GroupMappingSLO2_WriteErrorRateFastBurn`](runbooks.md#groupmappingslo2_writeerrorratefastburn) | alert | `group-mapping-jit-config.slo.burn` | page | - |
 | [`GroupMappingSLO2_WriteErrorRateSlowBurn`](runbooks.md#groupmappingslo2_writeerrorrateslowburn) | alert | `group-mapping-jit-config.slo.burn` | ticket | - |
 | [`GroupMappingSLO3_OffboardingErrorRateElevated`](runbooks.md#groupmappingslo3_offboardingerrorrateelevated) | alert | `group-mapping-jit-config.slo.burn` | ticket | - |
-| `group_mapping:gm_i1_latency_sli:ratio_rate_5m` | recording | `group-mapping-jit-config.slo.deprecated-aliases` | - | - |
-| `group_mapping:gm_i1_latency_sli:ratio_rate_30m` | recording | `group-mapping-jit-config.slo.deprecated-aliases` | - | - |
-| `group_mapping:gm_i1_latency_sli:ratio_rate_1h` | recording | `group-mapping-jit-config.slo.deprecated-aliases` | - | - |
-| `group_mapping:gm_i1_latency_sli:ratio_rate_6h` | recording | `group-mapping-jit-config.slo.deprecated-aliases` | - | - |
-| `group_mapping:write_error_rate:ratio_rate_5m` | recording | `group-mapping-jit-config.slo.deprecated-aliases` | - | - |
-| `group_mapping:write_error_rate:ratio_rate_30m` | recording | `group-mapping-jit-config.slo.deprecated-aliases` | - | - |
-| `group_mapping:write_error_rate:ratio_rate_1h` | recording | `group-mapping-jit-config.slo.deprecated-aliases` | - | - |
-| `group_mapping:write_error_rate:ratio_rate_6h` | recording | `group-mapping-jit-config.slo.deprecated-aliases` | - | - |
-| `group_mapping:writes:rate_1h` | recording | `group-mapping-jit-config.slo.deprecated-aliases` | - | - |
-| `group_mapping:offboarding_error_rate:ratio_rate_5m` | recording | `group-mapping-jit-config.slo.deprecated-aliases` | - | - |
 
 ## HPA metrics
 
@@ -140,7 +143,6 @@ Served by prometheus-adapter (`deploy/monitoring/prometheus-adapter-rule.yaml`).
 | Metric | Status | Derived from |
 |---|---|---|
 | `iam_group_mapping_requests_per_second` | active | `platform_http_requests_total` |
-| `group_mapping_requests_per_second` | deprecated | alias of `iam_group_mapping_requests_per_second` |
 
 ## External metrics
 

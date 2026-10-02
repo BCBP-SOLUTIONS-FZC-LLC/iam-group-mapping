@@ -21,6 +21,18 @@ import (
 // checked into this repository.
 const devAppRolePassword = "group_mapping_app_dev_password"
 
+// SQS consumer timeout defaults. Visibility matches the queue's own
+// VisibilityTimeout (60s, deploy/iam/policy.tf.example); SQS caps it at 12h.
+// The handler bound is well above a cascade's worst case (three DELETEs at
+// the 5s statement timeout) and below the visibility timeout. The drain is
+// the shutdown budget terminationGracePeriodSeconds is sized for.
+const (
+	defaultSQSVisibilityTimeout = 60 * time.Second
+	maxSQSVisibilityTimeout     = 12 * time.Hour
+	defaultSQSHandlerTimeout    = 30 * time.Second
+	defaultSQSDrainTimeout      = 35 * time.Second
+)
+
 // maxConsumerConcurrency bounds CONSUMER_CONCURRENCY: each worker holds a
 // pool connection while its cascade runs (the three per-table deletes run
 // one after another), so an unbounded value can starve the HTTP path —
@@ -29,8 +41,8 @@ const maxConsumerConcurrency = 64
 
 // config holds every environment-variable-driven setting for this process,
 // except PostgreSQL connection settings — those are read directly from
-// DATABASE_URL/PG_* by pgcommon.ConfigFromEnv() in main.go (see
-// internal/adapter/outbound/postgres/dsn.go), matching iam-user-profile's
+// DATABASE_URL/PG_* by pgcommon.ConfigFromEnv() in main.go (and adjusted
+// by finalizePgConfig below), matching iam-user-profile's
 // and iam-org-membership's own wiring, so there is exactly one DSN/pool
 // config implementation instead of a second one hand-rolled here. All
 // fields below have sensible local-dev defaults except
@@ -63,6 +75,13 @@ type config struct {
 	ProcessedEventsCleanupInterval time.Duration
 
 	ConsumerConcurrency int
+
+	// SQS consumer timeouts (platform-events' env names). Visibility is the
+	// queue's own VisibilityTimeout, extended while a message is processed;
+	// handler bounds one message; drain is how long Stop waits on shutdown.
+	SQSVisibilityTimeout time.Duration
+	SQSHandlerTimeout    time.Duration
+	SQSDrainTimeout      time.Duration
 
 	// WriteConcurrency (WRITE_CONCURRENCY, default 4) bounds concurrent
 	// tenant-admin writes per process so they can never occupy the whole
@@ -108,7 +127,7 @@ func loadConfig() (config, error) {
 		ValkeyPassword:                 os.Getenv("VALKEY_PASSWORD"),
 		CatalogServiceBaseURL:          os.Getenv("CATALOG_SERVICE_BASE_URL"),
 		SQSQueueURL:                    os.Getenv("SQS_QUEUE_URL"),
-		AWSRegion:                      getEnv("AWS_REGION", "us-east-1"),
+		AWSRegion:                      getEnv("AWS_REGION", getEnv("AWS_DEFAULT_REGION", "us-east-1")),
 		AWSEndpointURL:                 os.Getenv("AWS_ENDPOINT_URL"),
 		Environment:                    getEnv("ENVIRONMENT", "production"),
 		DocsAuthToken:                  os.Getenv("DOCS_AUTH_TOKEN"),
@@ -157,6 +176,34 @@ func loadConfig() (config, error) {
 		errs = append(errs, err)
 	} else if cfg.ConsumerConcurrency < 1 || cfg.ConsumerConcurrency > maxConsumerConcurrency {
 		errs = append(errs, fmt.Errorf("CONSUMER_CONCURRENCY must be between 1 and %d, got %d", maxConsumerConcurrency, cfg.ConsumerConcurrency))
+	}
+
+	if cfg.SQSVisibilityTimeout, err = getEnvDuration("SQS_VISIBILITY_TIMEOUT", defaultSQSVisibilityTimeout); err != nil {
+		errs = append(errs, err)
+	} else if cfg.SQSVisibilityTimeout < time.Second || cfg.SQSVisibilityTimeout > maxSQSVisibilityTimeout {
+		errs = append(errs, fmt.Errorf("SQS_VISIBILITY_TIMEOUT must be between 1s and %s, got %s", maxSQSVisibilityTimeout, cfg.SQSVisibilityTimeout))
+	}
+	if cfg.SQSHandlerTimeout, err = getEnvDuration("SQS_HANDLER_TIMEOUT", defaultSQSHandlerTimeout); err != nil {
+		errs = append(errs, err)
+	} else if cfg.SQSHandlerTimeout <= 0 {
+		errs = append(errs, fmt.Errorf("SQS_HANDLER_TIMEOUT must be positive, got %s", cfg.SQSHandlerTimeout))
+	}
+	if cfg.SQSDrainTimeout, err = getEnvDuration("SQS_DRAIN_TIMEOUT", defaultSQSDrainTimeout); err != nil {
+		errs = append(errs, err)
+	} else if cfg.SQSDrainTimeout <= 0 {
+		errs = append(errs, fmt.Errorf("SQS_DRAIN_TIMEOUT must be positive, got %s", cfg.SQSDrainTimeout))
+	} else if cfg.SQSHandlerTimeout > 0 && cfg.SQSDrainTimeout < cfg.SQSHandlerTimeout {
+		// A shorter drain would cancel in-flight cascades on every shutdown.
+		errs = append(errs, fmt.Errorf("SQS_DRAIN_TIMEOUT (%s) must be at least SQS_HANDLER_TIMEOUT (%s)", cfg.SQSDrainTimeout, cfg.SQSHandlerTimeout))
+	}
+
+	// Migrations take a session-scoped advisory lock, which does not survive
+	// PgBouncer's transaction pooling, so they must not fall back to
+	// DATABASE_URL (pgcommon.MigrationDSNFromEnv does; platform-pgcommon's
+	// own migrate CLI refuses the same fallback in PgBouncer mode, which
+	// this service always runs in).
+	if (cfg.MigrateOnly || cfg.RunMigrations) && os.Getenv("MIGRATION_DATABASE_URL") == "" {
+		errs = append(errs, errors.New("MIGRATION_DATABASE_URL is required when MIGRATE_ONLY or RUN_MIGRATIONS is true: migrations need a direct (non-PgBouncer) connection and must not fall back to DATABASE_URL"))
 	}
 
 	// The migrate-only Job needs nothing but the migration DSN.
@@ -228,6 +275,18 @@ func getEnvUUIDs(key string) ([]uuid.UUID, error) {
 	return ids, nil
 }
 
+func getEnvDuration(key string, fallback time.Duration) (time.Duration, error) {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return fallback, nil
+	}
+	v, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a duration such as 30s, got %q", key, raw)
+	}
+	return v, nil
+}
+
 func getEnvInt(key string, fallback int) (int, error) {
 	raw := os.Getenv(key)
 	if raw == "" {
@@ -257,15 +316,27 @@ const (
 //   - defaults them to 5s / 3s when unset, and
 //   - requires lock_timeout < statement_timeout: a lock wait must give up
 //     (55P03 → 409 mapping_conflict) before the statement does (57014 →
-//     503 request_timeout), or every contended PUT surfaces as a timeout.
+//     503 request_timeout), or every contended PUT surfaces as a timeout,
+//     and
+//   - resets MinConns when PG_MIN_CONNS is unset. ConfigFromEnv derives that
+//     default from PG_BOUNCER_MODE, which it defaults to false, before
+//     PGBouncerMode is forced on here, so it would keep 2 idle connections
+//     per pod. Zero hands the choice back to NewPool, whose PgBouncer-mode
+//     default is 0: PgBouncer manages the server-side pool.
 //
 // PG_BOUNCER_MODE=false is already refused by loadConfig; pgCfg.PGBouncerMode
 // is forced on here.
 func finalizePgConfig(pgCfg *pgcommon.Config, warnings []pgcommon.ConfigWarning) error {
 	var errs []error
 	for _, w := range warnings {
-		if w.Key == "PG_STATEMENT_TIMEOUT" || w.Key == "PG_LOCK_TIMEOUT" {
+		switch w.Key {
+		case "PG_STATEMENT_TIMEOUT", "PG_LOCK_TIMEOUT":
 			errs = append(errs, fmt.Errorf("%s must be a non-negative Go duration (e.g. 5s): %s", w.Key, w.Reason))
+		case "PG_MAX_CONNS", "PG_MIN_CONNS":
+			// pgcommon would fall back to its default; for PG_MIN_CONNS that
+			// default was derived before PgBouncer mode is forced on below, so
+			// a typo would silently keep 2 idle connections per pod.
+			errs = append(errs, fmt.Errorf("%s must be a valid connection count: %s", w.Key, w.Reason))
 		}
 	}
 	if os.Getenv("PG_STATEMENT_TIMEOUT") == "" {
@@ -278,5 +349,8 @@ func finalizePgConfig(pgCfg *pgcommon.Config, warnings []pgcommon.ConfigWarning)
 		errs = append(errs, fmt.Errorf("PG_LOCK_TIMEOUT (%s) must be non-zero and less than PG_STATEMENT_TIMEOUT (%s)", pgCfg.LockTimeout, pgCfg.StatementTimeout))
 	}
 	pgCfg.PGBouncerMode = true
+	if os.Getenv("PG_MIN_CONNS") == "" {
+		pgCfg.MinConns = 0
+	}
 	return errors.Join(errs...)
 }

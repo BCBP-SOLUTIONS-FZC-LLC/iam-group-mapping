@@ -88,6 +88,18 @@ linters:
               desc: "publish through platform-events (events.Publisher / pkg/outbox)"
             - pkg: github.com/aws/aws-sdk-go-v2/service/eventbridge
               desc: "publish through platform-events (events.Publisher / pkg/outbox)"
+        # Only the current major versions of the platform libraries: their
+        # pre-/v2 paths still resolve from the module proxy, and mixing a v1
+        # package in would register a second, conflicting metrics/identity
+        # set in the same process.
+        platform-libraries-current-major:
+          files:
+            - "$all"
+          deny:
+            - pkg: github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg
+              desc: "use github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2"
+            - pkg: github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg
+              desc: "use github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2"
         # Tests connect and query through pgcommon too (NewPool, RunInTx,
         # Pool.WithConn with pgcommon.Conn for statements outside a
         # transaction). Only driver-error FIXTURES may be built directly

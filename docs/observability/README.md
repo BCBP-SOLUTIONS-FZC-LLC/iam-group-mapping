@@ -12,7 +12,7 @@ Registry and the shared constructors live in platform-gincommon
 | Local mirror of the Platform Observability Registry and the IAM Domain Metric Registry (status, label vocabulary, prohibited labels) | [`deploy/monitoring/metrics-registry.yaml`](../../deploy/monitoring/metrics-registry.yaml), synced with platform-gincommon v1.5.0's `internal/obsregistry/registry.json` |
 | Central label injection (`domain`, `service`, `environment`) | `cmd/group-mapping/telemetry.go`: `gincommon.Config`, and the same identity passed to `events.InitMetrics` and `pgmetrics.InitWithIdentity` |
 | Service-specific (Tier 3) collectors | `internal/observability/metrics.go`, built with `gincommon.NewCounterVec` / `NewGaugeVec` |
-| Compliance checks | `make metrics-check` (`.github/scripts/check-metrics-standard.py`, `render-metric-registry.py --check`), `cmd/group-mapping/metrics_contract_test.go` |
+| Compliance checks | `make metrics-lint` (gincommon `metricslint`), `make metrics-check` (`.github/scripts/check-metrics-standard.py`, `render-metric-registry.py --check`), `cmd/group-mapping/metrics_contract_test.go` |
 | Recording rules, SLO burn-rate alerts, alerts | `deploy/helm/group-mapping/templates/prometheusrule.yaml`, flat copies in `deploy/monitoring/{slo-rules,app-alerts}.yml` |
 | Removed pre-standard names and their replacements | [`migration.md`](migration.md) |
 | Alert runbooks | [`runbooks.md`](runbooks.md) |
@@ -25,7 +25,7 @@ labels, values and buckets. This service emits no `platform_*` name itself.
 | Library | Version | Emits here | Identity |
 |---|---|---|---|
 | platform-gincommon | v1.5.0 | `platform_http_*`, `platform_build_info` | `gincommon.Config{ServiceName, Domain, Environment, BuildVersion}` |
-| platform-events | v2.0.0 | `platform_messages_*`, `platform_retry_total`, `platform_dlq_messages_total`, `platform_duplicate_messages_total`, `platform_message_*`, `platform_event_propagation_seconds`, `platform_dependency_request_seconds`, `platform_telemetry_label_overflow_total`, `platform_outbox_*` (registered, never incremented: no outbox), `platform_library_info` | `events.MetricsIdentity`, via `events.InitMetrics` |
+| platform-events | v2.0.0 | `platform_messages_*`, `platform_retry_total`, `platform_dlq_messages_total`, `platform_duplicate_messages_total`, `platform_message_*`, `platform_event_propagation_seconds`, `platform_dependency_request_seconds`, `platform_telemetry_label_overflow_total`, `platform_outbox_*` (registered, never incremented: no outbox), `platform_library_info` | `events.MetricsIdentity`, via `events.InitMetrics(..., events.WithEventTypes(consumeradapter.ConsumedEventTypes...))` |
 | platform-pgcommon | v2.0.0 | `platform_db_*`, labelled `pool` | `pgmetrics.Identity`, via `pgmetrics.InitWithIdentity` |
 
 All three register on `gincommon.MetricsRegisterer()`, so one `/metrics`
@@ -37,7 +37,7 @@ scrape on `METRICS_PORT` serves HTTP, business, event and database metrics.
 |---|---|---|
 | 1 — platform-shared | `platform_*` | Library-emitted only |
 | 2 — domain-shared | `iam_*` | None adopted |
-| 3 — service-specific | `iam_group_mapping_*` | Nine metrics, owned by this service |
+| 3 — service-specific | `iam_group_mapping_*` | Ten metrics, owned by this service |
 
 Decision tree: can services in **every domain** emit it with identical
 meaning → `platform_*`. Otherwise, can **several IAM services** → `iam_*`.
@@ -56,9 +56,10 @@ code cannot omit or misspell them (rule 8):
 | `environment` | `dev` \| `test` \| `staging` \| `prod`, normalized from `ENVIRONMENT` by `observability.MetricsEnvironment` (`development`/`local` → `dev`, `production` → `prod`) | same |
 | `service` | `APP_NAME`, else `group-mapping` | same |
 
-The identity is fixed for the process: gincommon panics at startup when a
+The identity is fixed for the process. gincommon panics at startup when a
 second `ObservabilityMiddlewares` call (the internal listener's engine) names
-a different identity.
+a different identity, so `NewRouter` receives the same build version as
+`setupTelemetry` (`identity_test.go`).
 
 The ServiceMonitor sets `honorLabels: true`. Without it,
 prometheus-operator's own `service` target label (the Kubernetes Service
@@ -82,20 +83,24 @@ no counting layer of its own:
 |---|---|
 | `platform_messages_received_total{queue}` | Every delivery received |
 | `platform_messages_processed_total{queue,event_type}` | The handler returned nil and the message is acknowledged. Includes inbox duplicates and ignored unknown types. A permanent reject `Pipeline` forwarded to the DLQ is **not** counted here: platform-events attributes that forward as `explicit` and counts it only in `platform_dlq_messages_total` |
-| `platform_messages_failed_total{queue,event_type,reason}` | `malformed` (body is not an envelope; deleted, since DLQ forwarding is not enabled), `decode_error` (Glue payload failed to decode), `handler_error`, `handler_panic`, `dead_letter_error` (every 5th delivery: `DeadLetterHandler` is observability-only and returns an error, so the message stays for SQS's own redrive) |
+| `platform_messages_failed_total{queue,event_type,reason}` | `malformed` (body is not an envelope), `decode_error` (Glue payload failed to decode), `handler_error`, `handler_panic`, `dead_letter_error` |
 | `platform_retry_total{operation,event_type}` | Failed deliveries left for SQS to redeliver (`operation="consume"`) |
-| `platform_dlq_messages_total{operation,event_type,reason}` | Messages platform-events forwarded to the DLQ. Here only `explicit`: this service's permanent rejects, forwarded by `Pipeline` through `DLQPublisher.SendToDLQ`. The 5th delivery reaches the DLQ by SQS's redrive (`maxReceiveCount=5`), which platform-events does not see |
+| `platform_dlq_messages_total{operation,event_type,reason}` | Messages platform-events forwarded to the DLQ: `malformed`, `decode_error`, `max_receive_count` (the 5th delivery, after `DeadLetterHandler`), and `explicit` (this service's permanent rejects, forwarded by `Pipeline` through `DLQPublisher.SendToDLQ`) |
 | `platform_duplicate_messages_total{queue,event_type}` | Inbox duplicates skipped (platform-events `inbox.Handler`) |
 
 These counters do not partition `received`, so do not alert on
 `received = processed + failed + dead-lettered`:
 
+- A malformed or undecodable message counts as `failed`
+  (`malformed`/`decode_error`) **and**, once forwarded, as dead-lettered
+  under the same reason.
 - A permanent reject `Pipeline` forwards counts only as dead-lettered
   (`reason="explicit"`).
-- The 5th delivery counts as `failed{reason="dead_letter_error"}` by design,
-  so `dead_letter_error` is not a forwarding failure on this branch.
-- A malformed body counts as `failed{reason="malformed"}` and is lost
-  (`GroupMappingPurgeMessageMalformed` pages on it).
+- The 5th delivery counts only as dead-lettered
+  (`reason="max_receive_count"`), unless the dead-letter handler or the
+  forward fails. That counts as `failed{reason="dead_letter_error"}` instead
+  and leaves the message on the queue for SQS's own redrive
+  (`GroupMappingDLQForwardFailing`).
 
 `queue` is the logical queue name, never the URL. `event_type` is
 producer-controlled: platform-events folds unexpected types into
@@ -129,10 +134,11 @@ gives labels and allowed values; `.claude/operations.md` explains each one.
 | `iam_group_mapping_unknown_event_acknowledged_total{consumer,event_type}` | counter |
 | `iam_group_mapping_db_up` | gauge |
 | `iam_group_mapping_dead_lettered_messages_total{queue,event_type,reason}` | counter |
+| `iam_group_mapping_request_timeouts_total{route}` | counter |
 
 - **`iam_group_mapping_dead_lettered_messages_total`** carries the service's
   own DLQ reasons, which platform-events cannot know: `retries_exhausted`
-  (the 5th delivery, counted by `DeadLetterHandler` before SQS redrives it) and the permanent
+  (the 5th delivery, counted by `DeadLetterHandler`) and the permanent
   rejects `schema_violation`, `malformed_envelope`, `payload_mismatch` and
   `stale_purge`. The rejects are forwarded on first delivery as the original
   SQS message, with the reason in its `DLQReason` attribute. platform-events
@@ -140,6 +146,13 @@ gives labels and allowed values; `.claude/operations.md` explains each one.
   metric. It is pre-initialized at 0 under every reason for
   `TenantMembershipsPurged`, because purges are rare and `increase()` would
   otherwise miss the first one.
+- **`iam_group_mapping_request_timeouts_total`** counts requests this
+  service's handlers answered `503 request_timeout` (a request deadline or
+  statement timeout expired). It is recorded in `respondDomainError` and
+  pre-initialized at 0 for every `/api/*` and `/internal/*` route template.
+  It exists because gincommon's `platform_http_request_timeouts_total` counts
+  only a timeout no handler answered, and these handlers always answer.
+  `GroupMappingRequestTimeouts` fires on either.
 - **`iam_group_mapping_unknown_event_acknowledged_total`**: `event_type` is
   producer-controlled, so it is capped at 20 values plus `other`.
 
@@ -147,10 +160,10 @@ Alert wiring for the consumer: `GroupMappingConsumedSchemaViolation` pages on
 `reason="schema_violation"`; `GroupMappingPurgeMessageDeadLettered` on every
 other reason and on `platform_messages_failed_total{reason="decode_error"}`;
 `GroupMappingPurgeMessageMalformed` on
-`platform_messages_failed_total{reason="malformed"}` (the body is gone and
-the purge did not apply).
+`platform_messages_failed_total{reason="malformed"}` (the body is forwarded
+to the DLQ, but the purge did not apply).
 
-Recording rules are `iam_group_mapping:<metric>:<operation>`. The pre-standard `group_mapping:*` names survive as aliases until the sunset (see [Compatibility period](#compatibility-period)).
+Recording rules are `iam_group_mapping:<metric>:<operation>`.
 
 ## Library metrics
 
@@ -174,29 +187,11 @@ Most are `registry_status: proposed`; every alert reading one carries
 |---|---|---|
 | `check-metrics-standard.py` | `make metrics-check`, `validate-chart.sh` | Inventory vs registry mirror: tiers, `_total`/`_seconds` suffixes, required labels injected centrally, label vocabulary and values, prohibited labels, library entries' registry status. Every metric referenced by rules, promtool tests, both dashboards, the prometheus-adapter rule, the HPA and the CI health scripts is in the inventory with allowed labels. An alert reading a proposed metric carries `metric_status: proposed`. A removed pre-standard library name is an error anywhere, comments included |
 | `render-metric-registry.py --check` | `make metrics-check`, `validate-chart.sh` | [`metric-registry.md`](metric-registry.md) matches the inventory, registry mirror and rules (`make metrics-inventory` regenerates it) |
+| platform-gincommon `metricslint check` + `refs` | `make metrics-lint` (`.github/scripts/metricslint.sh`), `validate-quality.yml` | The central registry's own linter: the scrape `TestMetricsContract_ScrapeMatchesInventory` writes (`METRICS_SCRAPE_OUT`) passes `check` (proposed library entries warn), and `refs deploy docs` finds no legacy or unregistered name |
 | `metrics_contract_test.go` | `make test-unit` | The real `/metrics` wiring matches the inventory: type, labels, required labels, prohibited labels |
 | promtool `check rules` + `test rules` | `validate-chart.sh` | Rules are valid; alerts and burn-rate SLOs fire as intended (`deploy/monitoring/tests/`) |
 | Monitoring drift | `validate-chart.sh` | The flat `deploy/monitoring/*.yml` equal the chart's rendered `PrometheusRule` |
 | Runbook anchors | `validate-chart.sh` | Every alert's `runbook_url` resolves to a heading in [`runbooks.md`](runbooks.md) |
-
-## Compatibility period
-
-The `group_mapping_*` → `iam_group_mapping_*` rename follows the standard's
-backward-compatibility process, recorded in the inventory's `compatibility`
-block: `deprecated_since` 2026-09-30, `sunset` **2026-12-31 (proposed; governance
-must confirm it)**. The legacy metric twins are already gone (gincommon refuses
-a service metric without the `iam_group_mapping_` prefix, and no release ever
-emitted them). Until the sunset two aliases remain for consumers outside this
-repo:
-
-- the `group_mapping:*` recording rules, group
-  `group-mapping-jit-config.slo.deprecated-aliases`;
-- the HPA custom metric `group_mapping_requests_per_second`
-  (`hpa_metrics`, `status: deprecated`), served by prometheus-adapter beside
-  `iam_group_mapping_requests_per_second`.
-
-CI fails once the sunset has passed. [`migration.md`](migration.md) has the
-name mapping and the removal checklist.
 
 ## Changing a metric
 
@@ -212,8 +207,7 @@ Rules 10 to 12 of the standard apply: services do not invent shared metrics.
    `domain`, `environment` or `service` per call site.
 4. Run `make metrics-inventory`, `make metrics-check` and
    `go test ./cmd/group-mapping/ -run TestMetricsContract`.
-5. Renaming or removing a metric is a breaking change under `VERSIONING.md`
-   and goes through a compatibility period like the one above.
+5. Renaming or removing a metric is a breaking change under `VERSIONING.md`.
 
 ### Proposals for governance
 
@@ -240,8 +234,7 @@ Recording rules and burn-rate alerts in `slo-rules.yml` (chart group
 
 The HPA scales on CPU and, when `autoscaling.targetRPSPerReplica > 0`, on the
 custom metric `iam_group_mapping_requests_per_second`, which
-prometheus-adapter derives from `platform_http_requests_total` (it also serves
-the deprecated alias `group_mapping_requests_per_second` until the sunset)
+prometheus-adapter derives from `platform_http_requests_total`
 (`deploy/monitoring/prometheus-adapter-rule.yaml`). Apply the adapter rule
 before the HPA needs it; `kubectl describe hpa` showing `<unknown>` for the
 RPS metric means it is missing, and the HPA scales on CPU in the meantime.

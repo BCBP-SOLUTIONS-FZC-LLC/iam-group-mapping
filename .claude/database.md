@@ -11,7 +11,7 @@ pgCfg.Logger = postgres.NewLoggerAdapter(logger)  // pgcommon's public pkg/domai
 pgCfg.Tracer = observability.NewPgTracer(ginCfg.ServiceName)  // db.query spans on gincommon's TracerProvider (internal/observability/tracing.go)
 pgcommon.NewPool(ctx, pgCfg)  // after initMetrics (pgmetrics.InitWithIdentity) and RunMigrations
 ```
-`PGBouncerMode: true` forces `platform-pgcommon` to bind RLS GUCs **transaction-locally** (`set_config(..., true)`), never session-wide, so a pooled physical connection can never leak one tenant's GUC into the next transaction — the RLS test suite depends on this. An explicit `PG_BOUNCER_MODE=false` (or any value `strconv.ParseBool` rejects) fails startup in `cmd/group-mapping/config.go`, rather than being silently overridden. `MaxConns`/`MinConns`/`SlowQueryThreshold` are no longer hardcoded here; they come from `ConfigFromEnv()`'s `PG_MAX_CONNS`/`PG_MIN_CONNS`/`PG_SLOW_QUERY_THRESHOLD` env vars, defaulting to the same values (10/2/200ms) this service previously hardcoded.
+`PGBouncerMode: true` forces `platform-pgcommon` to bind RLS GUCs **transaction-locally** (`set_config(..., true)`), never session-wide, so a pooled physical connection can never leak one tenant's GUC into the next transaction — the RLS test suite depends on this. An explicit `PG_BOUNCER_MODE=false` (or any value `strconv.ParseBool` rejects) fails startup in `cmd/group-mapping/config.go`, rather than being silently overridden. `MaxConns`/`MinConns`/`SlowQueryThreshold` come from `ConfigFromEnv()`'s `PG_MAX_CONNS`/`PG_MIN_CONNS`/`PG_SLOW_QUERY_THRESHOLD` env vars, defaulting to 10/0/200ms: `finalizePgConfig` resets `MinConns` to 0 when `PG_MIN_CONNS` is unset (NewPool's PgBouncer default — `ConfigFromEnv` had derived 2 before `PGBouncerMode` was forced on), and the chart no longer sets `PG_MIN_CONNS`, leaving the server-side pool to PgBouncer. `pgmetrics.InitWithIdentity` must run before `NewPool` (`initMetrics`), or the pool registers no connection gauges.
 
 **Logger** (`internal/adapter/outbound/postgres/logger_adapter.go`): `pgcommon.Config.Logger` is typed against pgcommon's public `pkg/domain.Logger` — `LoggerAdapter` wraps this service's own `port.Logger` to satisfy it, so pgcommon's slow-query WARN log now routes through the same Zap-backed sink as everything else, matching both sibling services' identical `LoggerAdapter`.
 
@@ -91,7 +91,7 @@ END;
 
 A single migration, `0001_init`, embedded into the binary from
 `internal/adapter/outbound/postgres/migrations/` (`//go:embed`) and applied
-**in-process at startup** via `platform-pgcommon/pkg/migrate.Runner`
+**in-process at startup** via `platform-pgcommon/v2/pkg/migrate.Runner`
 (`postgres.RunMigrations`, called from `cmd/group-mapping/main.go` — either in the
 Helm pre-install/pre-upgrade Job (`MIGRATE_ONLY=true`: migrate, then exit) or,
 when `RUN_MIGRATIONS=true` (the default outside the chart), at server startup **before**
@@ -131,8 +131,13 @@ become additive only.
 `pgcommon.MigrationDSNFromEnv()` reads
 `MIGRATION_DATABASE_URL` — a role with DDL privileges, distinct from (and
 more privileged than) `DATABASE_URL`'s runtime `group_mapping_app` role —
-returned verbatim, falling back to the pgcommon-assembled DSN
-(`DATABASE_URL`/`PG_*`) when unset. DSNs carry no timeout option. Timeouts are pgcommon's per-transaction `Config.StatementTimeout`/`LockTimeout`, and the migration runner's own connection never gets them, so a
+returned verbatim. `loadConfig` requires it whenever `MIGRATE_ONLY` or
+`RUN_MIGRATIONS` is true — there is no fallback to `DATABASE_URL` (see below
+for why), and with `migration.enabled=false` the chart fails to render
+unless `migration.existingSecret` (or `MIGRATION_DATABASE_URL` in
+`envFromSecret`) is set; a `MIGRATION_DATABASE_URL` from `envFromSecret` is
+then rendered required (no `optional: true`), so a missing key stops the pod
+at container creation (`CreateContainerConfigError`) instead of crash-looping. DSNs carry no timeout option. Timeouts are pgcommon's per-transaction `Config.StatementTimeout`/`LockTimeout`, and the migration runner's own connection never gets them, so a
 migration never inherits the 5s request-path `PG_STATEMENT_TIMEOUT`, which
 would fail an index build or backfill on a populated table mid-way and leave
 the schema dirty. It MUST bypass PgBouncer: the advisory lock is
