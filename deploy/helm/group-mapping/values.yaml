@@ -114,8 +114,21 @@ goMemLimit: "460MiB"
 # credential (DATABASE_URL, VALKEY_PASSWORD) lives in envFromSecret below.
 env:
   ENVIRONMENT: "production"
-  APP_ENV: "production"
-  APP_NAME: "group-mapping-jit-config"
+  # APP_ENV uses the platform environment vocabulary (local, dev, test,
+  # staging, prod — no aliases; "production" would fail startup if it ever
+  # reached a library's metrics identity). The app passes the environment
+  # label explicitly (ENVIRONMENT normalized), so this only drives
+  # gincommon's OTLP TLS / sampling and log-format defaults.
+  APP_ENV: "prod"
+  # APP_NAME is the service label on every metric and the service name on
+  # traces and logs. platform-gincommon derives the Tier 3 metric prefix
+  # from it (iam + group-mapping -> iam_group_mapping_) and refuses any
+  # other prefix at startup, so it must stay group-mapping.
+  APP_NAME: "group-mapping"
+  # Observability domain (Enterprise Platform Observability Standard). The
+  # binary also sets it in code (observability.Domain); this keeps any
+  # library reading OBSERVABILITY_DOMAIN on the same value.
+  OBSERVABILITY_DOMAIN: "iam"
   HTTP_PORT: "8080"
   # METRICS_PORT is rendered from service.metricsPort (like
   # INTERNAL_HTTP_PORT) — do not set it here; a different value fails the
@@ -573,6 +586,14 @@ serviceMonitor:
   additionalLabels: {}
   relabelings: []
   namespaceSelector: {}
+  # honorLabels keeps the app's own labels when they clash with a target
+  # label prometheus-operator adds. The clash that matters is `service`: the
+  # platform observability standard requires it to be the app's service
+  # name (gincommon Config.ServiceName), but the operator's target label is
+  # the Kubernetes Service name. Without honorLabels, the operator's value
+  # wins and the app's value is renamed exported_service. The app emits no
+  # job/namespace/pod/instance labels, so nothing else is affected.
+  honorLabels: true
   # strictProduction fails on empty additionalLabels: with kube-prometheus-
   # stack's usual `release: <name>` selectors, nothing is scraped and no
   # alert loads — and the first release's health gate then uninstalls it.

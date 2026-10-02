@@ -12,9 +12,9 @@ tests:
   # 0.1% budget = 1.44%) and slow (0.6%) burn both fire.
   - interval: 1m
     input_series:
-      - series: 'group_mapping_writes_total{job="group-mapping", mapping_type="dept", result="success"}'
+      - series: 'iam_group_mapping_writes_total{job="group-mapping", mapping_type="dept", result="success"}'
         values: '0+60x480'
-      - series: 'group_mapping_writes_total{job="group-mapping", mapping_type="dept", result="error"}'
+      - series: 'iam_group_mapping_writes_total{job="group-mapping", mapping_type="dept", result="error"}'
         values: '0+3x480'
     alert_rule_test:
       - eval_time: 70m
@@ -38,9 +38,9 @@ tests:
   # neither burn alert fires.
   - interval: 1m
     input_series:
-      - series: 'group_mapping_writes_total{job="group-mapping", mapping_type="dept", result="success"}'
+      - series: 'iam_group_mapping_writes_total{job="group-mapping", mapping_type="dept", result="success"}'
         values: '0+0.25x480'
-      - series: 'group_mapping_writes_total{job="group-mapping", mapping_type="dept", result="error"}'
+      - series: 'iam_group_mapping_writes_total{job="group-mapping", mapping_type="dept", result="error"}'
         values: '0+0.25x480'
     alert_rule_test:
       - eval_time: 70m
@@ -53,9 +53,9 @@ tests:
   # SLO-2: 4xx rejections are the caller's error — no burn.
   - interval: 1m
     input_series:
-      - series: 'group_mapping_writes_total{job="group-mapping", mapping_type="tenant_role", result="success"}'
+      - series: 'iam_group_mapping_writes_total{job="group-mapping", mapping_type="tenant_role", result="success"}'
         values: '0+60x120'
-      - series: 'group_mapping_writes_total{job="group-mapping", mapping_type="tenant_role", result="rejected"}'
+      - series: 'iam_group_mapping_writes_total{job="group-mapping", mapping_type="tenant_role", result="rejected"}'
         values: '0+60x120'
     alert_rule_test:
       - eval_time: 70m
@@ -66,9 +66,9 @@ tests:
   # a burst of them next to healthy writes must not burn the budget.
   - interval: 1m
     input_series:
-      - series: 'group_mapping_writes_total{job="group-mapping", mapping_type="dept_role", result="success"}'
+      - series: 'iam_group_mapping_writes_total{job="group-mapping", mapping_type="dept_role", result="success"}'
         values: '0+60x120'
-      - series: 'group_mapping_writes_total{job="group-mapping", mapping_type="dept_role", result="canceled"}'
+      - series: 'iam_group_mapping_writes_total{job="group-mapping", mapping_type="dept_role", result="canceled"}'
         values: '0+60x120'
     alert_rule_test:
       - eval_time: 70m
@@ -80,15 +80,15 @@ tests:
   # (30m window clean) resolves it even though the 6h window still burns.
   - interval: 1m
     input_series:
-      - series: 'http_request_duration_seconds_bucket{job="group-mapping", route="/internal/tenants/:id/group-resolution", le="0.1"}'
+      - series: 'platform_http_request_duration_seconds_bucket{job="group-mapping", route="/internal/tenants/:id/group-resolution", le="0.1"}'
         values: '0+54x420 25254+60x45'
-      - series: 'http_request_duration_seconds_count{job="group-mapping", route="/internal/tenants/:id/group-resolution"}'
+      - series: 'platform_http_request_duration_seconds_count{job="group-mapping", route="/internal/tenants/:id/group-resolution"}'
         values: '0+60x420 25200+60x45'
     alert_rule_test:
       - eval_time: 7h
         alertname: GroupMappingSLO1_GMI1LatencySlowBurn
         exp_alerts:
-          - exp_labels: {severity: ticket, slo: SLO-1, service: group-mapping-jit-config}
+          - exp_labels: {severity: ticket, metric_status: proposed, slo: SLO-1, service: group-mapping-jit-config}
             exp_annotations:
               summary: "SLO-1 slow-burn: GM-I1 latency below target over 6h + 30m"
               runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingslo1_gmi1latencyslowburn"
@@ -100,7 +100,7 @@ tests:
   # page (no non-probe traffic); real GM-I1 traffic at 33% 5xx does.
   - interval: 1m
     input_series:
-      - series: 'http_requests_total{job="group-mapping", route="/readyz", status_class="5xx"}'
+      - series: 'platform_http_requests_total{job="group-mapping", route="/readyz", status_class="5xx"}'
         values: '0+12x30'
     alert_rule_test:
       - eval_time: 15m
@@ -108,15 +108,15 @@ tests:
         exp_alerts: []
   - interval: 1m
     input_series:
-      - series: 'http_requests_total{job="group-mapping", route="/internal/tenants/:id/group-resolution", status_class="2xx"}'
+      - series: 'platform_http_requests_total{job="group-mapping", route="/internal/tenants/:id/group-resolution", status_class="2xx"}'
         values: '0+60x30'
-      - series: 'http_requests_total{job="group-mapping", route="/internal/tenants/:id/group-resolution", status_class="5xx"}'
+      - series: 'platform_http_requests_total{job="group-mapping", route="/internal/tenants/:id/group-resolution", status_class="5xx"}'
         values: '0+30x30'
     alert_rule_test:
       - eval_time: 15m
         alertname: GroupMappingCriticalErrorRate
         exp_alerts:
-          - exp_labels: {severity: page, team: platform}
+          - exp_labels: {severity: page, metric_status: proposed, team: platform}
             exp_annotations:
               summary: group-mapping 5xx error rate above 20%
               description: "33.33% of requests are returning 5xx errors. This exceeds the critical threshold. Escalate immediately — the service is severely degraded."
@@ -127,15 +127,15 @@ tests:
   # sides of the ratio (with them it would read ~17% and never fire).
   - interval: 1m
     input_series:
-      - series: 'http_requests_total{job="group-mapping", route="/readyz", status_class="2xx"}'
+      - series: 'platform_http_requests_total{job="group-mapping", route="/readyz", status_class="2xx"}'
         values: '0+30x30'
-      - series: 'http_requests_total{job="group-mapping", route="/internal/tenants/:id/group-resolution", status_class="5xx"}'
+      - series: 'platform_http_requests_total{job="group-mapping", route="/internal/tenants/:id/group-resolution", status_class="5xx"}'
         values: '0+6x30'
     alert_rule_test:
       - eval_time: 15m
         alertname: GroupMappingCriticalErrorRate
         exp_alerts:
-          - exp_labels: {severity: page, team: platform}
+          - exp_labels: {severity: page, metric_status: proposed, team: platform}
             exp_annotations:
               summary: group-mapping 5xx error rate above 20%
               description: "100% of requests are returning 5xx errors. This exceeds the critical threshold. Escalate immediately — the service is severely degraded."
@@ -145,22 +145,22 @@ tests:
   # Postgres outage, db_unavailable) → suppressed.
   - interval: 1m
     input_series:
-      - series: 'http_requests_total{job="group-mapping", method="PUT", route="/api/v1/tenants/:id/group-mappings/departments", status_class="5xx"}'
+      - series: 'platform_http_requests_total{job="group-mapping", method="PUT", route="/api/v1/tenants/:id/group-mappings/departments", status_class="5xx"}'
         values: '0+1x30'
     alert_rule_test:
       - eval_time: 15m
         alertname: GroupMappingCatalogServiceUnavailable
         exp_alerts:
-          - exp_labels: {severity: warning, team: platform}
+          - exp_labels: {severity: warning, metric_status: proposed, team: platform}
             exp_annotations:
               summary: group-mapping GM-4 department-mapping writes are failing
               description: "GM-4 department-mapping writes are returning 5xx — most likely catalog_service_unavailable because the Catalog Service is unreachable and the local gm:departments cache is cold. Check Catalog Service health and network connectivity."
               runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingcatalogserviceunavailable"
   - interval: 1m
     input_series:
-      - series: 'http_requests_total{job="group-mapping", method="PUT", route="/api/v1/tenants/:id/group-mappings/departments", status_class="5xx"}'
+      - series: 'platform_http_requests_total{job="group-mapping", method="PUT", route="/api/v1/tenants/:id/group-mappings/departments", status_class="5xx"}'
         values: '0+1x30'
-      - series: 'http_requests_total{job="group-mapping", method="POST", route="/internal/tenants/:id/group-resolution", status_class="5xx"}'
+      - series: 'platform_http_requests_total{job="group-mapping", method="POST", route="/internal/tenants/:id/group-resolution", status_class="5xx"}'
         values: '0+5x30'
     alert_rule_test:
       - eval_time: 15m

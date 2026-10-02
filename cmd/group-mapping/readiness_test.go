@@ -25,11 +25,11 @@ func dbUp(t *testing.T, reg *prometheus.Registry) float64 {
 		t.Fatal(err)
 	}
 	for _, mf := range mfs {
-		if mf.GetName() == "group_mapping_db_up" {
+		if mf.GetName() == "iam_group_mapping_db_up" {
 			return mf.GetMetric()[0].GetGauge().GetValue()
 		}
 	}
-	t.Fatal("group_mapping_db_up not registered")
+	t.Fatal("iam_group_mapping_db_up not registered")
 	return 0
 }
 

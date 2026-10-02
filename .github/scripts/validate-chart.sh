@@ -23,6 +23,10 @@
 #      strictProduction guard
 #   7. Grafana dashboard: chart copy == deploy/monitoring copy; HELM_VERSION
 #      in release.yml == validate-chart.yml
+#   8. Enterprise Platform Observability Standard
+#      (check-metrics-standard.py): namespace tiers, naming, required labels,
+#      registry and label-vocabulary compliance of the metric inventory, and
+#      every rule / test / dashboard / HPA metric reference against it
 set -euo pipefail
 
 CHART=deploy/helm/group-mapping
@@ -172,6 +176,11 @@ promtool test rules deploy/monitoring/tests/*.test.yml
 
 echo "── deploy/monitoring drift"
 python3 .github/scripts/check-monitoring-drift.py "$OUT/production.yaml" "$NAMESPACE"
+
+echo "── observability standard"
+# Runs on the flat rule files, which the drift check above just proved equal
+# to the chart's.
+python3 .github/scripts/check-metrics-standard.py
 
 echo "── runbook anchors"
 # Every alert must carry runbook_url = <base>#<anchor>, and <anchor> must be

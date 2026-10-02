@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 
-	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
+	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/consumer"
 )
 
@@ -56,8 +56,9 @@ func (f *fakeIdempotencyStore) MarkProcessed(_ context.Context, eventID uuid.UUI
 
 func (f *fakeIdempotencyStore) Consumer() string { return consumer.ConsumerName }
 
-// testConsumer is the consumer as production wires it: Handle wrapped by
-// platform-events' inbox dedup (WithDedup) over the fake ledger.
+// testConsumer is the consumer's Pipeline over the fake ledger, without
+// schema validation or DLQ routing (pipeline_test.go covers those), so
+// these tests exercise Handle's own checks.
 type testConsumer struct {
 	*consumer.OffboardingConsumer
 	handle events.Handler
@@ -70,7 +71,7 @@ func (tc testConsumer) Handle(ctx context.Context, env events.Envelope[json.RawM
 func newTestConsumer(svc *fakeOffboardingService, store *fakeIdempotencyStore) testConsumer {
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
 	c := consumer.NewOffboardingConsumer(svc, nil, nil, tracer)
-	return testConsumer{OffboardingConsumer: c, handle: c.WithDedup(store)}
+	return testConsumer{OffboardingConsumer: c, handle: c.Pipeline(context.Background(), consumer.PipelineConfig{Ledger: store})}
 }
 
 // envelope builds a platform-events Envelope carrying only the fields

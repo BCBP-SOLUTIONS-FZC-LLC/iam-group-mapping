@@ -13,7 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
-	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
 )

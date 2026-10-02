@@ -15,7 +15,7 @@ graph TD
     subgraph cmd["Composition Root  —  cmd/group-mapping/"]
         main["main.go\nbuild the shared gincommon-backed logger · pgcommon.ConfigFromEnv() + pgcommon.Pool\n(migrations applied in-process via pgmigrate.Runner) + Valkey client + Catalog Service client\nrouter: Handler() on HTTP_PORT, InternalHandler() (GM-I1 only) on INTERNAL_HTTP_PORT · SQS consumer goroutine\nbackground: runProcessedEventsCleanup (startup sweep after ≤1m jitter, then hourly)\ngraceful shutdown order: HTTP + internal servers concurrently (20s) -> metrics server -> SQS Stop() -> pool DrainAndClose -> gincommon.Shutdown"]
         config["config.go\nenv-driven config (non-Postgres settings), errors.Join of every problem:\nmissing CATALOG_SERVICE_BASE_URL / SQS_QUEUE_URL, invalid booleans (ParseBool),\nunknown ENVIRONMENT, PG_BOUNCER_MODE=false, clashing ports, lock ≥ statement timeout"]
-        readiness["readiness.go\ndbReadiness — /readyz Postgres Pinger; saturated pool still\nacquiring = ready without a ping; real pings feed group_mapping_db_up"]
+        readiness["readiness.go\ndbReadiness — /readyz Postgres Pinger; saturated pool still\nacquiring = ready without a ping; real pings feed iam_group_mapping_db_up"]
         swagger_info["swagger_info.go\nSwaggo API metadata annotations"]
     end
 
@@ -163,7 +163,7 @@ sequenceDiagram
     Client ->>+ GW: HTTP request (JWT already validated upstream)
     GW ->>+ MW: inject X-Tenant-Id / X-User-Id / X-Tenant-Roles headers
     Note over MW: maxBodySize (1 MiB cap, POST/PUT/PATCH) — oversized bodies → 400<br/>HandleMethodNotAllowed=true — wrong verb on known path → 405
-    Note over MW: gincommon.ObservabilityMiddlewares — panic recovery, request-id,<br/>OTel HTTP server span (extracts incoming traceparent), correlation<br/>response headers, http_requests_total / _duration_seconds,<br/>structured http_request log
+    Note over MW: gincommon.ObservabilityMiddlewares — panic recovery, request-id,<br/>OTel HTTP server span (extracts incoming traceparent), correlation<br/>response headers, platform_http_requests_total / _duration_seconds,<br/>structured http_request log
 
     alt tenant-admin config endpoint (GM-1..GM-6)
         MW ->>+ RBAC: c.Next()
@@ -188,7 +188,7 @@ sequenceDiagram
 
     H -->>- MW: response (200/201/4xx/5xx, or 499 client_closed_request if the client canceled)
     MW -->>- GW: return
-    Note over MW: http_requests_total / _duration_seconds recorded (gincommon)<br/>OTel span ended · structured http_request log written
+    Note over MW: platform_http_requests_total / _duration_seconds recorded (gincommon)<br/>OTel span ended · structured http_request log written
     GW -->>- Client: HTTP response
 
     Note over Client,DB: GM-1/GM-3/GM-6 GET endpoints are cache-aside via gm:mappings:{tenant}:local (see cache-strategy.mmd).<br/>PUT endpoints follow the reconcile write flow (see reconcile-write-flow.mmd).<br/>GM-I1 resolution always reads straight through to Postgres — never cached (GM-D3, see cache-strategy.mmd).
@@ -252,7 +252,7 @@ sequenceDiagram
     Repo -->>- SVC: updated mapping set
 
     SVC ->>+ Cache: InvalidateMappings(WithoutCancel(ctx) + 1s timeout, tenantID), one retry
-    Note over Cache: SET gm:mappings:{tenant}:local = __invalidated__ (15s fence) — detached from<br/>the request's cancellation (the write already committed). Still best-effort:<br/>a final failure is logged + counted (group_mapping_cache_invalidation_failures_total)<br/>and the next GM-1/GM-3/GM-6 read may serve a stale snapshot until the 120s TTL<br/>(GM-I1 is unaffected either way — it never reads this key)
+    Note over Cache: SET gm:mappings:{tenant}:local = __invalidated__ (15s fence) — detached from<br/>the request's cancellation (the write already committed). Still best-effort:<br/>a final failure is logged + counted (iam_group_mapping_cache_invalidation_failures_total)<br/>and the next GM-1/GM-3/GM-6 read may serve a stale snapshot until the 120s TTL<br/>(GM-I1 is unaffected either way — it never reads this key)
     Cache -->>- SVC: ok (or logged, non-fatal)
 
     SVC ->> SVC: metrics.RecordWrite(ctx, mappingType, "success"|"rejected"|"canceled"|"error")
@@ -273,10 +273,21 @@ The natural key per table, enforced case-insensitively by the unique `uq_*_group
 
 This service is **receive-only** on the event bus: it consumes exactly one event type and publishes zero. There is no outbox table, no SNS/EventBridge producer, and no Glue schema registration anywhere in this codebase. The one Glue-aware piece is inbound: Core publishes `TenantMembershipsPurged` through its Glue codec when its registry is configured, and platform-events decodes `data` before `Handle` whenever `dataschema` is set, so the consumer carries a registry-free `GlueDecodeCodec` (platform-events `pkg/events/glue.go`) that strips the 18-byte header. The consumer's options live in `internal/adapter/inbound/consumer/options.go` (`Options`): `WithMaxReceiveCount(4)` + `DeadLetterHandler`, so the observability-only dead-letter log fires on the 5th and last delivery before SQS's own redrive.
 
+The handler is `OffboardingConsumer.Pipeline` (`pipeline.go`). From the outside in, its layers are:
+
+1. **DLQ routing** (`dlq.go`).
+2. **`platform_messages_*` metrics.**
+3. **Envelope and consumed-schema checks.** `validateConsumed` checks `data` against the JSON Schema embedded from `api/asyncapi.yaml` by `make extract-schemas`. It makes no Glue call, and an event type with no schema passes through.
+4. **The platform-events inbox.**
+5. **`Handle`.**
+
+A **permanent reject** is an error that fails the same way on every redelivery: `schema_violation`, `malformed_envelope`, `payload_mismatch` or `stale_purge` (`dlqReason`). The router forwards it through platform-events' `DLQPublisher` to the DLQ in the queue's own `RedrivePolicy`, on the message's **first** delivery. The DLQ URL is resolved once at startup. The forwarded envelope has `dataschema` cleared, and carries the `DLQReason`/`EventType` attributes. The source message is then acknowledged. Anything else is retried until SQS's redrive, as before. If the RedrivePolicy can't be resolved at startup, or a forward fails, the reject falls back to that same retry-then-redrive path.
+
 ```mermaid
 sequenceDiagram
     participant SQS as tenant-lifecycle-groupmap-q
     participant PE as platform-events SQS consumer<br/>(consumer.Options)
+    participant P as consumer.Pipeline<br/>(DLQ router → metrics → checks)
     participant C as OffboardingConsumer
     participant Idem as processed_events
     participant SVC as OffboardingService
@@ -284,6 +295,7 @@ sequenceDiagram
     participant DB as PostgreSQL
     participant Cache as Valkey (gm:mappings)
     participant DLQ as tenant-lifecycle-groupmap-q-dlq
+    participant DLQP as platform-events DLQPublisher
 
     Note over SQS,DLQ: This service is receive-only on the event bus.<br/>It consumes exactly one event type and publishes zero — no outbox, no SNS producer.
 
@@ -292,13 +304,16 @@ sequenceDiagram
         PE ->> PE: GlueDecodeCodec.Decode — strip 18-byte header, no registry lookup<br/>(without WithConsumerCodec this decode fails and Handle never runs)
     end
     alt ApproximateReceiveCount > 4 (5th and last delivery)
-        PE ->> PE: DeadLetterHandler — log "exhausted retries", return error (never acks)
+        PE ->> PE: DeadLetterHandler — log "exhausted retries", count dlq{reason="retries_exhausted"}, return error (never acks)
         Note over PE,DLQ: SQS's RedrivePolicy (maxReceiveCount=5) then moves it to the DLQ
     end
-    PE ->>+ C: Handle(env) — deliveries 1-4
-    C ->> C: validate env.Type/env.ID (uuid)/env.TenantID (uuid) present
+    PE ->>+ P: Pipeline(env) — deliveries 1-4
+    P ->> P: rejectMalformed — env.Type set, env.ID a UUID
+    P ->> P: validateConsumed — data against the embedded schema for env.Type<br/>(schemas/*.json from api/asyncapi.yaml, no Glue call, unknown type passes through)
+    P ->>+ C: Handle(env) (via inbox dedup)
+    C ->> C: validate env.TenantID (uuid), data.tenant_id == env.tenant_id
     alt env.time older than 8 days (maxEventAge = processed_events retention)
-        C -->> SQS: error — stale purge refused, not replayed (ends in the DLQ; zero time accepted)
+        C -->> P: ErrStalePurge (zero time accepted)
     end
 
     C ->>+ Idem: IsProcessed(ctx, event_id)
@@ -333,6 +348,14 @@ sequenceDiagram
         end
     end
     deactivate C
+    alt permanent reject (schema_violation, malformed_envelope, payload_mismatch, stale_purge)
+        P ->>+ DLQP: SendToDLQ(queue, envelope with dataschema cleared, DLQReason)
+        DLQP ->> DLQ: SendMessage (+ EventType, DLQReason, OriginalQueue, FailedAt, ConsumerName)
+        DLQP -->>- P: ok
+        P -->> SQS: nil (ack — forwarded on the FIRST delivery, never retried)
+        Note over P,DLQ: forward failed, or RedrivePolicy unresolved at startup →<br/>the original error is returned: normal retry, then SQS redrive
+    end
+    deactivate P
     deactivate PE
 ```
 
@@ -340,11 +363,11 @@ sequenceDiagram
 
 Idempotency is checked **before** doing any work and recorded **only after** the cascade fully succeeds — never the reverse. Marking an event processed before the cascade completes would risk silently skipping a tenant's mappings forever if the process crashed in between.
 
-A `TenantMembershipsPurged` whose envelope `time` is older than 8 days (`maxEventAge`, equal to the `processed_events` retention) is refused with an error — so it ends in the DLQ — rather than replayed: past that window the dedup record may already be pruned, and a late redrive could wipe a tenant re-onboarded under the same id since. A zero timestamp is accepted.
+A `TenantMembershipsPurged` whose envelope `time` is older than 8 days (`maxEventAge`, equal to the `processed_events` retention) is refused with `ErrStalePurge`, a permanent reject forwarded to the DLQ, rather than replayed: past that window the dedup record may already be pruned, and a late redrive could wipe a tenant re-onboarded under the same id since. A zero timestamp is accepted.
 
 ### Schema dependency on the producer
 
-This service registers, versions, and governs nothing in a schema registry — it publishes zero events, so there is no `platform-schemagov`/Glue integration anywhere in this codebase (unlike sibling services that produce events, e.g. `iam-org-membership`). `api/asyncapi.yaml`'s `TenantMembershipsPurged` message carries an `x-consumer-schema-dependency` block instead of the producer-side `x-lifecycle` annotation, documenting the exact shape (`id`, `type`, `tenant_id`, `time` — the real `platform-events` `Envelope[T]` wire field names, confirmed against `pkg/events/envelope.go`) this consumer depends on.
+This service registers and versions nothing in a schema registry. It publishes zero events, so it has no Glue client, no Glue permissions, and nothing to register. It does use `platform-schemagov` locally: `make extract-schemas` derives the JSON Schema of the consumed `TenantMembershipsPurgedPayload` (the envelope's `data`) from `api/asyncapi.yaml` into `internal/adapter/inbound/consumer/schemas/`, and `make schema-validate` runs schema-gov's checks and fails on extract drift. That schema must match the producer's own (`iam-org-membership` `tenant_memberships_purged.json`, identical today: `tenant_id` required, `actor_id` optional, open). A stricter one would reject real purges. The envelope itself is documented in `components/schemas/PlatformEventsEnvelope`, and `x-consumer-schema-dependency` lists the envelope fields this consumer reads.
 
 We have no automated visibility into the producer's own schema lifecycle. If the producer ever deprecates `TenantMembershipsPurged` in favor of a replacement event type, this service needs a **new consumer** for that replacement, added ahead of the producer's retirement deadline — nothing here will fail CI or page anyone automatically when that happens. Treat any deprecation notice from the producer team as a ticket the moment it's announced.
 
@@ -415,7 +438,7 @@ flowchart TD
 
 > Source: [`docs/architecture/mermaid/cache-strategy.mmd`](docs/architecture/mermaid/cache-strategy.mmd)
 
-Valkey is advisory everywhere: every read path falls back to Postgres on a cache miss or a Valkey outage, and `/readyz` never fails on Valkey or the Catalog Service — it reports them `"degraded"` (results cached 30s) and gates only on Postgres (see `handler_health.go`). Invalidation writes a 15s `__invalidated__` fence rather than a `DEL`, and back-fill is `SET NX`, so a reader holding a pre-write snapshot can't repopulate stale data over it; reads within those 15s go to Postgres. The write path's invalidation runs on `context.WithoutCancel` (1s per attempt, one retry), so a client disconnecting after commit no longer skips the fence; a final failure increments `group_mapping_cache_invalidation_failures_total`.
+Valkey is advisory everywhere: every read path falls back to Postgres on a cache miss or a Valkey outage, and `/readyz` never fails on Valkey or the Catalog Service — it reports them `"degraded"` (results cached 30s) and gates only on Postgres (see `handler_health.go`). Invalidation writes a 15s `__invalidated__` fence rather than a `DEL`, and back-fill is `SET NX`, so a reader holding a pre-write snapshot can't repopulate stale data over it; reads within those 15s go to Postgres. The write path's invalidation runs on `context.WithoutCancel` (1s per attempt, one retry), so a client disconnecting after commit no longer skips the fence; a final failure increments `iam_group_mapping_cache_invalidation_failures_total`.
 
 ## Data model overview
 
@@ -490,16 +513,17 @@ graph LR
     end
 
     subgraph prom["Prometheus metrics  →  GET /metrics (separate port, METRICS_PORT)"]
-        p1["http_requests_total\n{method, route, status_class, error_class}\n(gincommon)"]
-        p2["http_request_duration_seconds\n{method, route, status_class, error_class}\n(gincommon)"]
-        p2b["http_request_timeout_total\n{method, route} — fires on gincommon.TimeoutMiddleware\n(router.go's requestTimeout, 15s)"]
-        p3["group_mapping_writes_total\n{mapping_type, result}\nmapping_type ∈ {dept_role, tenant_role, dept}"]
-        p4["group_mapping_resolution_calls_total\n{result}  — GM-I1 calls\n(client cancel → result=canceled, not error)"]
-        p5["group_mapping_tenant_offboarding_cascade_total\n{result}  — offboarding consumer"]
-        p6["group_mapping_cache_hit_ratio\ngauge — hits / (hits+misses) since process start,\nfed by RecordCacheHit on GM-1/3/6 + GM-4 lookups\n(not pre-initialized)"]
-        p7["group_mapping_cache_requests_total\n{key, result} — per-lookup counter\nthe cache-hit alert rates"]
-        p8["group_mapping_cache_invalidation_failures_total\npost-commit fence failed after its retry"]
-        p9["group_mapping_db_up\ngauge 1/0 — /readyz Postgres check (dbReadiness)"]
+        p1["platform_http_requests_total\n{method, route, status_class, error_class}\n(gincommon)"]
+        p2["platform_http_request_duration_seconds\n{method, route, status_class, error_class}\n(gincommon)"]
+        p2b["platform_http_request_timeouts_total\n{method, route} — fires on gincommon.TimeoutMiddleware\n(router.go's requestTimeout, 15s)"]
+        ptier1["platform_messages_received/processed/failed_total,\nplatform_retry_total, platform_dlq_messages_total\n{queue} — Tier 1, offboarding consumer\n(every series also carries domain, environment,\nservice, version — injected centrally)"]
+        p3["iam_group_mapping_writes_total\n{mapping_type, result}\nmapping_type ∈ {dept_role, tenant_role, dept}"]
+        p4["iam_group_mapping_resolution_calls_total\n{result}  — GM-I1 calls\n(client cancel → result=canceled, not error)"]
+        p5["iam_group_mapping_tenant_offboarding_cascade_total\n{result}  — offboarding consumer"]
+        p6["iam_group_mapping_cache_hit_ratio\ngauge — hits / (hits+misses) since process start,\nfed by RecordCacheHit on GM-1/3/6 + GM-4 lookups\n(not pre-initialized)"]
+        p7["iam_group_mapping_cache_requests_total\n{key, result} — per-lookup counter\nthe cache-hit alert rates"]
+        p8["iam_group_mapping_cache_invalidation_failures_total\npost-commit fence failed after its retry"]
+        p9["iam_group_mapping_db_up\ngauge 1/0 — /readyz Postgres check (dbReadiness)"]
     end
 
     subgraph otel["OpenTelemetry Traces"]
@@ -514,7 +538,7 @@ graph LR
     end
 
     subgraph db_obs["Database"]
-        db1["pgx pool (platform-pgcommon)\n· WithTenantTx wraps every tenant-scoped query\n· connection pooling safe under PgBouncer\n  transaction-pooling mode\n· Config.Tracer emits db.query spans +\n  pgcommon_query_total/_duration_seconds\n· Config.Logger (LoggerAdapter) routes slow-query\n  WARNs through the same Zap sink as everything else"]
+        db1["pgx pool (platform-pgcommon)\n· WithTenantTx wraps every tenant-scoped query\n· connection pooling safe under PgBouncer\n  transaction-pooling mode\n· Config.Tracer emits db.query spans +\n  platform_db_queries_total/_duration_seconds\n· Config.Logger (LoggerAdapter) routes slow-query\n  WARNs through the same Zap sink as everything else"]
     end
 
     subgraph bg["Background goroutine (cmd/group-mapping/main.go)"]
@@ -545,7 +569,7 @@ Every transaction also sets `statement_timeout`/`lock_timeout` transaction-local
 
 | Dependency | Failure mode | Effect |
 |---|---|---|
-| PostgreSQL | unreachable | `/readyz` returns 503 (the only dependency that gates readiness) and `group_mapping_db_up` drops to 0; all reads/writes fail (`503 db_unavailable`, including a request that lands after shutdown closed the pool); RLS never bypassed even under connection errors |
+| PostgreSQL | unreachable | `/readyz` returns 503 (the only dependency that gates readiness) and `iam_group_mapping_db_up` drops to 0; all reads/writes fail (`503 db_unavailable`, including a request that lands after shutdown closed the pool); RLS never bypassed even under connection errors |
 | PostgreSQL | pool saturated (every connection acquired) | `/readyz` reports ready without pinging while connections are still being acquired between probes (pinging through a full pool timed out on every pod at once under login load); a saturated pool making no progress — hung database, leaked connections — is pinged and fails |
 | Valkey | unreachable | `/readyz` reports `"degraded"` but stays 200; GM-1/3/6 reads fall through to Postgres (GM-I1 never uses the cache anyway); GM-4 catalog validation falls through to a live Catalog Service call; writes proceed, cache invalidation is logged and swallowed |
 | Catalog Service | unreachable | GM-4 `PUT` fails closed with `ErrCatalogUnavailable` (503, cause kept via `domain.WithCause`) if `gm:departments` is also cold — no write is applied without a validated department list. `/readyz` reports it `"degraded"` without failing, so GM-I1 and every other route keep serving; its check answers without I/O after a successful fetch within 10 minutes, otherwise refreshes, and treats any non-200 (incl. 401/403) as unhealthy |
@@ -571,7 +595,7 @@ Every transaction also sets `statement_timeout`/`lock_timeout` transaction-local
 
 Unlike sibling services that ship a separate CronJob-dispatched binary, this repo produces exactly one image: `cmd/group-mapping` is both the `ENTRYPOINT` and the process that runs the HTTP server *and* the in-process SQS consumer *and* the hourly `runProcessedEventsCleanup` goroutine — there is no `cmd/reconciler`-equivalent, because there is nothing to reconcile on a schedule (see [Helm chart](#helm-chart) below).
 
-Two-stage `Dockerfile`: `golang:1.26.6-bookworm` builder (digest-pinned), runtime is `gcr.io/distroless/static-debian12:nonroot` (no shell, `USER nonroot:nonroot`) — only the compiled `/group-mapping` binary is copied in, which is why `api/asyncapi.yaml` is compiled in via `//go:embed` rather than read from disk at runtime, matching every other embedded asset in this codebase (migrations, Swagger docs).
+Two-stage `Dockerfile`: `golang:1.26.6-bookworm` builder (digest-pinned), runtime is `gcr.io/distroless/static-debian13:nonroot` (no shell, `USER nonroot:nonroot`) — only the compiled `/group-mapping` binary is copied in, which is why `api/asyncapi.yaml` is compiled in via `//go:embed` rather than read from disk at runtime, matching every other embedded asset in this codebase (migrations, Swagger docs).
 
 ### Helm chart
 
@@ -589,7 +613,7 @@ Migrations are embedded in the binary and applied via `platform-pgcommon/pkg/mig
 
 - **RLS** (`test/rls/`, testcontainers-go, real Postgres, full migration suite) — `TestRLS_MissingTenantGUC_ReturnsZeroRows`, `TestRLS_CrossTenantRead_Denied`, `TestRLS_CrossTenantWrite_Denied`, `TestRLS_CrossTenantUpdate_Denied`, and the critical `TestRLS_NoGUCLeakageAcrossPooledConnection` — two transactions back-to-back on one pooled connection, the second with no GUC bound at all, proving the `NULLIF(current_setting(...), '')` fail-closed cast (see [RLS and GUC injection](#row-level-security-rls-and-guc-injection)) actually holds under PgBouncer-style connection reuse, not just in theory. `test/rls/repository_path_test.go` drives the real repositories through `withTenantTx` (not hand-written SQL) and covers the DELETE policy.
 
-- **Integration** (`test/integration/`, testcontainers, real Postgres + Valkey) — `TestCache_*` (round-trip and connection-error handling for both cache regions); `TestTrigger_*` (`record_version` behavior — new row starts at 1, a reconcile-retained row's version stays put, an identical write is a no-op, delete-and-reinsert gets a fresh version); `TestService_*` (`ReplaceDeptMappings` against a real Catalog Service double, real cache invalidation); `TestInboxStore_AsAppRole` (platform-events inbox ledger on the app-role pool: lifecycle, per-consumer isolation, retention pruning); `hardening_test.go` (concurrent first PUTs serialize on the advisory lock, the case-insensitive unique index, `23505`/reconcile-lock `55P03` → `mapping_conflict`, `lock_timeout` enforcement, the cache invalidation fence); `readiness_fixes_test.go` (closed pool → `503 db_unavailable`, non-ASCII case folding resolving across case, the migration refusing a `BYPASSRLS` app role). Unit additions: `cmd/group-mapping/config_test.go` (startup validation — booleans, `ENVIRONMENT`, ports, timeout ordering, `PG_BOUNCER_MODE`), `cmd/group-mapping/readiness_test.go` (`dbReadiness` — saturated pool reports ready without a ping, `group_mapping_db_up`) and `internal/adapter/inbound/http/request_hardening_test.go` (required `mappings`/`groups`, size caps, trimming, case-insensitive duplicates); catalogclient refetch and response-limit tests.
+- **Integration** (`test/integration/`, testcontainers, real Postgres + Valkey) — `TestCache_*` (round-trip and connection-error handling for both cache regions); `TestTrigger_*` (`record_version` behavior — new row starts at 1, a reconcile-retained row's version stays put, an identical write is a no-op, delete-and-reinsert gets a fresh version); `TestService_*` (`ReplaceDeptMappings` against a real Catalog Service double, real cache invalidation); `TestInboxStore_AsAppRole` (platform-events inbox ledger on the app-role pool: lifecycle, per-consumer isolation, retention pruning); `hardening_test.go` (concurrent first PUTs serialize on the advisory lock, the case-insensitive unique index, `23505`/reconcile-lock `55P03` → `mapping_conflict`, `lock_timeout` enforcement, the cache invalidation fence); `readiness_fixes_test.go` (closed pool → `503 db_unavailable`, non-ASCII case folding resolving across case, the migration refusing a `BYPASSRLS` app role). Unit additions: `cmd/group-mapping/config_test.go` (startup validation — booleans, `ENVIRONMENT`, ports, timeout ordering, `PG_BOUNCER_MODE`), `cmd/group-mapping/readiness_test.go` (`dbReadiness` — saturated pool reports ready without a ping, `iam_group_mapping_db_up`) and `internal/adapter/inbound/http/request_hardening_test.go` (required `mappings`/`groups`, size caps, trimming, case-insensitive duplicates); catalogclient refetch and response-limit tests.
 
 - **E2E** (`test/e2e/`, `-tags=e2e`) — `TestE2E_ConfigureThenResolve_AlwaysReadsLive` and `TestE2E_ConfigureThenList_PopulatesAndHitsAdminCache` wire the real `httpadapter.NewRouter` (the same function `cmd/group-mapping/main.go` calls), so the e2e suite and production share one route table by construction rather than a hand-copied duplicate that could drift.
 

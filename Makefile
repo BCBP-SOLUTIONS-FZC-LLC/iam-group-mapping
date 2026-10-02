@@ -19,7 +19,7 @@ SHELL := /bin/sh
 # -----------------------------
 -include .env
 
-APP_NAME      ?= group-mapping-jit-config
+APP_NAME      ?= group-mapping
 APP_ENV       ?= dev
 GO            ?= go
 BUILD_VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -60,7 +60,7 @@ COVER_PKG_LIST := $(shell $(GO) list ./internal/... 2>/dev/null | tr '\n' ',' | 
         test-ci _test-unit-cov _test-integration-cov _test-rls-cov _merge-coverage \
         cover cover-func \
         docker-build docker-push docker-up docker-down compose-up compose-down \
-        swag swag-check docs-serve \
+        swag swag-check metrics-check extract-schemas schema-validate docs-serve \
         generate ci
 
 all: build
@@ -92,13 +92,13 @@ godoc:
 pin-base-images:
 	@echo "Fetching SHA digests for Dockerfile base images..."
 	@GOLANG_DIGEST=$$(docker buildx imagetools inspect golang:1.26.6-bookworm --format '{{.Manifest.Digest}}') && \
-	 DISTROLESS_DIGEST=$$(docker buildx imagetools inspect gcr.io/distroless/static-debian12:nonroot --format '{{.Manifest.Digest}}') && \
+	 DISTROLESS_DIGEST=$$(docker buildx imagetools inspect gcr.io/distroless/static-debian13:nonroot --format '{{.Manifest.Digest}}') && \
 	 sed -E -i.bak \
 	   -e "s|FROM golang:1\.26\.6-bookworm(@sha256:[a-f0-9]+)?|FROM golang:1.26.6-bookworm@$$GOLANG_DIGEST|" \
-	   -e "s|FROM gcr\.io/distroless/static-debian12:nonroot(@sha256:[a-f0-9]+)?|FROM gcr.io/distroless/static-debian12:nonroot@$$DISTROLESS_DIGEST|" \
+	   -e "s|FROM gcr\.io/distroless/static-debian13:nonroot(@sha256:[a-f0-9]+)?|FROM gcr.io/distroless/static-debian13:nonroot@$$DISTROLESS_DIGEST|" \
 	   Dockerfile && rm -f Dockerfile.bak && \
 	 echo "golang:1.26.6-bookworm $$GOLANG_DIGEST" > .docker-digests && \
-	 echo "gcr.io/distroless/static-debian12:nonroot $$DISTROLESS_DIGEST" >> .docker-digests && \
+	 echo "gcr.io/distroless/static-debian13:nonroot $$DISTROLESS_DIGEST" >> .docker-digests && \
 	 echo "Digests written to .docker-digests — commit both Dockerfile and .docker-digests"
 
 help:
@@ -133,6 +133,9 @@ help:
 	@echo "  make compose-down    - stop and remove the local dev stack, including volumes"
 	@echo "  make swag            - regenerate docs/swagger/ from handler annotations"
 	@echo "  make swag-check      - fail if Swagger regeneration would change docs/swagger/ (CI drift gate)"
+	@echo "  make metrics-check   - observability-standard gate: metric inventory vs registry, and every rule/dashboard/HPA reference"
+	@echo "  make extract-schemas - derive internal/adapter/inbound/consumer/schemas/*.json from api/asyncapi.yaml (schema-gov)"
+	@echo "  make schema-validate - extract, then validate AsyncAPI + embedded schemas (schema-gov; Docker, no AWS)"
 	@echo "  make docs-serve      - run the service and print the doc URLs (/, /swagger, /asyncapi.yaml)"
 	@echo "  make godoc           - serve local godoc/pkgsite at http://localhost:8080"
 	@echo "  make pin-base-images - fetch + pin SHA digests for Dockerfile base images"
@@ -323,6 +326,41 @@ swag:
 
 swag-check:
 	bash .github/scripts/check-swagger-stale.sh
+
+# -----------------------------
+# EVENT SCHEMAS (platform-schemagov)
+# -----------------------------
+# This service only CONSUMES TenantMembershipsPurged, so nothing is
+# registered in Glue. extract derives the JSON Schema of each AsyncAPI
+# *Payload into the consumer package, which embeds it to validate every
+# decoded payload before Handle (validateConsumed). Never hand-edit the
+# extracted JSON: change api/asyncapi.yaml, then run make schema-validate.
+SCHEMA_GOV_IMAGE ?= ghcr.io/bcbp-solutions-fzc-llc/platform-schemagov:0.4
+# Image is published linux/amd64 only; Apple Silicon needs this for pull/run.
+SCHEMA_GOV_PLATFORM ?= linux/amd64
+CONSUMED_SCHEMA_DIR := internal/adapter/inbound/consumer/schemas
+
+extract-schemas:
+	docker run --rm --platform "$(SCHEMA_GOV_PLATFORM)" \
+	  -v "$(CURDIR)":/workspace \
+	  "$(SCHEMA_GOV_IMAGE)" extract \
+	  --asyncapi   api/asyncapi.yaml \
+	  --schema-dir $(CONSUMED_SCHEMA_DIR)
+
+schema-validate: extract-schemas
+	docker run --rm --platform "$(SCHEMA_GOV_PLATFORM)" \
+	  -v "$(CURDIR)":/workspace \
+	  "$(SCHEMA_GOV_IMAGE)" validate \
+	  --asyncapi   api/asyncapi.yaml \
+	  --schema-dir $(CONSUMED_SCHEMA_DIR)
+	@git diff --exit-code -- $(CONSUMED_SCHEMA_DIR) || { \
+	  echo "extract changed $(CONSUMED_SCHEMA_DIR): commit the regenerated schemas"; exit 1; }
+
+# Enterprise Platform Observability Standard (docs/observability.md). Also
+# runs in CI via validate-chart.sh; the runtime half is
+# cmd/group-mapping/metrics_contract_test.go (make test-unit). Needs PyYAML.
+metrics-check:
+	python3 .github/scripts/check-metrics-standard.py
 
 docs-serve: run
 	@echo "Docs will be available at:"

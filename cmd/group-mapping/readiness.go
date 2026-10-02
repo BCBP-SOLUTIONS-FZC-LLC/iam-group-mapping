@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 
 	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
@@ -29,7 +29,7 @@ type poolStats func() (saturated bool, acquires int64)
 // since the previous probe, i.e. queries are completing and releasing them.
 // A saturated pool with no new acquires — every connection stuck on a
 // blackholed database, or leaked — gets a real Ping and fails like any
-// outage. The shortcut never touches group_mapping_db_up: only a real Ping
+// outage. The shortcut never touches iam_group_mapping_db_up: only a real Ping
 // sets it, so a busy pool cannot mask GroupMappingDatabaseDown.
 type dbReadiness struct {
 	pool    dbPool

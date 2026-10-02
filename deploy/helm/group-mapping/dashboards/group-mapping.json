@@ -34,10 +34,10 @@
           "uid": "${datasource}"
         },
         "query": {
-          "query": "label_values(group_mapping_writes_total, namespace)",
+          "query": "label_values(iam_group_mapping_writes_total, namespace)",
           "refId": "ns"
         },
-        "definition": "label_values(group_mapping_writes_total, namespace)",
+        "definition": "label_values(iam_group_mapping_writes_total, namespace)",
         "refresh": 2,
         "current": {}
       },
@@ -50,10 +50,10 @@
           "uid": "${datasource}"
         },
         "query": {
-          "query": "label_values(http_requests_total{namespace=\"$namespace\"}, job)",
+          "query": "label_values(platform_http_requests_total{namespace=\"$namespace\"}, job)",
           "refId": "job"
         },
-        "definition": "label_values(http_requests_total{namespace=\"$namespace\"}, job)",
+        "definition": "label_values(platform_http_requests_total{namespace=\"$namespace\"}, job)",
         "refresh": 2,
         "current": {}
       }
@@ -81,7 +81,7 @@
       "id": 2,
       "type": "timeseries",
       "title": "Request rate by route (excl. probes)",
-      "description": "",
+      "description": "metric_status: proposed — platform_http_requests_total await(s) observability-governance ratification.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -122,7 +122,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (route) (rate(http_requests_total{job=\"$job\", namespace=\"$namespace\", route!~\"/healthz|/readyz\"}[5m]))",
+          "expr": "sum by (route) (rate(platform_http_requests_total{job=\"$job\", namespace=\"$namespace\", route!~\"/healthz|/readyz\"}[5m]))",
           "legendFormat": "{{route}}",
           "datasource": {
             "type": "prometheus",
@@ -135,7 +135,7 @@
       "id": 3,
       "type": "timeseries",
       "title": "5xx ratio",
-      "description": "",
+      "description": "metric_status: proposed — platform_http_requests_total await(s) observability-governance ratification.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -176,7 +176,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(http_requests_total{job=\"$job\", namespace=\"$namespace\", status_class=\"5xx\"}[5m])) / sum(rate(http_requests_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
+          "expr": "sum(rate(platform_http_requests_total{job=\"$job\", namespace=\"$namespace\", status_class=\"5xx\"}[5m])) / sum(rate(platform_http_requests_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
           "legendFormat": "all routes",
           "datasource": {
             "type": "prometheus",
@@ -185,7 +185,7 @@
         },
         {
           "refId": "B",
-          "expr": "sum(rate(http_requests_total{job=\"$job\", namespace=\"$namespace\", route!~\"/healthz|/readyz\", status_class=\"5xx\"}[5m])) / sum(rate(http_requests_total{job=\"$job\", namespace=\"$namespace\", route!~\"/healthz|/readyz\"}[5m]))",
+          "expr": "sum(rate(platform_http_requests_total{job=\"$job\", namespace=\"$namespace\", route!~\"/healthz|/readyz\", status_class=\"5xx\"}[5m])) / sum(rate(platform_http_requests_total{job=\"$job\", namespace=\"$namespace\", route!~\"/healthz|/readyz\"}[5m]))",
           "legendFormat": "excl. probes",
           "datasource": {
             "type": "prometheus",
@@ -198,7 +198,7 @@
       "id": 4,
       "type": "timeseries",
       "title": "Latency p95 by route",
-      "description": "",
+      "description": "metric_status: proposed — platform_http_request_duration_seconds await(s) observability-governance ratification.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -239,7 +239,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le, route) (rate(http_request_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\", route!~\"/healthz|/readyz\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, route) (rate(platform_http_request_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\", route!~\"/healthz|/readyz\"}[5m])))",
           "legendFormat": "{{route}}",
           "datasource": {
             "type": "prometheus",
@@ -252,7 +252,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "GM-I1 group-resolution latency (SLO-1 target 100ms)",
-      "description": "",
+      "description": "metric_status: proposed — platform_http_request_duration_seconds await(s) observability-governance ratification.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -293,7 +293,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\", route=\"/internal/tenants/:id/group-resolution\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(platform_http_request_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\", route=\"/internal/tenants/:id/group-resolution\"}[5m])))",
           "legendFormat": "p95",
           "datasource": {
             "type": "prometheus",
@@ -302,7 +302,7 @@
         },
         {
           "refId": "B",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\", route=\"/internal/tenants/:id/group-resolution\"}[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(platform_http_request_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\", route=\"/internal/tenants/:id/group-resolution\"}[5m])))",
           "legendFormat": "p99",
           "datasource": {
             "type": "prometheus",
@@ -315,7 +315,7 @@
       "id": 6,
       "type": "timeseries",
       "title": "Status class by route",
-      "description": "",
+      "description": "metric_status: proposed — platform_http_requests_total await(s) observability-governance ratification.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -356,7 +356,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (route, status_class) (rate(http_requests_total{job=\"$job\", namespace=\"$namespace\", route!~\"/healthz|/readyz\"}[5m]))",
+          "expr": "sum by (route, status_class) (rate(platform_http_requests_total{job=\"$job\", namespace=\"$namespace\", route!~\"/healthz|/readyz\"}[5m]))",
           "legendFormat": "{{route}} {{status_class}}",
           "datasource": {
             "type": "prometheus",
@@ -369,7 +369,7 @@
       "id": 7,
       "type": "timeseries",
       "title": "Handler timeouts (15s)",
-      "description": "",
+      "description": "metric_status: proposed — platform_http_request_timeouts_total await(s) observability-governance ratification.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -410,7 +410,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (route) (rate(http_request_timeout_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
+          "expr": "sum by (route) (rate(platform_http_request_timeouts_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
           "legendFormat": "{{route}}",
           "datasource": {
             "type": "prometheus",
@@ -436,7 +436,7 @@
       "id": 9,
       "type": "timeseries",
       "title": "Reconcile writes by type and result",
-      "description": "result: success | rejected (4xx) | error (5xx \u2014 counts against SLO-2)",
+      "description": "result: success | rejected (4xx) | error (5xx — counts against SLO-2)",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -477,7 +477,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (mapping_type, result) (rate(group_mapping_writes_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
+          "expr": "sum by (mapping_type, result) (rate(iam_group_mapping_writes_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
           "legendFormat": "{{mapping_type}} {{result}}",
           "datasource": {
             "type": "prometheus",
@@ -531,7 +531,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (key) (rate(group_mapping_cache_requests_total{job=\"$job\", namespace=\"$namespace\", result=\"hit\"}[15m])) / sum by (key) (rate(group_mapping_cache_requests_total{job=\"$job\", namespace=\"$namespace\"}[15m]))",
+          "expr": "sum by (key) (rate(iam_group_mapping_cache_requests_total{job=\"$job\", namespace=\"$namespace\", result=\"hit\"}[15m])) / sum by (key) (rate(iam_group_mapping_cache_requests_total{job=\"$job\", namespace=\"$namespace\"}[15m]))",
           "legendFormat": "{{key}}",
           "datasource": {
             "type": "prometheus",
@@ -585,7 +585,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (result) (rate(group_mapping_resolution_calls_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
+          "expr": "sum by (result) (rate(iam_group_mapping_resolution_calls_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
           "legendFormat": "{{result}}",
           "datasource": {
             "type": "prometheus",
@@ -639,7 +639,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (result) (increase(group_mapping_tenant_offboarding_cascade_total{job=\"$job\", namespace=\"$namespace\"}[1h]))",
+          "expr": "sum by (result) (increase(iam_group_mapping_tenant_offboarding_cascade_total{job=\"$job\", namespace=\"$namespace\"}[1h]))",
           "legendFormat": "{{result}}",
           "datasource": {
             "type": "prometheus",
@@ -664,8 +664,8 @@
     {
       "id": 14,
       "type": "timeseries",
-      "title": "Events consumed by status",
-      "description": "malformed = deleted without DLQ (lost purge); dlq_* = dead-letter handler fired",
+      "title": "Message failures by reason",
+      "description": "platform-events platform_messages_failed_total{reason}: malformed = deleted without DLQ (lost purge); decode_error = Glue decode failed (redelivered until SQS redrives it); handler_error / handler_panic = Handle failed; dead_letter_error = the observability-only DeadLetterHandler saw the 5th delivery (iam_group_mapping_dead_lettered_messages_total{reason=\"retries_exhausted\"}).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -706,8 +706,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (status) (increase(events_consumed_total{job=\"$job\", namespace=\"$namespace\"}[1h]))",
-          "legendFormat": "{{status}}",
+          "expr": "sum by (reason) (increase(platform_messages_failed_total{job=\"$job\", namespace=\"$namespace\"}[1h]))",
+          "legendFormat": "{{reason}}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -719,7 +719,7 @@
       "id": 15,
       "type": "timeseries",
       "title": "Consumer errors",
-      "description": "",
+      "description": "SQS client errors: platform_dependency_request_seconds_count{dependency=\"sqs\", outcome=\"error\"} by operation (platform-events; no queue label). Glue decode errors: platform_messages_failed_total{reason=\"decode_error\"}. metric_status: proposed — platform_dependency_request_seconds await(s) observability-governance ratification.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -760,7 +760,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(sqs_receive_errors_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
+          "expr": "sum(rate(platform_dependency_request_seconds_count{job=\"$job\", namespace=\"$namespace\", dependency=\"sqs\", operation=\"receive_message\", outcome=\"error\"}[5m]))",
           "legendFormat": "receive errors",
           "datasource": {
             "type": "prometheus",
@@ -769,7 +769,7 @@
         },
         {
           "refId": "B",
-          "expr": "sum(rate(sqs_delete_errors_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
+          "expr": "sum(rate(platform_dependency_request_seconds_count{job=\"$job\", namespace=\"$namespace\", dependency=\"sqs\", operation=\"delete_message\", outcome=\"error\"}[5m]))",
           "legendFormat": "delete errors",
           "datasource": {
             "type": "prometheus",
@@ -778,7 +778,7 @@
         },
         {
           "refId": "C",
-          "expr": "sum(rate(sqs_visibility_extension_errors_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
+          "expr": "sum(rate(platform_dependency_request_seconds_count{job=\"$job\", namespace=\"$namespace\", dependency=\"sqs\", operation=\"change_message_visibility\", outcome=\"error\"}[5m]))",
           "legendFormat": "visibility-extension errors",
           "datasource": {
             "type": "prometheus",
@@ -787,7 +787,7 @@
         },
         {
           "refId": "D",
-          "expr": "sum(rate(events_codec_decode_total{job=\"$job\", namespace=\"$namespace\", status=\"error\"}[5m]))",
+          "expr": "sum(rate(platform_messages_failed_total{job=\"$job\", namespace=\"$namespace\", reason=\"decode_error\"}[5m]))",
           "legendFormat": "Glue decode errors",
           "datasource": {
             "type": "prometheus",
@@ -800,7 +800,7 @@
       "id": 16,
       "type": "timeseries",
       "title": "Handler duration p95",
-      "description": "",
+      "description": "metric_status: proposed — platform_message_processing_duration_seconds await(s) observability-governance ratification.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -841,7 +841,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(events_consume_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\"}[15m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(platform_message_processing_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\"}[15m])))",
           "legendFormat": "p95",
           "datasource": {
             "type": "prometheus",
@@ -854,7 +854,7 @@
       "id": 17,
       "type": "timeseries",
       "title": "Duplicates / unknown event types",
-      "description": "",
+      "description": "duplicates skipped: platform-events' inbox, platform_duplicate_messages_total{queue, event_type}. metric_status: proposed — platform_duplicate_messages_total await(s) observability-governance ratification.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -895,7 +895,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(increase(events_inbox_duplicates_total{job=\"$job\", namespace=\"$namespace\", consumer=\"offboarding_consumer\"}[1h]))",
+          "expr": "sum(increase(platform_duplicate_messages_total{job=\"$job\", namespace=\"$namespace\"}[1h]))",
           "legendFormat": "duplicates skipped",
           "datasource": {
             "type": "prometheus",
@@ -904,8 +904,98 @@
         },
         {
           "refId": "B",
-          "expr": "sum(increase(group_mapping_unknown_event_acknowledged_total{job=\"$job\", namespace=\"$namespace\"}[1h]))",
+          "expr": "sum(increase(iam_group_mapping_unknown_event_acknowledged_total{job=\"$job\", namespace=\"$namespace\"}[1h]))",
           "legendFormat": "unknown types acked",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Platform messages (Tier 1: received / processed / failed / retried / dead-lettered)",
+      "description": "platform_* shared metrics, emitted by platform-events' SQS consumer (Enterprise Platform Observability Standard). received = processed + failed + dead-lettered (a forward to the DLQ by this service counts as dead-lettered, reason=\"explicit\", not as failed; its own reason is iam_group_mapping_dead_lettered_messages_total). Decode failures are failed{reason=\"decode_error\"}.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 59
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(platform_messages_received_total{job=\"$job\", namespace=\"$namespace\"}[1h]))",
+          "legendFormat": "received",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum(increase(platform_messages_processed_total{job=\"$job\", namespace=\"$namespace\"}[1h]))",
+          "legendFormat": "processed",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "sum(increase(platform_messages_failed_total{job=\"$job\", namespace=\"$namespace\"}[1h]))",
+          "legendFormat": "failed",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        },
+        {
+          "refId": "D",
+          "expr": "sum(increase(platform_retry_total{job=\"$job\", namespace=\"$namespace\"}[1h]))",
+          "legendFormat": "retried",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        },
+        {
+          "refId": "E",
+          "expr": "sum(increase(platform_dlq_messages_total{job=\"$job\", namespace=\"$namespace\"}[1h]))",
+          "legendFormat": "dead-lettered",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -922,7 +1012,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 59
+        "y": 67
       },
       "panels": []
     },
@@ -930,7 +1020,7 @@
       "id": 19,
       "type": "timeseries",
       "title": "Pool connections",
-      "description": "",
+      "description": "metric_status: proposed — platform_db_pool_connections await(s) observability-governance ratification.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -939,7 +1029,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 60
+        "y": 68
       },
       "fieldConfig": {
         "defaults": {
@@ -971,7 +1061,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(pgcommon_pool_total_conns{job=\"$job\", namespace=\"$namespace\"})",
+          "expr": "sum(platform_db_pool_connections{job=\"$job\", namespace=\"$namespace\"})",
           "legendFormat": "total",
           "datasource": {
             "type": "prometheus",
@@ -980,7 +1070,7 @@
         },
         {
           "refId": "B",
-          "expr": "sum(pgcommon_pool_acquired_conns{job=\"$job\", namespace=\"$namespace\"})",
+          "expr": "sum(platform_db_pool_connections{job=\"$job\", namespace=\"$namespace\", state=\"acquired\"})",
           "legendFormat": "acquired",
           "datasource": {
             "type": "prometheus",
@@ -989,7 +1079,7 @@
         },
         {
           "refId": "C",
-          "expr": "sum(pgcommon_pool_idle_conns{job=\"$job\", namespace=\"$namespace\"})",
+          "expr": "sum(platform_db_pool_connections{job=\"$job\", namespace=\"$namespace\", state=\"idle\"})",
           "legendFormat": "idle",
           "datasource": {
             "type": "prometheus",
@@ -1002,7 +1092,7 @@
       "id": 20,
       "type": "timeseries",
       "title": "Pool acquire p95 / acquire errors",
-      "description": "",
+      "description": "metric_status: proposed — platform_db_pool_acquire_duration_seconds, platform_db_pool_acquires_total await(s) observability-governance ratification.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1011,7 +1101,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 60
+        "y": 68
       },
       "fieldConfig": {
         "defaults": {
@@ -1043,7 +1133,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(pgcommon_pool_acquire_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(platform_db_pool_acquire_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\"}[5m])))",
           "legendFormat": "acquire p95 (s)",
           "datasource": {
             "type": "prometheus",
@@ -1052,8 +1142,8 @@
         },
         {
           "refId": "B",
-          "expr": "sum by (status) (rate(pgcommon_pool_acquire_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
-          "legendFormat": "acquire {{status}} /s",
+          "expr": "sum by (outcome) (rate(platform_db_pool_acquires_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
+          "legendFormat": "acquire {{outcome}} /s",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -1065,7 +1155,7 @@
       "id": 21,
       "type": "timeseries",
       "title": "Query p95 by operation",
-      "description": "",
+      "description": "metric_status: proposed — platform_db_query_duration_seconds await(s) observability-governance ratification.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1074,7 +1164,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 68
+        "y": 76
       },
       "fieldConfig": {
         "defaults": {
@@ -1106,7 +1196,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le, operation) (rate(pgcommon_query_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le, operation) (rate(platform_db_query_duration_seconds_bucket{job=\"$job\", namespace=\"$namespace\"}[5m])))",
           "legendFormat": "{{operation}}",
           "datasource": {
             "type": "prometheus",
@@ -1119,7 +1209,7 @@
       "id": 22,
       "type": "timeseries",
       "title": "Query errors, retries, slow queries",
-      "description": "",
+      "description": "metric_status: proposed — platform_db_queries_total, platform_db_slow_queries_total, platform_db_transaction_retries_total await(s) observability-governance ratification.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1128,7 +1218,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 68
+        "y": 76
       },
       "fieldConfig": {
         "defaults": {
@@ -1160,7 +1250,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (operation) (rate(pgcommon_query_total{job=\"$job\", namespace=\"$namespace\", status!=\"success\"}[5m]))",
+          "expr": "sum by (operation) (rate(platform_db_queries_total{job=\"$job\", namespace=\"$namespace\", outcome=\"error\"}[5m]))",
           "legendFormat": "{{operation}} errors",
           "datasource": {
             "type": "prometheus",
@@ -1169,7 +1259,7 @@
         },
         {
           "refId": "B",
-          "expr": "sum by (reason) (rate(pgcommon_retry_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
+          "expr": "sum by (reason) (rate(platform_db_transaction_retries_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
           "legendFormat": "retry {{reason}}",
           "datasource": {
             "type": "prometheus",
@@ -1178,7 +1268,7 @@
         },
         {
           "refId": "C",
-          "expr": "sum(rate(pgcommon_slow_query_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
+          "expr": "sum(rate(platform_db_slow_queries_total{job=\"$job\", namespace=\"$namespace\"}[5m]))",
           "legendFormat": "slow queries",
           "datasource": {
             "type": "prometheus",

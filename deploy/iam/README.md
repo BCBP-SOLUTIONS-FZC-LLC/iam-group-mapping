@@ -24,16 +24,19 @@ event (there is no outbox, no SNS producer, and no Glue schema
 registration anywhere in this codebase), does **not** store binary blobs,
 does **not** encrypt anything with a service-owned KMS key (RDS handles
 at-rest encryption transparently), and does **not** touch S3. If you find
-yourself adding `sns:Publish`, `s3:*`, `glue:*`, or any `kms:*` beyond the
-optional queue-CMK `kms:Decrypt` below, stop — none of those belong to this
-service.
+yourself adding `sns:Publish`, `s3:*`, `glue:*`, SQS actions on any queue but
+`tenant-lifecycle-groupmap-q` and its DLQ, or any `kms:*` beyond the optional
+queue-CMK `kms:Decrypt` / `kms:GenerateDataKey` below, stop — none of those
+belong to this service.
 
 ## Grants breakdown
 
 | Sid | AWS service | Actions | Purpose |
 |---|---|---|---|
-| `ConsumeTenantLifecycleQueue` | SQS | `ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility` | The single SQS consumer (`tenant-lifecycle-groupmap-q`) that drives the tenant offboarding cascade. These are exactly the three calls platform-events v1.4.0's consumer makes (receive, delete on success, visibility extension for long handlers). No `GetQueueAttributes` — the library never calls it (only its test fixtures do). No `SendMessage` — the pod never publishes anywhere, including to its own DLQ; redrive to `tenant-lifecycle-groupmap-q-dlq` after `maxReceiveCount=5` is handled entirely by the queue's own redrive policy. |
-| `DecryptTenantLifecycleQueueCMK` (optional, `policy-kms.json`) | KMS | `Decrypt`, only `kms:ViaService = sqs.<region>.amazonaws.com` | **Only if the queue uses SSE-KMS with a customer-managed key.** Receiving from an SSE-KMS queue requires `kms:Decrypt` on its key. The condition limits it to decrypts SQS performs on the pod's behalf. Not needed for SSE-SQS (SQS-managed keys) or an unencrypted queue. |
+| `ConsumeTenantLifecycleQueue` | SQS | `ReceiveMessage`, `DeleteMessage`, `ChangeMessageVisibility` | The single SQS consumer (`tenant-lifecycle-groupmap-q`) that drives the tenant offboarding cascade. These are exactly the three calls platform-events' consumer makes: receive, delete on success, and visibility extension for long handlers. |
+| `ResolveTenantLifecycleDLQ` | SQS | `GetQueueAttributes` (source queue only) | platform-events' `DLQPublisher.ResolveDLQ` reads the source queue's `RedrivePolicy` at startup to find its DLQ. If this is denied, the pod logs `DLQ routing disabled` and permanent rejects fall back to SQS redrive after `maxReceiveCount=5`. |
+| `ForwardPermanentRejectsToDLQ` | SQS | `GetQueueUrl`, `SendMessage` (DLQ only) | The consumer forwards a permanent reject to `tenant-lifecycle-groupmap-q-dlq` on its first delivery, then acknowledges the source message. A permanent reject is a schema violation, malformed envelope, payload mismatch or stale purge, and the forwarded message carries the attributes `DLQReason`, `EventType`, `OriginalQueue`, `FailedAt` and `ConsumerName`. Everything else still reaches the DLQ through the queue's own redrive policy. The pod can only send to the DLQ; it can never receive, delete or redrive from it. |
+| `UseTenantLifecycleQueueCMK` (optional, `policy-kms.json`) | KMS | `Decrypt`, `GenerateDataKey`, only `kms:ViaService = sqs.<region>.amazonaws.com` | **Only if the queues use SSE-KMS with a customer-managed key.** Receiving from an SSE-KMS queue requires `kms:Decrypt`, and sending to the SSE-KMS DLQ requires `kms:GenerateDataKey`. The condition limits both to calls SQS makes on the pod's behalf. Not needed for SSE-SQS (SQS-managed keys) or an unencrypted queue. |
 
 ## Queue encryption (SNS → SQS)
 
@@ -49,7 +52,7 @@ encryption choice determines whether that subscription works at all:
 - **SSE-KMS with a customer-managed key (CMK)** — works if the CMK's key policy
   grants the `sns.amazonaws.com` service principal `kms:GenerateDataKey*` and
   `kms:Decrypt`, ideally conditioned on `aws:SourceArn` = the topic ARN. This
-  pod's role then also needs `policy-kms.json` (`kms:Decrypt`, via SQS only).
+  pod's role then also needs `policy-kms.json` (`kms:Decrypt` + `kms:GenerateDataKey`, via SQS only).
   Use the same CMK, or one with an equivalent policy, for the DLQ. SQS's
   redrive re-encrypts messages under the DLQ's key.
 
@@ -112,26 +115,37 @@ a pending GDPR deletion, before anyone inspects it.
   (Fluent Bit / CloudWatch agent on the node role), not this pod's.
 - **No other KMS use.** RDS-at-rest encryption uses an AWS-managed key; the
   pod does not participate. No client-side envelope encryption is performed.
-  The only KMS grant is the optional queue-CMK `kms:Decrypt` above.
+  The only KMS grant is the optional queue-CMK `kms:Decrypt` /
+  `kms:GenerateDataKey` above.
 - **No STS AssumeRole beyond IRSA.** The pod does not chain-assume any
   cross-account roles.
-- **No DLQ access.** The pod role has no SQS permissions on
-  `tenant-lifecycle-groupmap-q-dlq`. Manual redrive/inspection is an
-  operator action performed with a separate, more privileged role.
+- **DLQ: send only.** The pod role can only `GetQueueUrl` / `SendMessage` on
+  `tenant-lifecycle-groupmap-q-dlq`, to forward permanent rejects. Manual
+  redrive and inspection are an operator action performed with a separate,
+  more privileged role. A compromised pod could therefore put a forged
+  message on the DLQ, so an operator must inspect a DLQ message before
+  redriving it (docs/runbooks.md). The same pod already has direct database
+  write access to the mappings, so this adds no new capability.
 
 ## Rolling out
 
 Order of operations for production:
 
 1. Apply the new policy in Terraform / IAM console.
-2. Verify the grant (the role has no `GetQueueAttributes`, so test the
-   actions it actually has):
+2. Verify the grants:
    ```bash
    aws iam simulate-principal-policy --policy-source-arn <role-arn> \
-     --action-names sqs:ReceiveMessage sqs:DeleteMessage sqs:ChangeMessageVisibility \
-     --resource-arns <tenant_lifecycle_groupmap_queue_arn>          # expect "allowed" x3
+     --action-names sqs:ReceiveMessage sqs:DeleteMessage sqs:ChangeMessageVisibility sqs:GetQueueAttributes \
+     --resource-arns <tenant_lifecycle_groupmap_queue_arn>          # expect "allowed" x4
+   aws iam simulate-principal-policy --policy-source-arn <role-arn> \
+     --action-names sqs:GetQueueUrl sqs:SendMessage \
+     --resource-arns <tenant_lifecycle_groupmap_dlq_arn>            # expect "allowed" x2
    ```
+   Apply this **before** deploying a release with DLQ forwarding. Otherwise
+   the pod starts with `DLQ routing disabled` (resolution denied) or logs
+   `DLQ forward failed` (send denied), and permanent rejects fall back to
+   SQS redrive.
 3. Deploy the new image + Helm chart.
-4. Watch `group_mapping_tenant_offboarding_cascade_total{result="error"}` —
+4. Watch `iam_group_mapping_tenant_offboarding_cascade_total{result="error"}` —
    a rising rate immediately after rollout means the policy did not apply
    (SQS access denied). Roll back if so.

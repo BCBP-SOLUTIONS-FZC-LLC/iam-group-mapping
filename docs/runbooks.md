@@ -33,7 +33,7 @@ kubectl -n $NS get pods -l app.kubernetes.io/name=group-mapping -o wide
 kubectl logs -n $NS -l app.kubernetes.io/name=group-mapping --prefix --max-log-requests=20 --since=1h | grep -E '"level":"(error|warn)"'
 kubectl -n $NS port-forward $DEPLOY 8080:8080 9090:9090 &
 curl -s localhost:8080/readyz | jq .         # checks.postgres / valkey / catalog
-curl -s localhost:9090/metrics | grep -E '^(group_mapping_|events_|sqs_)'
+curl -s localhost:9090/metrics | grep -E '^(iam_group_mapping_|platform_|events_|sqs_)'
 ```
 
 Error codes that appear in logs and responses are listed in
@@ -157,11 +157,11 @@ follow [GroupMappingDatabaseDown](#groupmappingdatabasedown).
 ## GroupMappingDatabaseDown
 
 **Meaning:** no pod has passed its `/readyz` Postgres ping for 3 minutes:
-`max(group_mapping_db_up) == 0` while at least one pod is being scraped
+`max(iam_group_mapping_db_up) == 0` while at least one pod is being scraped
 healthy (`up == 1`). Readiness gates on Postgres, so pods leave the Service and
 GM-I1 fails on every login. Writes return `503 db_unavailable`.
 
-`group_mapping_db_up` is updated **only** by a real Postgres ping. A saturated
+`iam_group_mapping_db_up` is updated **only** by a real Postgres ping. A saturated
 pool (every connection busy) no longer sets it, so a 0 here means a failed
 round trip, not load. There is no `absent()` arm: a fleet that is simply down
 or not scraped pages as [GroupMappingDown](#groupmappingdown), not here.
@@ -176,7 +176,7 @@ SQLSTATE class 53) on PgBouncer or RDS.
 
 ```sh
 kubectl logs -n $NS -l app.kubernetes.io/name=group-mapping --prefix --max-log-requests=20 --since=15m | grep -iE 'postgres|pgx|db_unavailable|password|connect'
-curl -s localhost:9090/metrics | grep -E '^group_mapping_db_up|^pg'   # via port-forward
+curl -s localhost:9090/metrics | grep -E '^iam_group_mapping_db_up|^pg'   # via port-forward
 aws rds describe-db-instances --region $REGION --query 'DBInstances[].[DBInstanceIdentifier,DBInstanceStatus]'
 aws rds describe-events --region $REGION --source-type db-instance --duration 60
 psql "$PGURL" -c "select count(*), state from pg_stat_activity where usename = 'group_mapping_app' group by state;"
@@ -208,7 +208,7 @@ a bad deploy, or handler timeouts (see
 **Diagnosis:**
 
 ```promql
-sum by (route, method) (rate(http_requests_total{job="group-mapping", status_class="5xx"}[5m]))
+sum by (route, method) (rate(platform_http_requests_total{job="group-mapping", status_class="5xx"}[5m]))
 ```
 
 ```sh
@@ -285,7 +285,7 @@ until its dial timeout).
 **Diagnosis:**
 
 ```promql
-sum by (route) (rate(http_request_timeout_total{job="group-mapping"}[5m]))
+sum by (route) (rate(platform_http_request_timeouts_total{job="group-mapping"}[5m]))
 ```
 
 ```sh
@@ -301,7 +301,7 @@ correct `VALKEY_TLS`/`VALKEY_USERNAME` and roll the pods.
 
 **Meaning:** for 10 minutes, callers abandoned more than 5% of GM-I1
 group-resolution calls before they completed
-(`group_mapping_resolution_calls_total{result="canceled"}`), with at least 0.1
+(`iam_group_mapping_resolution_calls_total{result="canceled"}`), with at least 0.1
 calls/s of GM-I1 traffic. A cancellation is not a 5xx, so the error-rate and
 SLO alerts do not count it. Each one is still a login or token issuance whose
 group resolution the caller gave up on.
@@ -314,8 +314,8 @@ the caller and the internal port (8081) may be resetting connections.
 **Diagnosis:**
 
 ```promql
-sum by (result) (rate(group_mapping_resolution_calls_total{job="group-mapping"}[5m]))
-histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job="group-mapping", route="/internal/tenants/:id/group-resolution"}[5m])))
+sum by (result) (rate(iam_group_mapping_resolution_calls_total{job="group-mapping"}[5m]))
+histogram_quantile(0.95, sum by (le) (rate(platform_http_request_duration_seconds_bucket{job="group-mapping", route="/internal/tenants/:id/group-resolution"}[5m])))
 ```
 
 ```sh
@@ -367,7 +367,7 @@ same tenant+table (for up to `PG_LOCK_TIMEOUT`=3s, then `409 mapping_conflict`).
 **Diagnosis:**
 
 ```promql
-histogram_quantile(0.99, sum by (le, route) (rate(http_request_duration_seconds_bucket{job="group-mapping"}[5m])))
+histogram_quantile(0.99, sum by (le, route) (rate(platform_http_request_duration_seconds_bucket{job="group-mapping"}[5m])))
 ```
 
 Then follow [GroupMappingRequestTimeouts](#groupmappingrequesttimeouts) for the
@@ -419,7 +419,7 @@ Catalog Service goes down too.
 
 **Meaning:** in the last 15 minutes, at least one post-commit `gm:mappings`
 invalidation failed, even after its retry
-(`group_mapping_cache_invalidation_failures_total`). The write itself **is
+(`iam_group_mapping_cache_invalidation_failures_total`). The write itself **is
 committed**. For up to the 120s `gm:mappings` TTL, admin GETs (GM-1/3/5) for
 the affected tenant may return the pre-write state. GM-I1 is never cached, so
 login-time resolution is unaffected.
@@ -504,7 +504,7 @@ queue (they are retained for its retention period). Watch
 ## GroupMappingSQSDeleteErrors
 
 **Meaning:** `DeleteMessage` has been failing for 10 minutes
-(`sqs_delete_errors_total{queue}`, platform-events). The purge was applied, but
+(`platform_dependency_request_seconds_count{dependency="sqs",operation="delete_message",outcome="error"}`, platform-events). The purge was applied, but
 the message was not removed, so it becomes visible again and is redelivered.
 Each redelivery is a no-op (`processed_events` dedups it), but the message keeps
 consuming receives until SQS redrives it to the DLQ.
@@ -527,7 +527,7 @@ already applied; redriving them is harmless.
 ## GroupMappingPurgeMessageMalformed
 
 **Meaning:** platform-events counted a message on the queue whose body is not a
-valid event envelope (`events_consumed_total{status="malformed"}`), and then
+valid event envelope (`platform_messages_failed_total{reason="malformed"}`), and then
 **deleted it**. It is not retried and never reaches the DLQ. If it was a
 `TenantMembershipsPurged`, that tenant's group mappings were **not** erased. This
 pages because it is silent data retention on the GDPR deletion path.
@@ -568,10 +568,13 @@ aws sns get-subscription-attributes --subscription-arn <sub-arn> | jq .Attribute
 
 ## GroupMappingPurgeMessageDeadLettered
 
-**Meaning:** in the last 15 minutes, a `TenantMembershipsPurged` either
+**Meaning:** in the last 15 minutes, a `TenantMembershipsPurged` went to
+the DLQ. Either it was a permanent reject forwarded on its first delivery
+(`platform_dlq_messages_total{reason}`, and the DLQ message's `DLQReason`
+attribute: `malformed_envelope`, `payload_mismatch` or `stale_purge`), it
 exhausted its retries (the dead-letter handler fired:
-`events_consumed_total{status=~"dlq_.*"}`) or failed Glue decode
-(`events_codec_decode_total{status="error"}`: left visible, so it burns
+`reason="retries_exhausted"`), or it failed Glue decode
+(`platform_messages_failed_total{reason="decode_error"}`: left visible, so it burns
 receives until SQS redrives it). Either way, the message ends up on
 `tenant-lifecycle-groupmap-q-dlq` **un-applied**. This fires minutes before
 [GroupMappingOffboardingDLQGrowing](#groupmappingoffboardingdlqgrowing) and does
@@ -607,6 +610,47 @@ any that already succeeded). A redrive keeps each message's original
 timestamp. Any message older than 8 days is refused again and returns to the
 DLQ, unless its id is in `STALE_PURGE_OVERRIDE_EVENT_IDS` (see
 [Stale TenantMembershipsPurged refused](#stale-tenantmembershipspurged-refused)).
+
+## GroupMappingConsumedSchemaViolation
+
+**Meaning:** in the last 15 minutes, a consumed message's `data` failed the
+schema this service embeds for its type
+(`internal/adapter/inbound/consumer/schemas/`, extracted from
+`api/asyncapi.yaml`). The consumer forwarded it straight to
+`tenant-lifecycle-groupmap-q-dlq` on its first delivery, with message
+attributes `DLQReason=schema_violation` and `EventType`. The purge was
+**not** applied: the tenant's mappings are still present.
+
+**Likely causes:** the producer (iam-org-membership) changed
+`TenantMembershipsPurgedPayload` incompatibly, or sent a malformed message.
+Less likely, our `api/asyncapi.yaml` is stricter than the producer's own
+schema.
+
+**Diagnosis:**
+
+```sh
+kubectl logs -n $NS -l app.kubernetes.io/name=group-mapping --prefix --max-log-requests=20 --since=1h | grep 'violates its embedded schema'
+aws sqs receive-message --region $REGION --queue-url "$DLQ_URL" --max-number-of-messages 10 \
+  --visibility-timeout 0 --message-attribute-names All \
+  --query 'Messages[?MessageAttributes.DLQReason.StringValue==`schema_violation`]'
+```
+
+The log line carries the validation error, which names the failing field.
+Compare the producer's schema
+(`iam-org-membership/internal/adapter/outbound/eventbus/schemas/tenant_memberships_purged.json`)
+with ours (`internal/adapter/inbound/consumer/schemas/tenant_memberships_purged.json`).
+
+**Mitigation:**
+- **Our schema is wrong or stale:** fix `api/asyncapi.yaml` (never the
+  extracted JSON), run `make schema-validate`, deploy, then redrive the DLQ.
+- **The producer is wrong:** escalate to its team. Redrive after their fix.
+  A redrive of an unchanged payload is rejected again.
+- **The tenant must be purged now:** run the cascade by hand (LLD Appendix
+  C.1) against the `tenant_id` in the DLQ'd envelope.
+
+The other permanent rejects (`DLQReason` `malformed_envelope`,
+`payload_mismatch`, `stale_purge`) are forwarded the same way and page
+[GroupMappingPurgeMessageDeadLettered](#groupmappingpurgemessagedeadlettered).
 
 ## Stale TenantMembershipsPurged refused
 
@@ -774,7 +818,7 @@ after a Postgres minor upgrade, and a creeping CPU limit.
 ## GroupMappingSLO2_WriteErrorRateFastBurn
 
 **Meaning:** more than 1.44% of GM-2/GM-4/GM-6 reconcile writes are failing with
-a 5xx (`group_mapping_writes_total{result="error"}`) over both 1h and 5m — 14.4×
+a 5xx (`iam_group_mapping_writes_total{result="error"}`) over both 1h and 5m — 14.4×
 the 0.1% budget — with at least 0.01 writes/s over the last hour. 4xx outcomes
 (`result="rejected"`: validation, 403 `role_assignment_forbidden`, 409
 `mapping_conflict`, 422 `department_not_in_catalog`) are excluded from both
@@ -787,7 +831,7 @@ Service unreachable on GM-4, or a migration/schema mismatch after a deploy.
 **Diagnosis:**
 
 ```promql
-sum by (mapping_type, result) (rate(group_mapping_writes_total{job="group-mapping"}[5m]))
+sum by (mapping_type, result) (rate(iam_group_mapping_writes_total{job="group-mapping"}[5m]))
 ```
 
 ```sh
@@ -808,7 +852,7 @@ hour. At that rate the 30-day budget lasts about 5 days. Raised as a ticket.
 **Action:** same diagnosis as
 [GroupMappingSLO2_WriteErrorRateFastBurn](#groupmappingslo2_writeerrorratefastburn).
 Typical slow-burn causes are intermittent statement timeouts on a growing
-tenant, PgBouncer pool saturation at peak (`pgcommon_pool_acquire_duration_seconds`),
+tenant, PgBouncer pool saturation at peak (`platform_db_pool_acquire_duration_seconds`),
 and short Catalog Service blips on GM-4.
 
 ## GroupMappingSLO3_OffboardingErrorRateElevated
@@ -859,7 +903,7 @@ time (concurrency group `deploy-production`, never cancelled mid-flight). The jo
    The `helm --timeout` is 10m, which covers the migration hook plus a
    25%-surge rollout of up to `maxReplicas`. Before the upgrade, the job also
    records the non-probe request rate and the GM-I1 call rate
-   (`group_mapping_resolution_calls_total`) over the previous 10 minutes.
+   (`iam_group_mapping_resolution_calls_total`) over the previous 10 minutes.
 
    When the mesh is enabled, the job checks that every Running app pod has an
    `istio-proxy` container (a regular sidecar, or a native sidecar init
@@ -870,7 +914,7 @@ time (concurrency group `deploy-production`, never cancelled mid-flight). The jo
    on a first install) when any of these holds:
    - the 5xx ratio is above 1%;
    - a Prometheus query fails;
-   - Prometheus has no `http_requests_total` for the release at all
+   - Prometheus has no `platform_http_requests_total` for the release at all
      (scraping is broken);
    - there **was** non-probe or GM-I1 traffic before the upgrade but **none**
      after it (callers can no longer reach the new pods);
@@ -1045,7 +1089,7 @@ In the cluster, before the first release:
 - **Prometheus must select the chart's ServiceMonitor and PrometheusRule.**
   `strictProduction` requires `serviceMonitor.additionalLabels`, e.g.
   `release: kube-prometheus-stack`. Unscraped, the first release's health
-  gate finds no `http_requests_total` and uninstalls the release.
+  gate finds no `platform_http_requests_total` and uninstalls the release.
   A CloudWatch exporter must export the SQS metrics, or set
   `alerts.consumer.cloudwatchExporter=false`.
 - **Keycloak client mappers**, matching `ingress.gateway.jwt.providers` in
@@ -1120,6 +1164,36 @@ kubectl -n $NS get deploy group-mapping -o jsonpath='{.spec.template.spec.contai
   next upgrade replaces them:
   `kubectl -n $NS logs job/group-mapping-migrate`. A chart-managed DSN Secret
   (dev/CI only) is deleted even on failure.
+
+## Metric names: observability-standard migration
+
+Metrics follow the Enterprise Platform Observability Standard
+(`docs/observability.md`). The release that introduced it renamed
+`group_mapping_*` to `iam_group_mapping_*` and `group_mapping:*` recording
+rules to `iam_group_mapping:*`, and added the Tier 1 `platform_messages_*`,
+`platform_retry_total` and `platform_dlq_messages_total`. The old names are
+still emitted until the sunset in `deploy/monitoring/metrics-inventory.yaml`.
+
+**Deploying that release:**
+
+1. Apply `deploy/monitoring/prometheus-adapter-rule.yaml` first (merge it
+   into the adapter's ConfigMap and restart prometheus-adapter). It serves
+   both `iam_group_mapping_requests_per_second` (the new HPA) and
+   `group_mapping_requests_per_second` (the old one). Check:
+   `kubectl get --raw /apis/custom.metrics.k8s.io/v1beta1 | jq -r '.resources[].name' | grep requests_per_second`.
+2. Upgrade the chart as usual. The flat `deploy/monitoring/*.yml` rule files
+   change too, so reload them in a non-operator Prometheus.
+3. For the few minutes of the rollout, old pods emit only legacy names, so
+   alerts and SLO ratios see only the new pods. `kubectl describe hpa`
+   showing `<unknown>` for the RPS metric means step 1 was skipped. The HPA
+   still scales on CPU in the meantime.
+
+**Dashboards or alerts outside this repo** that read a legacy name keep
+working until the sunset. Move them to the `iam_group_mapping_*` name. It
+has the same labels and values, plus `domain` and `environment`.
+
+**At the sunset**, follow the removal checklist in `docs/observability.md`.
+CI fails once the date has passed.
 
 ## Startup refused: unsafe role or schema out of date
 

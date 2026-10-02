@@ -45,12 +45,14 @@ resource "aws_iam_role" "group_mapping_jit_config" {
 
 # 2. Permission policy — templated from deploy/iam/policy.json.
 #
-# One SQS inbound queue (+ its DLQ, referenced only via the redrive policy
-# below, not by any pod-level SQS action) — this matches the receive-only
-# consumer topology: group-mapping-jit-config publishes zero events, so
-# there is no SNS topic, and there is no Glue Schema Registry or S3 usage.
-# KMS: only when the queue is SSE-KMS with a customer-managed key (see
-# README "Queue encryption") — then kms:Decrypt on that key, via SQS only.
+# One SQS inbound queue plus its DLQ. The pod consumes the source queue,
+# reads its RedrivePolicy (sqs:GetQueueAttributes) and forwards permanent
+# rejects to the DLQ (sqs:GetQueueUrl + sqs:SendMessage, platform-events'
+# DLQPublisher). group-mapping-jit-config publishes zero events, so there is
+# no SNS topic, and there is no Glue Schema Registry or S3 usage.
+# KMS: only when the queues are SSE-KMS with a customer-managed key (see
+# README "Queue encryption"). Then kms:Decrypt (receive) and
+# kms:GenerateDataKey (DLQ send) on that key, via SQS only.
 variable "tenant_lifecycle_groupmap_queue_kms_key_arn" {
   description = "CMK ARN of an SSE-KMS tenant-lifecycle-groupmap-q; null for SSE-SQS / unencrypted."
   type        = string
@@ -63,6 +65,7 @@ data "aws_iam_policy_document" "group_mapping_jit_config" {
   source_policy_documents = concat(
     [templatefile("${path.module}/policy.json", {
       tenant_lifecycle_groupmap_queue_arn = aws_sqs_queue.tenant_lifecycle_groupmap.arn
+      tenant_lifecycle_groupmap_dlq_arn   = aws_sqs_queue.tenant_lifecycle_groupmap_dlq.arn
     })],
     var.tenant_lifecycle_groupmap_queue_kms_key_arn == null ? [] : [
       templatefile("${path.module}/policy-kms.json", {
@@ -132,10 +135,12 @@ resource "aws_sqs_queue_policy" "tenant_lifecycle_groupmap" {
 # MUST be >= the source queue's (8 days; prefer the 14-day max): a standard
 # queue's redriven message keeps its ORIGINAL enqueue timestamp, so a shorter
 # DLQ retention can expire an un-applied purge before anyone inspects it. The pod
-# role above intentionally has NO permissions on the DLQ — redelivery
-# routing there is handled entirely by SQS's own redrive policy, and manual
-# DLQ inspection/redrive is an operator action performed with a separate,
-# more privileged role, not the running service.
+# role may only SEND to the DLQ: it forwards permanent rejects (schema
+# violation, malformed envelope, payload mismatch, stale purge) there on
+# first delivery, and everything else still reaches it through SQS's own
+# redrive policy. It can never receive, delete or redrive from the DLQ.
+# Manual DLQ inspection/redrive is an operator action performed with a
+# separate, more privileged role, not the running service.
 # ─────────────────────────────────────────────────────────────────────────
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -186,7 +191,7 @@ resource "aws_sns_topic_subscription" "tenant_lifecycle_groupmap" {
   # No MessageBody filter policy: Core publishes the event Glue-encoded
   # (events.GlueDecodeCodec strips a binary header), so the body is not plain
   # JSON and a body filter would silently drop every purge. Other types are
-  # acked as unknown (group_mapping_unknown_event_acknowledged_total); if
+  # acked as unknown (iam_group_mapping_unknown_event_acknowledged_total); if
   # Core sets a message attribute for the type, a MessageAttributes-scoped
   # filter is safe.
 }

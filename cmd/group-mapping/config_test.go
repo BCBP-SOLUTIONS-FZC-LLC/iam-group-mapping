@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 )
 
 // setBaseEnv sets the minimum environment loadConfig needs to succeed.

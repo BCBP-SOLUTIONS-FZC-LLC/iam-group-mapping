@@ -17,12 +17,10 @@ import (
 	"syscall"
 	"time"
 
-	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/events"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/pkg/inbox"
-	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
+	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/inbox"
 	gincommonlogger "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/logger"
-	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
-	pgmetrics "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgmetrics"
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"golang.org/x/sync/errgroup"
 
 	httpadapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/http"
@@ -90,20 +88,13 @@ func run() error {
 	// Tracing + metrics init through platform-gincommon, matching
 	// iam-realm-provisioner / iam-org-membership line-for-line. See
 	// setupTelemetry in telemetry.go.
-	ginCfg, tracer, shutdownTelemetry := setupTelemetry(logger)
+	ginCfg, tracer, shutdownTelemetry := setupTelemetry(logger, cfg.Environment)
 	defer shutdownTelemetry()
 
-	metrics, err := observability.NewMetrics()
+	metrics, err := initMetrics(ginCfg, logger)
 	if err != nil {
-		return fmt.Errorf("build metrics: %w", err)
+		return err
 	}
-
-	// platform-events consume-side collectors and platform-pgcommon
-	// query/pool metrics share gincommon's registerer so a single
-	// /metrics scrape (promhttp on METRICS_PORT) serves HTTP + business
-	// + events + pg collectors together.
-	events.InitWithRegisterer(ginCfg.ServiceName, ginCfg.BuildVersion, gincommon.MetricsRegisterer())
-	pgmetrics.InitWithRegisterer(ginCfg.ServiceName, ginCfg.BuildVersion, gincommon.MetricsRegisterer())
 
 	// pgCfg — pgcommon.ConfigFromEnv() reads DATABASE_URL/PG_* directly so
 	// DSN assembly and pool sizing have exactly one implementation instead
@@ -256,6 +247,24 @@ func run() error {
 		offboardingConsumer.AllowStaleEvents(cfg.StalePurgeOverrideEventIDs)
 		logger.Warn("stale-purge override active", map[string]any{"event_ids": fmt.Sprint(cfg.StalePurgeOverrideEventIDs)})
 	}
+	// Consumed payloads are validated against the embedded schemas
+	// (make extract-schemas) and permanent rejects are forwarded to the
+	// queue's own RedrivePolicy DLQ at once, through platform-events'
+	// DLQPublisher. A queue whose RedrivePolicy cannot be resolved logs a
+	// warning and falls back to SQS redrive (consumer.Pipeline).
+	schemaValidator, err := consumeradapter.NewSchemaValidator()
+	if err != nil {
+		return fmt.Errorf("load consumed event schemas: %w", err)
+	}
+	dlqPublisher, err := events.NewSQSDLQPublisher(events.DLQConfig{
+		Region:       cfg.AWSRegion,
+		EndpointURL:  cfg.AWSEndpointURL,
+		ConsumerName: consumeradapter.ConsumerName,
+		Logger:       logger,
+	})
+	if err != nil {
+		return fmt.Errorf("create DLQ publisher: %w", err)
+	}
 	eventsConsumer, err := events.NewSQSConsumer(events.SQSConfig{
 		QueueURL:    cfg.SQSQueueURL,
 		Region:      cfg.AWSRegion,
@@ -263,8 +272,13 @@ func run() error {
 		MaxMessages: 10,
 		WaitSeconds: 20,
 		Logger:      logger,
-	}, offboardingConsumer.WithDedup(inboxStore),
-		consumeradapter.Options(cfg.ConsumerConcurrency, logger)...,
+	}, offboardingConsumer.Pipeline(baseCtx, consumeradapter.PipelineConfig{
+		Ledger:    inboxStore,
+		Validator: schemaValidator,
+		DLQ:       dlqPublisher,
+		QueueURL:  cfg.SQSQueueURL,
+	}),
+		consumeradapter.Options(cfg.ConsumerConcurrency, logger, metrics)...,
 	)
 	if err != nil {
 		return fmt.Errorf("create events consumer: %w", err)

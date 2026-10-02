@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
-	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/pkg/pgcommon"
+	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 )
 
 // devAppRolePassword is the dev-only group_mapping_app password the local

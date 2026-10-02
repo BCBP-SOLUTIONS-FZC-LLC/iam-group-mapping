@@ -6,8 +6,8 @@
 #
 # Writes to $GITHUB_ENV (per-second rates over the 10 minutes before the
 # upgrade; 0 on a first install / no series):
-#   PRE_TRAFFIC_RATE     non-probe http_requests_total
-#   PRE_RESOLUTION_RATE  group_mapping_resolution_calls_total (GM-I1)
+#   PRE_TRAFFIC_RATE     non-probe platform_http_requests_total
+#   PRE_RESOLUTION_RATE  iam_group_mapping_resolution_calls_total (GM-I1)
 #   PRE_MISROUTED_RATE   4xx on unmatched / /internal* public-port routes
 #   PRE_BASELINE_OK      true once captured
 #
@@ -37,10 +37,12 @@ qfail() {
   exit 1
 }
 
-traffic=$(prom_value "sum(rate(http_requests_total{${SEL},${NOPROBE}}[10m]))") || qfail
-resolution=$(prom_value "sum(rate(group_mapping_resolution_calls_total{${SEL}}[10m]))") || qfail
+traffic=$(prom_value "sum(rate(platform_http_requests_total{${SEL},${NOPROBE}}[10m]))") || qfail
+# The release being replaced may predate the observability-standard rename
+# and emit only the legacy (un-prefixed) name, so fall back to that.
+resolution=$(prom_value "sum(rate(iam_group_mapping_resolution_calls_total{${SEL}}[10m])) or sum(rate(group_mapping_resolution_calls_total{${SEL}}[10m]))") || qfail # compat-fallback: drop the legacy half at the sunset
 # shellcheck disable=SC2153  # MISROUTED comes from lib-prom.sh
-misrouted=$(prom_value "sum(rate(http_requests_total{${SEL},${MISROUTED}}[10m]))") || qfail
+misrouted=$(prom_value "sum(rate(platform_http_requests_total{${SEL},${MISROUTED}}[10m]))") || qfail
 traffic=$(num "$traffic"); resolution=$(num "$resolution"); misrouted=$(num "$misrouted")
 
 {

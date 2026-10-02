@@ -30,8 +30,8 @@ func TestMetricsHandler_ServesGincommonRegistry(t *testing.T) {
 	}
 	rec := httptest.NewRecorder()
 	MetricsHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", http.NoBody))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "group_mapping_") {
-		t.Fatalf("expected group_mapping_* collectors on gincommon's registry, got %d", rec.Code)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "iam_group_mapping_") {
+		t.Fatalf("expected iam_group_mapping_* collectors on gincommon's registry, got %d", rec.Code)
 	}
 }
 

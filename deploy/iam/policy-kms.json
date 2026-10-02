@@ -2,10 +2,11 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "DecryptTenantLifecycleQueueCMK",
+      "Sid": "UseTenantLifecycleQueueCMK",
       "Effect": "Allow",
       "Action": [
-        "kms:Decrypt"
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
       ],
       "Resource": [
         "${tenant_lifecycle_groupmap_queue_kms_key_arn}"
