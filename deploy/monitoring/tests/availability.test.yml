@@ -35,7 +35,7 @@ tests:
             exp_annotations:
               summary: group-mapping has no ready replicas
               description: "Deployment group-mapping has had 0 available (Ready) replicas for 2 minutes — the Service has no endpoints and every GM-I1 login-time resolution and admin request is failing. (Also fires when kube-state-metrics exports no series for the Deployment while the app is scraped — check ksm is up and scraped with honorLabels: true, see the runbook.)"
-              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingnotready"
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingnotready"
       - eval_time: 5m
         alertname: GroupMappingDatabaseDown
         exp_alerts: []
@@ -78,7 +78,7 @@ tests:
             exp_annotations:
               summary: group-mapping has no ready replicas
               description: "Deployment group-mapping has had 0 available (Ready) replicas for 2 minutes — the Service has no endpoints and every GM-I1 login-time resolution and admin request is failing. (Also fires when kube-state-metrics exports no series for the Deployment while the app is scraped — check ksm is up and scraped with honorLabels: true, see the runbook.)"
-              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingnotready"
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingnotready"
   # …but with neither the app nor ksm series present (nothing deployed),
   # it stays quiet.
   - interval: 1m
@@ -110,7 +110,7 @@ tests:
             exp_annotations:
               summary: group-mapping cannot reach Postgres
               description: "No group-mapping pod has passed its Postgres readiness ping for 3 minutes (iam_group_mapping_db_up is 0 on every pod that reports it). Readiness gates on Postgres, so pods drop out of the Service and GM-I1 fails on every login."
-              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingdatabasedown"
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingdatabasedown"
   - interval: 1m
     input_series:
       - series: 'iam_group_mapping_db_up{job="group-mapping", pod="a"}'
@@ -164,7 +164,7 @@ tests:
             exp_annotations:
               summary: group-mapping running below minimum replica count
               description: "Fewer than 3 replicas are healthy (the configured minimum); a further disruption will block node drains. Current healthy count: 2."
-              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingreplicasmissing"
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingreplicasmissing"
   - interval: 1m
     input_series:
       - series: 'up{job="group-mapping", pod="a"}'

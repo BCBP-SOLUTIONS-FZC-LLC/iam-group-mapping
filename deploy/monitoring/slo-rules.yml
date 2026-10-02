@@ -16,7 +16,7 @@
 #         proposed metric and the SLO-1 alerts carry metric_status: proposed.
 #
 #  SLO-2  Write-path error rate
-#         Target: 99.9% of GM-2/GM-4/GM-6 reconcile writes
+#         Target: 99.9% of GM-2/GM-4/GM-5 reconcile writes
 #         (iam_group_mapping_writes_total) do not fail with a 5xx
 #         (result="error"). result="rejected" (4xx: validation, 403
 #         role_assignment_forbidden, 409 mapping_conflict, 422
@@ -95,7 +95,7 @@ groups:
             route="/internal/tenants/:id/group-resolution"
           }[6h]))
 
-      # SLO-2: write-path error rate across GM-2/GM-4/GM-6. Numerator is
+      # SLO-2: write-path error rate across GM-2/GM-4/GM-5. Numerator is
       # result="error" (5xx only); the denominator excludes
       # result="rejected" (4xx: validation, 403, 409, 422), which are the
       # caller's errors and must not dilute (or count against) the budget.
@@ -160,7 +160,7 @@ groups:
             100ms target for {{ $value | humanizePercentage }} of requests
             over the last 5m + 1h windows. Check Postgres query latency for
             the three mapping tables.
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingslo1_gmi1latencyfastburn"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingslo1_gmi1latencyfastburn"
 
       # SLO-1 slow burn: 6x budget over 6h AND 30m (≈5% of the 30d budget
       # in 6h) → ticket. The 30m short window lets it resolve soon after
@@ -178,7 +178,7 @@ groups:
           service: group-mapping-jit-config
         annotations:
           summary: "SLO-1 slow-burn: GM-I1 latency below target over 6h + 30m"
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingslo1_gmi1latencyslowburn"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingslo1_gmi1latencyslowburn"
 
       # SLO-2 (99.9%) fast burn: 14.4x over 1h AND 5m → page; slow burn:
       # 6x over 6h AND 30m → ticket. Both gated on >= 0.01 writes/s over
@@ -198,10 +198,10 @@ groups:
         annotations:
           summary: "SLO-2 fast-burn: write-path error rate above target"
           description: >-
-            {{ $value | humanizePercentage }} of GM-2/GM-4/GM-6 reconcile
+            {{ $value | humanizePercentage }} of GM-2/GM-4/GM-5 reconcile
             writes are failing with 5xx over the last 1h + 5m. Likely a
             Postgres failure — cross-reference /readyz and recent deploys.
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingslo2_writeerrorratefastburn"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingslo2_writeerrorratefastburn"
 
       - alert: GroupMappingSLO2_WriteErrorRateSlowBurn
         expr: |
@@ -218,11 +218,11 @@ groups:
         annotations:
           summary: "SLO-2 slow-burn: write-path 5xx rate eroding the error budget"
           description: >-
-            {{ $value | humanizePercentage }} of GM-2/GM-4/GM-6 reconcile
+            {{ $value | humanizePercentage }} of GM-2/GM-4/GM-5 reconcile
             writes failed with 5xx over the last 6h + 30m — a persistent,
             lower-grade failure (intermittent Postgres errors, statement
             timeouts, catalog outages on GM-4).
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingslo2_writeerrorrateslowburn"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingslo2_writeerrorrateslowburn"
 
       - alert: GroupMappingSLO3_OffboardingErrorRateElevated
         expr: iam_group_mapping:offboarding_error_rate:ratio_rate_5m > 0
@@ -239,7 +239,7 @@ groups:
             converge on redelivery — a sustained non-zero rate means a
             persistent dependency failure. Check consumer logs and
             tenant-lifecycle-groupmap-q-dlq depth.
-          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingslo3_offboardingerrorrateelevated"
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingslo3_offboardingerrorrateelevated"
 
   # DEPRECATED aliases (observability standard, BACKWARD COMPATIBILITY):
   # the pre-standard recording-rule names (no iam_ level), kept only for consumers outside

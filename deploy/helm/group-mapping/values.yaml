@@ -118,7 +118,8 @@ env:
   # staging, prod — no aliases; "production" would fail startup if it ever
   # reached a library's metrics identity). The app passes the environment
   # label explicitly (ENVIRONMENT normalized), so this only drives
-  # gincommon's OTLP TLS / sampling and log-format defaults.
+  # gincommon's OTLP TLS / sampling defaults (the log format follows the
+  # normalized ENVIRONMENT).
   APP_ENV: "prod"
   # APP_NAME is the service label on every metric and the service name on
   # traces and logs. platform-gincommon derives the Tier 3 metric prefix
@@ -163,17 +164,18 @@ env:
   # Per-transaction statement_timeout / lock_timeout (Go durations), applied
   # via SET LOCAL inside every transaction — honored whether the DSN comes
   # from DATABASE_URL (the production path) or PG_* parts. lock_timeout
-  # bounds how long a PUT's SELECT ... FOR UPDATE waits behind a concurrent
-  # writer before failing instead of piling up connections.
+  # bounds how long a PUT waits for the per-tenant reconcile advisory lock
+  # (lockTenantTable) behind a concurrent writer before failing with 409
+  # mapping_conflict instead of piling up connections.
   PG_STATEMENT_TIMEOUT: "5s"
   PG_LOCK_TIMEOUT: "3s"
 
   # Per-pod pgx pool size (pgcommon's own default is 10). Peak demand per
-  # pod: every GM-I1 login opens 3 concurrent transactions (the three
-  # mapping tables are loaded in parallel), the SQS consumer's 4 workers
+  # pod: every GM-I1 login holds 1 connection (the three mapping tables are
+  # read in one transaction, GroupResolutionRepository), the SQS consumer's 4 workers
   # (CONSUMER_CONCURRENCY) each hold 1 connection while their cascade
-  # DELETEs run one after another, and GM-2/GM-4/GM-6 writes hold 1 each —
-  # 10 conns saturate at ~2 concurrent logins alongside a busy consumer.
+  # DELETEs run one after another, and GM-2/GM-4/GM-5 writes hold 1 each —
+  # 10 conns saturate quickly under login bursts alongside a busy consumer.
   # Behind PgBouncer this is the CLIENT side: autoscaling.maxReplicas x 20
   # client connections are multiplexed onto default_pool_size server
   # connections (PgBouncer default 20 per user/db pair), so raise
@@ -192,11 +194,12 @@ env:
   CONSUMER_CONCURRENCY: "4"
 
   # OpenTelemetry — tracing is bootstrapped by platform-gincommon's
-  # InitTracingFromEnv (otlptracegrpc), matching iam-realm-provisioner /
-  # iam-org-membership. Endpoint must be a bare host:port —
-  # otlptracegrpc.WithEndpoint rejects a "http://" scheme prefix — so this
-  # is port 4317 (gRPC), not 4318 (HTTP).
-  OTEL_SERVICE_NAME: "group-mapping-jit-config"
+  # InitTracing (otlptracegrpc, cmd/group-mapping/telemetry.go). The trace
+  # resource's service.name is the service's own name (APP_NAME, else
+  # group-mapping), the same as the metrics' service label; gincommon sets it
+  # explicitly, so OTEL_SERVICE_NAME would be ignored and is not set.
+  # Endpoint must be a bare host:port — otlptracegrpc.WithEndpoint rejects a
+  # "http://" scheme prefix — so this is port 4317 (gRPC), not 4318 (HTTP).
   OTEL_EXPORTER_OTLP_ENDPOINT: "otel-collector.observability.svc.cluster.local:4317"
   # The in-cluster collector has no TLS listener on 4317; without this,
   # gincommon's exporter defaults to secure (TLS) outside APP_ENV=dev and
@@ -207,6 +210,17 @@ env:
   # span tree per login; raise per environment (e.g. "1" in staging) if
   # needed.
   OTEL_TRACES_SAMPLER_RATIO: "0.1"
+  # Sampling stays ParentBased and honours the caller's sampled flag: every
+  # caller is a platform service (the gateway for /api, mesh callers for
+  # GM-I1), never the public internet, so this is not an edge service. Set
+  # "true" only if traffic can reach the pods without passing the gateway,
+  # so an outside caller cannot force 100% sampling.
+  OTEL_TRACES_IGNORE_REMOTE_PARENT_SAMPLED: "false"
+  # gincommon's logger: info in production; Zap sampling off (gincommon's
+  # default, set explicitly) so no tenant-offboarding or rejected-request
+  # audit line is ever dropped.
+  LOG_LEVEL: "info"
+  LOG_SAMPLING: "false"
 
 # Env vars whose value comes from a Kubernetes Secret. DATABASE_URL is the
 # only required key; every other key is rendered with secretKeyRef
@@ -609,9 +623,9 @@ serviceMonitor:
 # false to drop both queue-depth alerts when no exporter exists.
 alerts:
   # Base URL of the runbook every alert's runbook_url annotation links to;
-  # each alert appends "#<anchor>" matching its heading in docs/runbooks.md.
+  # each alert appends "#<anchor>" matching its heading in docs/observability/runbooks.md.
   # Point this at a pinned tag or an internal mirror if main moves too fast.
-  runbookBaseURL: https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md
+  runbookBaseURL: https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md
   consumer:
     cloudwatchExporter: true
     queueLabel: queue_name

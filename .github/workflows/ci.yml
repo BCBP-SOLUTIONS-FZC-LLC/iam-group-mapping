@@ -23,8 +23,10 @@
 # always reported — a workflow-level paths filter left a docs-only PR
 # "Expected — waiting" forever on branch protection. The `changes` job skips
 # the expensive jobs for commits that only touch Markdown docs or the
-# mermaid diagrams — EXCEPT docs/runbooks.md, which the chart gate validates
-# (every alert's runbook_url anchor must exist). Require only "CI OK".
+# mermaid diagrams — EXCEPT docs/observability/runbooks.md, which the chart
+# gate validates (every alert's runbook_url anchor must exist), and
+# docs/observability/metric-registry.md, which metrics-check compares with
+# the inventory. Require only "CI OK".
 #
 name: CI
 
@@ -81,7 +83,7 @@ jobs:
           code=false
           while IFS= read -r f; do
             case "$f" in
-              docs/runbooks.md) code=true ;;
+              docs/observability/runbooks.md|docs/observability/metric-registry.md) code=true ;;
               docs/architecture/*|*.md) ;;
               *) code=true ;;
             esac
@@ -344,7 +346,7 @@ jobs:
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-          COVERAGE_THRESHOLD: '95'
+          COVERAGE_THRESHOLD: '98'
         with:
           script: |
             const fs = require('fs')

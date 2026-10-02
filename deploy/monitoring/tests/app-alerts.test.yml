@@ -28,7 +28,7 @@ tests:
             exp_annotations:
               summary: GM-I1 callers are canceling more than 5% of group resolutions
               description: "10% of GM-I1 group-resolution calls were canceled by the caller before completing, for 10 minutes. The caller's timeout is shorter than GM-I1's current latency — check GM-I1 p95 and Postgres latency, and the caller's timeout budget."
-              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingresolutioncanceledhigh"
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingresolutioncanceledhigh"
 
   # Below the 5% ratio (2%) → quiet.
   - interval: 1m
@@ -81,7 +81,7 @@ tests:
             exp_annotations:
               summary: group-mapping cache invalidations are failing
               description: "2 post-commit gm:mappings invalidation(s) failed in the last 15 minutes — admin reads for the affected tenants may be stale for up to 120s. Usually Valkey is unreachable or timing out."
-              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingcacheinvalidationfailures"
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingcacheinvalidationfailures"
       - eval_time: 30m
         alertname: GroupMappingCacheInvalidationFailures
         exp_alerts: []
@@ -103,7 +103,7 @@ tests:
             exp_annotations:
               summary: group-mapping purge messages are being dead-lettered or failing to decode
               description: "TenantMembershipsPurged deliveries on tenant-lifecycle-groupmap-q are exhausting their retries (dead-letter handler invoked) or failing Glue decode. They end up on tenant-lifecycle-groupmap-q-dlq un-applied — the tenant's mappings are still present. Fix the cause, then redrive tenant-lifecycle-groupmap-q-dlq back to tenant-lifecycle-groupmap-q."
-              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingpurgemessagedeadlettered"
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingpurgemessagedeadlettered"
       - eval_time: 30m
         alertname: GroupMappingPurgeMessageDeadLettered
         exp_alerts: []
@@ -130,7 +130,7 @@ tests:
             exp_annotations:
               summary: group-mapping rejected consumed events that violate their schema
               description: "1 TenantMembershipsPurged message(s) failed the embedded schema in the last 15 minutes and were forwarded to tenant-lifecycle-groupmap-q-dlq un-applied (message attribute DLQReason=schema_violation). If any was a TenantMembershipsPurged, that tenant's mappings are still present. Compare the producer's schema with api/asyncapi.yaml before redriving."
-              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingconsumedschemaviolation"
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingconsumedschemaviolation"
       - eval_time: 30m
         alertname: GroupMappingConsumedSchemaViolation
         exp_alerts: []
@@ -158,7 +158,7 @@ tests:
             exp_annotations:
               summary: group-mapping SQS ReceiveMessage is failing
               description: "ReceiveMessage on tenant-lifecycle-groupmap-q has been erroring for 10 minutes — TenantMembershipsPurged is not being consumed. Check consumer logs, the IRSA role (deploy/iam/policy.json) and networkPolicy.egress.aws."
-              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingsqsreceiveerrors"
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingsqsreceiveerrors"
       - eval_time: 20m
         alertname: GroupMappingSQSDeleteErrors
         exp_alerts: []
@@ -183,7 +183,7 @@ tests:
             exp_annotations:
               summary: group-mapping dropped a malformed message from tenant-lifecycle-groupmap-q
               description: "1 message(s) on tenant-lifecycle-groupmap-q failed to parse as an event envelope and were deleted without reaching the DLQ. If any was a TenantMembershipsPurged, that tenant's group mappings were NOT deleted. Recover the body from the consumer's \"failed to unmarshal message body\" log line and re-run the cascade by hand."
-              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/runbooks.md#groupmappingpurgemessagemalformed"
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingpurgemessagemalformed"
       - eval_time: 8m
         alertname: GroupMappingPurgeMessageDeadLettered
         exp_alerts: []

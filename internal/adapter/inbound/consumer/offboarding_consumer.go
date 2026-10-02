@@ -37,10 +37,14 @@ import (
 // DLQ's own message retention so a dedup record never expires while a
 // redelivery could still plausibly arrive) is enforced by a periodic
 // batched-delete sweep against processed_at, not a per-row expiry — see
-// the processedEventRetention constant and CleanupExpired call in
+// the processedEventRetention constant and the inbox.Store.Prune call in
 // cmd/group-mapping/main.go, not here at MarkProcessed time.
 
 const tenantMembershipsPurgedEventType = "TenantMembershipsPurged"
+
+// ConsumedEventTypes lists every event type this consumer handles, for
+// platform-events' events.WithEventTypes metric label set.
+var ConsumedEventTypes = []string{tenantMembershipsPurgedEventType}
 
 // Permanent rejects: the same bytes fail on every redelivery, so the
 // pipeline's DLQ router (dlq.go) forwards them to the DLQ at once instead of

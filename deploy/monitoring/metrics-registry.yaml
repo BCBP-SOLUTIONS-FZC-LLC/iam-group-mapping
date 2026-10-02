@@ -101,6 +101,12 @@ labels:
     meaning: Registry-defined operation name.
     values: any
     cardinality: bounded
+  violation_type:
+    meaning: >-
+      Row-level-security violation class recorded in rls_violation_log
+      (iam_rls_violations_total only).
+    values: [cross_tenant_access, missing_or_invalid_guc, missing_primary_email, other]
+    cardinality: fixed
   dependency:
     meaning: Logical name of a downstream dependency (e.g. postgres, valkey, catalog).
     values: any
@@ -348,27 +354,47 @@ platform_metrics:
 # Tier 2: <domain>_*
 domain_metrics:
   iam:
-    # The standard's IAM examples. Their semantic definitions live in the
-    # IAM Domain Metric Registry and are not mirrored here. This service
-    # emits none of them: no IAM domain metric means what this service
-    # measures.
+    # The IAM entries of platform-gincommon v1.5.0's central registry
+    # (internal/obsregistry/registry.json): every one is still proposed, so
+    # no service may emit it before ratification. This service emits none of
+    # them: no IAM domain metric means what this service measures.
     iam_auth_events_total:
-      status: canonical
+      status: proposed
       type: counter
-      definition: (IAM registry) authentication events.
-      allowed_labels: [event_type, outcome, strategy, source]
+      definition: (IAM registry) authentication events (login, logout, token refresh, MFA challenge).
+      allowed_labels: [event_type, outcome]
     iam_tenant_resolution_total:
-      status: canonical
+      status: proposed
       type: counter
-      definition: (IAM registry) tenant resolutions.
-      allowed_labels: [outcome, strategy, source]
+      definition: (IAM registry) attempts to resolve the tenant of a request or event.
+      allowed_labels: [strategy, outcome]
     iam_identity_sync_total:
-      status: canonical
+      status: proposed
       type: counter
-      definition: (IAM registry) identity synchronizations.
-      allowed_labels: [event_type, outcome, source]
+      definition: (IAM registry) identity records synchronised from an external identity source.
+      allowed_labels: [source, outcome]
     iam_realm_operations_total:
-      status: canonical
+      status: proposed
       type: counter
-      definition: (IAM registry) realm operations.
-      allowed_labels: [event_type, outcome, source]
+      definition: (IAM registry) administrative realm operations.
+      allowed_labels: [operation, outcome]
+    iam_rls_violations_total:
+      status: proposed
+      type: counter
+      definition: (IAM registry) row-level-security violations recorded in the service's rls_violation_log.
+      allowed_labels: [violation_type]
+    iam_auth_session_revoke_failed_total:
+      status: proposed
+      type: counter
+      definition: (IAM registry) RevokeUserSessions calls that errored or returned non-2xx.
+      allowed_labels: [reason]
+    iam_lifecycle_event_skipped_total:
+      status: proposed
+      type: counter
+      definition: (IAM registry) tenant lifecycle events skipped by the recency guard (EVT-14).
+      allowed_labels: [event_type]
+    iam_lifecycle_event_lag_seconds:
+      status: proposed
+      type: histogram
+      definition: (IAM registry) envelope time to apply time of a tenant lifecycle event.
+      allowed_labels: [event_type]

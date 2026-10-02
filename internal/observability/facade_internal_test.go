@@ -4,7 +4,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -39,4 +42,30 @@ func TestMetrics_NilSafe(_ *testing.T) {
 	var m *Metrics
 	m.RecordCacheInvalidationFailure()
 	m.SetDBUp(true)
+}
+
+// When gincommon's NewLogger fails (here: LOG_FILE under a regular file,
+// so its directory cannot be created), FallbackLogger drops log lines
+// instead of building a second logging stack.
+func TestFallbackLogger_GincommonFailureDropsLines(t *testing.T) {
+	FallbackLogger() // run the once, so the saved logger is the real one
+	saved := fallback
+	defer func() {
+		fallback = saved
+		fallbackOnce = sync.Once{}
+		fallbackOnce.Do(func() {}) // keep the restored logger
+	}()
+
+	notADir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notADir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LOG_FILE", filepath.Join(notADir, "sub", "app.log"))
+	t.Setenv("ENVIRONMENT", "")
+	fallbackOnce = sync.Once{}
+	fallback = nil
+
+	if _, ok := FallbackLogger().(nopLogger); !ok {
+		t.Fatalf("FallbackLogger() = %T, want nopLogger when gincommon cannot build a logger", FallbackLogger())
+	}
 }

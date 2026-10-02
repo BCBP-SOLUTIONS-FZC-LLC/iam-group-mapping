@@ -60,7 +60,7 @@ COVER_PKG_LIST := $(shell $(GO) list ./internal/... 2>/dev/null | tr '\n' ',' | 
         test-ci _test-unit-cov _test-integration-cov _test-rls-cov _merge-coverage \
         cover cover-func \
         docker-build docker-push docker-up docker-down compose-up compose-down \
-        swag swag-check metrics-check extract-schemas schema-validate docs-serve \
+        swag swag-check metrics-check metrics-inventory extract-schemas schema-validate docs-serve \
         generate ci
 
 all: build
@@ -134,6 +134,7 @@ help:
 	@echo "  make swag            - regenerate docs/swagger/ from handler annotations"
 	@echo "  make swag-check      - fail if Swagger regeneration would change docs/swagger/ (CI drift gate)"
 	@echo "  make metrics-check   - observability-standard gate: metric inventory vs registry, and every rule/dashboard/HPA reference"
+	@echo "  make metrics-inventory - regenerate docs/observability/metric-registry.md from the inventory, registry mirror and rules"
 	@echo "  make extract-schemas - derive internal/adapter/inbound/consumer/schemas/*.json from api/asyncapi.yaml (schema-gov)"
 	@echo "  make schema-validate - extract, then validate AsyncAPI + embedded schemas (schema-gov; Docker, no AWS)"
 	@echo "  make docs-serve      - run the service and print the doc URLs (/, /swagger, /asyncapi.yaml)"
@@ -356,11 +357,16 @@ schema-validate: extract-schemas
 	@git diff --exit-code -- $(CONSUMED_SCHEMA_DIR) || { \
 	  echo "extract changed $(CONSUMED_SCHEMA_DIR): commit the regenerated schemas"; exit 1; }
 
-# Enterprise Platform Observability Standard (docs/observability.md). Also
+# Enterprise Platform Observability Standard (docs/observability/). Also
 # runs in CI via validate-chart.sh; the runtime half is
 # cmd/group-mapping/metrics_contract_test.go (make test-unit). Needs PyYAML.
 metrics-check:
 	python3 .github/scripts/check-metrics-standard.py
+	python3 .github/scripts/render-metric-registry.py --check
+
+# Regenerate docs/observability/metric-registry.md (never hand-edit it).
+metrics-inventory:
+	python3 .github/scripts/render-metric-registry.py
 
 docs-serve: run
 	@echo "Docs will be available at:"

@@ -120,14 +120,14 @@ Full design — request/write/event-consumer flows, RLS + GUC injection, cache s
 
 ### Storage and messaging
 
-- **PostgreSQL**, three tenant-scoped tables with `FORCE ROW LEVEL SECURITY`, fail-closed on a missing tenant GUC, safe under PgBouncer-style transaction pooling. A fourth table, `processed_events`, is a global (non-tenant-scoped) idempotency ledger with no RLS policy.
+- **PostgreSQL**, three tenant-scoped tables with `FORCE ROW LEVEL SECURITY`, fail-closed on a missing tenant GUC, safe under PgBouncer-style transaction pooling. A fourth table, `processed_events`, is a global (non-tenant-scoped) idempotency ledger with no RLS policy; its schema is owned by platform-events' inbox (`inbox.ApplySchema`, applied by `RunMigrations` before `0001_init`, which only grants on it).
 - **Valkey**, cache-aside for the tenant-admin read snapshot backing GM-1/GM-3/GM-6 (`gm:mappings:{tenant}:local`, 120s TTL — GM-I1's JIT resolution deliberately never reads or populates this) and the Catalog Service's department list (`gm:departments`, 600s TTL).
 - **AWS SQS**: consumes `TenantMembershipsPurged` from `tenant-lifecycle-groupmap-q`. Its DLQ (`tenant-lifecycle-groupmap-q-dlq`, `maxReceiveCount=5`, 8-day retention) catches messages that fail repeatedly. The consumer also forwards permanent rejects there on first delivery, with a `DLQReason` attribute: a `data` payload that fails the embedded schema, a malformed envelope, a tenant mismatch, or a stale purge.
 - **Catalog Service**, HTTP, for GM-4 department validation only.
 
 ### Shared library dependencies
 
-Real private `github.com/BCBP-SOLUTIONS-FZC-LLC` Go modules: `platform-gincommon` (tenant identity/RBAC, the full HTTP observability bundle — panic recovery, request-id, OTel tracing, Prometheus `http_*` metrics, structured request logging — via `gincommon.ObservabilityMiddlewares`, tracing SDK bootstrap via `gincommon.InitTracing`, and the shared Zap-backed logger via `pkg/logger.NewLogger`, threaded through every layer of this service), `platform-pgcommon` (`ConfigFromEnv`/`NewPool` for DSN assembly and pool config, `RunInTx`/`WithGUCSet` — the only way any tenant-scoped query binds `app.tenant_id`, wrapped by `internal/adapter/outbound/postgres.withTenantTx` — per-query OTel spans/metrics via `Config.Tracer`, slow-query logging via `Config.Logger`, and `pkg/migrate.Runner` for this service's own embedded, in-process-at-startup schema migration), `platform-events` (SQS consumer framework — `pkg/events`, plus `events.Init` for its own consume-side Prometheus metrics; no outbox usage — this service publishes zero events). `go mod download` needs read access to that private org (see `.github/dependabot.yml.disabled` (Dependabot is currently disabled) and the Dockerfile's `go_private_token` build secret).
+Real private `github.com/BCBP-SOLUTIONS-FZC-LLC` Go modules, pinned in `go.mod` with no `replace` directives: `platform-gincommon` v1.5.0 (tenant identity/RBAC, the full HTTP observability bundle — panic recovery, request-id, OTel tracing, Prometheus `platform_http_*` metrics, structured request logging — via `gincommon.ObservabilityMiddlewares`, tracing SDK bootstrap via `gincommon.InitTracingWithConfig`, the shared metrics registerer and collector constructors, and the shared Zap-backed logger via `pkg/logger.NewLogger`, threaded through every layer of this service), `platform-pgcommon/v2` v2.0.0 (`ConfigFromEnv`/`NewPool` for DSN assembly and pool config, `RunInTx`/`RunInTxWithRetryOpts`/`WithGUCSet` — the only way any tenant-scoped query binds `app.tenant_id`, wrapped by `internal/adapter/outbound/postgres.withTenantTx` — per-query OTel spans via `Config.Tracer`, `platform_db_*` metrics via `pgmetrics.InitWithIdentity`, slow-query logging via `Config.Logger`, and `pkg/migrate.Runner` for this service's own embedded schema migration), `platform-events/v2` v2.0.0 (SQS consumer framework — `pkg/events`, the `DLQPublisher` that forwards permanent rejects, the `pkg/inbox` dedup ledger behind `processed_events`, plus `events.InitMetrics` for its own consume-side Prometheus metrics; no outbox usage — this service publishes zero events). `go mod download` needs read access to that private org (see the Dockerfile's `go_private_token` build secret; Dependabot is currently disabled, `.github/dependabot.yml.disabled`).
 
 ## Integrating with other services
 
@@ -236,10 +236,14 @@ Run `make help` for the full, current list. The most-used ones:
 ```bash
 make test-unit         # unit tests only, no Docker required
 make test              # unit + integration + rls, in parallel (requires Docker)
-make race               # all suites with -race (requires Docker)
+make test-e2e           # end-to-end HTTP-stack tests (requires Docker)
+make race               # all four suites with -race (requires Docker)
 make lint               # golangci-lint (via go tool)
-make ci                 # tidy + fmt-check + vet + lint + test-ci + build — mirrors CI
+make arch-lint          # go-arch-lint layer boundaries (.go-arch-lint.yml)
+make ci                 # tidy + fmt-check + vet + lint + arch-lint + test-ci + build — the core of CI, not all of it
 make swag                # regenerate docs/swagger/ from handler annotations
+make metrics-check       # metrics inventory vs registry mirror, and docs/observability/metric-registry.md freshness
+make metrics-inventory   # regenerate docs/observability/metric-registry.md (never hand-edit it)
 make docs-serve          # run the service and print every doc URL
 ```
 
@@ -363,7 +367,7 @@ docker compose exec floci aws --region us-east-1 sqs purge-queue \
 | Mappings still present after a successful-looking send | Wrong field names in `--message-body` (e.g. `event_id`/`event_type`/`occurred_at` instead of `id`/`type`/`tenant_id`/`time`) | `offboarding_consumer.go` validates `Type`/`ID`/`TenantID` up front and errors on a malformed envelope — check the container logs for the exact rejection |
 | `make run` logs SQS `connection refused` / `AWS.SimpleQueueService.NonExistentQueue` | floci not started or not yet healthy, or `.env` points at the wrong port | `docker compose ps floci` should be `healthy`; `.env`'s `AWS_ENDPOINT_URL`/`SQS_QUEUE_URL` must use host port `4568`. `make docker-down && make docker-up` re-runs `init-floci.sh` |
 | floci-ui shows "Not connected" or queues with empty attributes | `FLOCI_ENDPOINT` / `FLOCI_HOSTNAME` not set as in `docker-compose.yml` | Keep both compose env vars pointing at `floci` — see the comments on the `floci`/`floci-ui` services |
-| Redelivering the same `id` re-runs the cascade | It shouldn't — this is exactly what `processed_events` prevents | Check `IsProcessed`/`MarkProcessed` ordering wasn't bypassed; see `TestHandle_DuplicateEvent_SkipsCascade` |
+| Redelivering the same `id` re-runs the cascade | It shouldn't — this is exactly what `processed_events` prevents | Check the handler is still wrapped by `OffboardingConsumer.WithDedup` (platform-events `inbox.Handler`: `IsProcessed` before `Handle`, `MarkProcessed` only after it returns nil); a skipped duplicate counts in `platform_duplicate_messages_total`. See `TestHandle_DuplicateEvent_SkipsCascade` |
 
 ## Testing
 
@@ -375,7 +379,7 @@ docker compose exec floci aws --region us-east-1 sqs purge-queue \
 | E2E | `test/e2e/` | Yes | Full HTTP-stack request flows |
 
 ```bash
-make race         # unit + integration + rls with -race, in parallel
+make race         # unit + integration + rls + e2e with -race, in parallel
 make cover-func    # per-function coverage summary
 ```
 
@@ -389,7 +393,7 @@ make cover-func    # per-function coverage summary
 
 ### Coverage
 
-`.github/scripts/coverage-gate.sh` reads `go tool cover -func=coverage.out`'s total and fails below `COVERAGE_THRESHOLD` (default **95%**, matching the sibling `iam-org-membership` service's convention and not overridden in this repo's `validate-test.yml`). Coverage is measured over `./internal/...` (`COVER_PKG_LIST` in the Makefile, computed dynamically via `go list`), merged across the unit/integration/RLS suites via `scripts/merge_coverage.py`. The current merged total is **~95.2%**, above the enforced floor — unlike a sibling service whose own gate sits unmet against its actual coverage, this repo's `make test-ci` genuinely passes the gate rather than needing an explicit downward pin to match reality.
+`.github/scripts/coverage-gate.sh` reads `go tool cover -func=coverage.out`'s total and fails below `COVERAGE_THRESHOLD` (**98%**; `validate-test.yml` and `ci.yml` set `COVERAGE_THRESHOLD: '98'`). Coverage is measured over `./internal/...` (`COVER_PKG_LIST` in the Makefile, computed dynamically via `go list`), merged across the unit/integration/RLS suites via `scripts/merge_coverage.py`. The current merged total is **~99.8%**. Database error branches are covered by fault-injection integration tests (`test/integration/db_fault_test.go`), each in a throwaway database; what remains uncovered is an unreachable guard, two encode errors that cannot occur and the retry-exhausted deadlock branch.
 
 ## Environment variables
 
@@ -420,10 +424,16 @@ make cover-func    # per-function coverage summary
 | `VALKEY_ALLOW_NO_AUTH` | No | `false` | Production requires `VALKEY_PASSWORD` + `VALKEY_TLS=true`; set true only for a cache no other workload can reach |
 | `CONSUMER_CONCURRENCY` | No | `4` | SQS consumer goroutine concurrency, 1..64 (non-integer or out of range fails startup) |
 | `STALE_PURGE_OVERRIDE_EVENT_IDS` | No | — | Comma-separated `TenantMembershipsPurged` event UUIDs allowed through the 8-day stale-purge guard after an operator confirmed them (docs/runbooks.md); empty in normal operation, a malformed UUID fails startup |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | — | OTLP/gRPC trace export target (bare `host:port`, no scheme); metrics are scraped via Prometheus, not exported here |
+| `APP_NAME` | No | `group-mapping` | `service` label on every metric, OTel `service.name`, log service name. Must stay `group-mapping`: gincommon derives the `iam_group_mapping_` Tier 3 prefix from it and refuses to start otherwise |
+| `BUILD_VERSION` | No | the `-ldflags` stamp (`main.buildVersion`, `dev` if unset) | Build identity — the `version` label on `platform_build_info` only, and the OTel service version |
+| `APP_ENV` | No | — | Read by platform-gincommon only, for its OTLP TLS and sampling defaults (`dev`/`local` → plaintext, always-sample) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | `localhost:4317` | OTLP/gRPC trace export target (bare `host:port`, no scheme); tracing is always initialized, against this default when unset. Metrics are scraped via Prometheus, not exported here |
 | `OTEL_EXPORTER_OTLP_INSECURE` | No | `false` outside `APP_ENV=dev` | Set `true` for a plaintext (non-TLS) collector |
 | `OTEL_TRACES_SAMPLER_RATIO` | No | `0.1` outside `APP_ENV=dev` | Trace sampling ratio in `[0,1]`; the Helm chart also sets `0.1` (GM-I1 is on every login path) |
-| `ENVIRONMENT` | No | `production` | One of `dev`/`development`/`local`/`test`/`staging`/`production` — anything else fails startup. Gates the docs surface (anything other than `production` always enables it) and selects the logger's dev-console vs. production-JSON format (`dev`/`development`/`local` → console) |
+| `OTEL_TRACES_IGNORE_REMOTE_PARENT_SAMPLED` | No | `false` | Read by platform-gincommon. `false` honours an incoming `traceparent`'s sampled flag; `true` re-samples such spans so an outside caller cannot force 100% sampling (the chart sets `false`: every caller is a platform service) |
+| `LOG_LEVEL` | No | `debug` in dev, else `info` | Read by platform-gincommon's logger: `debug`/`info`/`warn`/`error` |
+| `LOG_SAMPLING` | No | `false` | Read by platform-gincommon's logger; `true` enables Zap sampling, which could drop audit lines |
+| `ENVIRONMENT` | No | `production` | One of `dev`/`development`/`local`/`test`/`staging`/`production` — anything else fails startup. Gates the docs surface (anything other than `production` always enables it) and selects the logger's dev-console vs. production-JSON format (`dev`/`development`/`local` → console). Normalized (`dev`/`test`/`staging`/`prod`) into the `environment` label on every metric. `production` also enables the production startup guards (§ Security) |
 | `DOCS_ENABLED` | No | `false` | Force-enable the docs surface in production |
 | `DOCS_AUTH_TOKEN` | No (required in production when `DOCS_ENABLED=true`) | — | In production, the docs surface requires `Authorization: Bearer <token>` (constant-time compare) |
 
@@ -437,25 +447,30 @@ See [`.env.example`](.env.example) for the full, current list with local-dev def
 - **`group_mapping_app`** (the runtime role) is `NOBYPASSRLS` and only ever granted `SELECT, INSERT, UPDATE, DELETE` — never `BYPASSRLS`, never DDL. Migration `0001_init` creates it `NOLOGIN` with no password (the login password is provisioned out of band; for docker-compose, `deploy/local/postgres-init/01-app-role.sql`), refuses to proceed if an existing role is `SUPERUSER` or `BYPASSRLS`, and revokes `CREATE` on schema `public` from `PUBLIC`.
 - **`member` cannot be assigned via a group mapping** — enforced at the domain layer before any DB call, so it can't be bypassed by a repository bug.
 - **GM-I1 is mTLS-only, on its own port** — no RBAC check in-process; the network boundary (service mesh / mTLS) is the control. It listens only on `INTERNAL_HTTP_PORT`, because the tenant-admin API trusts gateway identity headers: on a shared port, any caller allowed to reach GM-I1 could also reach `/api/v1` and forge `x-tenant-roles`.
-- **Startup guards:** always refuses an unknown `ENVIRONMENT`, an invalid boolean, and `PG_BOUNCER_MODE=false`; in production also refuses `DOCS_ENABLED=true` without `DOCS_AUTH_TOKEN`, and a `DATABASE_URL`/`PG_PASSWORD` still carrying the dev `group_mapping_app_dev_password`.
+- **Startup guards:** always refuses an unknown `ENVIRONMENT`, an invalid boolean, and `PG_BOUNCER_MODE=false`; in production also refuses `DOCS_ENABLED=true` without `DOCS_AUTH_TOKEN`, a Valkey without `VALKEY_PASSWORD` + `VALKEY_TLS=true` (unless `VALKEY_ALLOW_NO_AUTH=true`), and a `DATABASE_URL`/`PG_PASSWORD` still carrying the dev `group_mapping_app_dev_password`.
 - **Gateway / network (Helm):** the HTTPRoute requires `ingress.gateway.jwt.providers` (`claimToHeaders` for `x-user-id`/`x-tenant-id`/`x-tenant-roles`; Envoy strips client-supplied copies) unless `allowUnauthenticated`; NetworkPolicy admits GM-I1 callers only from the `networkPolicy.internalCallers` allowlist, and only to `service.internalPort` (render fails when empty unless `allowNoInternalCallers=true`); ingress/HTTPRoute paths must start with `/api/`; Istio `AuthorizationPolicy`/`PeerAuthentication` (`mesh.*`) — required under `strictProduction` unless `mesh.acknowledgeNoMesh=true`; app credentials only via `existingSecret` under `strictProduction`.
 - **Docs surface** carries CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` on every response, and is off by default in production.
-- **Dependency scanning**: `govulncheck` (`make vuln-check`), Trivy CVE scan in CI, a nightly re-scan (`scheduled-security.yml`: govulncheck + Trivy of the released and `main` images), Dependabot on the root module (including the private `platform-*` modules, via the `github-bcbp` registry credential).
+- **Dependency scanning**: `govulncheck` (`make vuln-check`), Trivy CVE scan in CI, a nightly re-scan (`scheduled-security.yml`: govulncheck + Trivy of the released and `main` images). Dependabot is currently disabled platform-wide; its config is kept as `.github/dependabot.yml.disabled`.
 
 ## Observability
 
 ### Metrics
 
-Metrics follow the Enterprise Platform Observability Standard. [`docs/observability.md`](docs/observability.md) explains how; the contract is [`deploy/monitoring/metrics-inventory.yaml`](deploy/monitoring/metrics-inventory.yaml), and `make metrics-check` gates it. Every series carries the required `domain="iam"`, `environment` and `service` labels, injected centrally.
+Metrics follow the Enterprise Platform Observability Standard. [`docs/observability/README.md`](docs/observability/README.md) explains how it is applied (tiers, identity labels, library metrics, CI enforcement, compatibility period, governance, SLOs, HPA); the contract is [`deploy/monitoring/metrics-inventory.yaml`](deploy/monitoring/metrics-inventory.yaml), and `make metrics-check` gates it. The per-metric reference, [`docs/observability/metric-registry.md`](docs/observability/metric-registry.md), is generated from the inventory by `make metrics-inventory` and never hand-edited.
 
-- **Tier 1 (`platform_*`, registry-canonical):** `platform_messages_{received,processed,failed}_total`, `platform_retry_total` and `platform_dlq_messages_total`, all `{queue}`, from the offboarding consumer.
-- **Tier 3 (`iam_group_mapping_`-prefixed, `internal/observability/metrics.go`):** `writes_total{mapping_type,result}`, `resolution_calls_total{result}`, `tenant_offboarding_cascade_total{result}`, `unknown_event_acknowledged_total{consumer,event_type}`, `cache_requests_total{key,result}`, and `cache_invalidation_failures_total` (a post-commit invalidation that failed after its retry). Plus the gauges `cache_hit_ratio{key}` (`gm:departments`/`gm:mappings`; not pre-initialized, so idle pods report no ratio) and `db_up` (the `/readyz` Postgres check, 1/0). `writes_total`/`resolution_calls_total` count a client-canceled request as `result="canceled"`, not `error`.
-- **Deprecated names still emitted:** the pre-standard `group_mapping_*` names are emitted in parallel until the sunset in the inventory. Nothing in this repo reads them.
-- **Library-owned passthrough metrics:** `platform_http_requests_total`/`platform_http_request_duration_seconds`/`platform_http_request_timeouts_total` (`platform-gincommon`), `platform_messages_*`/`platform_dependency_request_seconds`/`platform_duplicate_messages_total{consumer}` (`platform-events`, the last from its inbox dedup), and `platform_db_queries_total`/`_duration_seconds` (`platform-pgcommon`). No `outbox_*` collectors are populated here, since this service publishes zero events.
+**Identity labels.** Every series carries `domain="iam"`, `service` (`APP_NAME`, else `group-mapping`) and `environment` (`ENVIRONMENT` normalized to `dev`/`test`/`staging`/`prod`), injected once in `cmd/group-mapping/telemetry.go` (`gincommon.Config`, and the same identity passed to `events.InitMetrics`/`pgmetrics.InitWithIdentity`), never at a call site. `version` is only on `platform_build_info`, by design — join on it to break a query down by build. The Go runtime families (`go_*`, `process_*`, `promhttp_*`) carry none and are exempt. `cmd/group-mapping/metrics_contract_test.go` and `.github/scripts/check-metrics-standard.py` enforce this.
+
+- **Tier 1 (`platform_*`):** none emitted by the service itself; every `platform_*` family on `/metrics` comes from a shared library (below).
+- **Tier 2 (`iam_*`):** none adopted.
+- **Tier 3 (`iam_group_mapping_`-prefixed, `internal/observability/metrics.go`), nine metrics:** `writes_total{mapping_type,result}`, `resolution_calls_total{result}`, `tenant_offboarding_cascade_total{result}`, `unknown_event_acknowledged_total{consumer,event_type}`, `dead_lettered_messages_total{queue,event_type,reason}` (the last delivery before SQS's redrive, `reason="retries_exhausted"`, and each permanent reject forwarded to the DLQ under its own reason), `cache_requests_total{key,result}`, and `cache_invalidation_failures_total` (a post-commit invalidation that failed after its retry). Plus the gauges `cache_hit_ratio{key}` (`gm:departments`/`gm:mappings`; not pre-initialized, so idle pods report no ratio) and `db_up` (the `/readyz` Postgres check, 1/0). `writes_total`/`resolution_calls_total` count a client-canceled request as `result="canceled"`, not `error`.
+- **Library-owned metrics:** `platform_http_*` and `platform_build_info` (`platform-gincommon`); `platform_messages_*`, `platform_retry_total`, `platform_dlq_messages_total`, `platform_duplicate_messages_total{queue,event_type}` (from its inbox dedup) and `platform_dependency_request_seconds` (`platform-events`); `platform_db_*`, labelled `pool` (`platform-pgcommon`). `platform_outbox_*` is registered but never incremented, since this service publishes zero events.
+- **Compatibility period:** the legacy `group_mapping_*` metric twins are gone. Until the sunset (2026-12-31, proposed — governance must confirm it) the `group_mapping:*` recording-rule aliases and the HPA custom-metric alias `group_mapping_requests_per_second` remain for consumers outside this repo; CI fails once the sunset has passed. [`docs/observability/migration.md`](docs/observability/migration.md) maps every pre-standard name to its replacement and lists the sunset checklist.
+
+Every alert's `runbook_url` points at [`docs/observability/runbooks.md`](docs/observability/runbooks.md)`#<anchor>`. [`docs/runbooks.md`](docs/runbooks.md) keeps only operational procedures: deploy and rollback, startup refused, a stale `TenantMembershipsPurged` refused, accepted risks, backup and restore.
 
 ### Tracing and logs
 
-`gincommon.InitTracing` (`cmd/group-mapping/telemetry.go`), gated on `OTEL_EXPORTER_OTLP_ENDPOINT`, plus a `db.query` span per query via `pgcommon.Config.Tracer` (`observability.NewPgTracer`). Logs, metrics and traces all go through platform-gincommon: No production code imports OpenTelemetry, Prometheus, `log/slog` or Zap: `internal/observability` forwards to platform-gincommon v1.4.0's logging, tracing and metrics APIs, and golangci `depguard` enforces it. Structured Zap logs never carry a credential or GUC value — only identifiers (`trace_id`, `request_id`, `tenant_id`, `user_id`).
+`gincommon.InitTracingWithConfig` (`cmd/group-mapping/telemetry.go`), always initialized, exporting to `OTEL_EXPORTER_OTLP_ENDPOINT` (default `localhost:4317`), plus a `db.query` span per query via `pgcommon.Config.Tracer` (`observability.NewPgTracer`). Logs, metrics and traces all go through platform-gincommon: no production code imports OpenTelemetry, Prometheus, `log/slog`, Zap or `log`. `internal/observability` forwards to platform-gincommon's logging, tracing and metrics APIs, and golangci `depguard` (`observability-through-gincommon`) enforces it. Structured Zap logs never carry a credential or GUC value — only identifiers (`trace_id`, `request_id`, `tenant_id`, `user_id`).
 
 ## Deployment
 
@@ -467,7 +482,7 @@ Two-stage `Dockerfile`: `golang:1.26.6-bookworm` builder (base image pinned to a
 
 ### Helm chart
 
-`deploy/helm/group-mapping/` renders one `Deployment` and, deliberately, **no `CronJob`** — see [Background jobs you may observe](#6-background-jobs-you-may-observe) above. HPA: `minReplicas: 2` / `maxReplicas: 10`, CPU 70% (memory scaling opt-in, off by default; plus an optional RPS-based scaling metric, off by default). PDB `maxUnavailable: 1`. Preferred per-hostname anti-affinity plus zone/hostname topology spread (`ScheduleAnyway`). `image.digest` pins the image by digest. Resources: CPU `250m`/`1`, Memory `256Mi`/`512Mi`. `terminationGracePeriodSeconds: 80` (a 5s `preStop` sleep plus the shutdown sequence in `main.go`: HTTP + internal servers concurrently, 20s — longer than the 15s request timeout — then metrics, SQS consumer, DB pool). `startupProbe` budget is 60s before liveness/readiness take over.
+`deploy/helm/group-mapping/` renders one `Deployment` and, deliberately, **no `CronJob`** — see [Background jobs you may observe](#6-background-jobs-you-may-observe) above. HPA: `minReplicas: 2` / `maxReplicas: 10`, CPU 70% (memory scaling opt-in, off by default; plus an optional RPS-based scaling metric, `iam_group_mapping_requests_per_second` via `deploy/monitoring/prometheus-adapter-rule.yaml`, off by default). PDB `maxUnavailable: 1`. Preferred per-hostname anti-affinity plus zone/hostname topology spread (`ScheduleAnyway`). `image.digest` pins the image by digest. Resources: CPU `250m`/`1`, Memory `256Mi`/`512Mi`. `terminationGracePeriodSeconds: 80` (a 5s `preStop` sleep plus the shutdown sequence in `main.go`: HTTP + internal servers concurrently, 20s — longer than the 15s request timeout — then metrics, SQS consumer, DB pool). `startupProbe` budget is 60s before liveness/readiness take over.
 
 ### Migration safety
 
@@ -476,8 +491,8 @@ Migrations (`internal/adapter/outbound/postgres/migrations/0001_init`, the singl
 ## CI
 
 - **`validate-quality.yml`** — fmt/tidy/vet/lint/vuln/mod-verify.
-- **`validate-chart.yml`** — Helm lint/render, kubeconform, promtool, monitoring drift, runbook-anchor and `fail()`-guard checks (`.github/scripts/validate-chart.sh`, runnable locally). Every alert links to a section of [`docs/runbooks.md`](docs/runbooks.md).
-- **`validate-test.yml`** — race detector (unit · integration · rls) + coverage gate (**≥ 95%**, `.github/scripts/coverage-gate.sh`) + architecture lint (`go-arch-lint`) + Swagger staleness check (`make swag-check`) + end-to-end tests.
+- **`validate-chart.yml`** — Helm lint/render, kubeconform, promtool, monitoring drift, runbook-anchor and `fail()`-guard checks, plus the metrics standard (`check-metrics-standard.py`) and the `docs/observability/metric-registry.md` staleness check (`render-metric-registry.py --check`) (`.github/scripts/validate-chart.sh`, runnable locally; `make metrics-check` runs the two metrics checks alone). Every alert's `runbook_url` must resolve to a heading in [`docs/observability/runbooks.md`](docs/observability/runbooks.md). A docs-only change still runs the full pipeline when it touches `docs/observability/runbooks.md` or `docs/observability/metric-registry.md`.
+- **`validate-test.yml`** — race detector (unit · integration · rls) + coverage gate (**≥ 98%**, `.github/scripts/coverage-gate.sh`) + architecture lint (`go-arch-lint`) + Swagger staleness check (`make swag-check`) + end-to-end tests.
 - **`ci.yml`** — orchestrates the above on every push/PR, then on `main` pushes the image by digest, Trivy-scans that digest, and tags exactly the scanned digest.
 - **`release.yml`** — on a `v*` tag: validate → build binary (5 platforms) → Docker image (pushed by digest, Trivy-scanned, then tagged + CycloneDX SBOM + Cosign keyless signing + SLSA provenance; all actions SHA-pinned) → deploy-gate (digest-pinned Helm deploy with the migration Job; app and migration credentials only from pre-provisioned Secrets named by `vars.APP_EXISTING_SECRET`/`vars.MIGRATION_EXISTING_SECRET` or the overlay — no credential passes through the workflow; Prometheus 5xx check on non-probe `platform_http_requests_total` + auto-rollback, which fails on an unset `PROMETHEUS_URL` unless explicitly skipped via `skip_health_gate`/`ALLOW_SKIP_HEALTH_GATE`, and passes with a warning when there was no non-probe traffic) → promote (applies `X.Y.Z`/`X.Y`/`X`/`latest` only after deploy-gate; never overwrites an existing version tag) → GitHub Release publish. Validate jobs run with `secrets: inherit`.
 - **`scheduled-security.yml`** — nightly govulncheck + Trivy re-scan of the released (`latest`) and `main` images. See [VERSIONING.md](VERSIONING.md) for the full tagging procedure.
@@ -503,7 +518,7 @@ make run             # run against the local stack, sourcing .env (migrations ru
 | `valkey` | `valkey/valkey:7-alpine` | `6379` | Advisory cache |
 | `floci` | `floci/floci:2.1.0-compat` | `4568 → 4566` | AWS emulator — only SQS is provisioned (`init-floci.sh`); no SNS/Glue, since this service publishes zero events |
 | `floci-ui` | `floci/floci-ui:0.5.0` | `4501 → 4500` | Web console for `floci` — http://localhost:4501 |
-| `group-mapping` | built from local `Dockerfile` | `8080` (HTTP), `9090` (metrics) | The service itself, only via `make compose-up`, not `make docker-up` |
+| `group-mapping` | built from local `Dockerfile` | `8080` (HTTP), `8081` (internal, GM-I1), `9090` (metrics) | The service itself, only via `make compose-up`, not `make docker-up` |
 
 To run the whole stack containerized, including the service itself:
 
@@ -573,6 +588,12 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, extending the serv
 | [`.claude/development-guide.md`](.claude/development-guide.md) | Design decisions, extending, workflow, troubleshooting, error codes |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Detailed architecture narrative with diagrams |
 | [`docs/lld/iam-lld-group-mapping-jit-config-service.md`](docs/lld/iam-lld-group-mapping-jit-config-service.md) | Full LLD — §16 open-question register, §17 error taxonomy, §19 migration strategy |
+| [`docs/observability/README.md`](docs/observability/README.md) | How the Enterprise Platform Observability Standard is applied: tiers, identity labels, library metrics, CI enforcement, compatibility period, governance, SLOs, HPA |
+| [`docs/observability/metric-registry.md`](docs/observability/metric-registry.md) | Every metric, label, recording rule and alert — generated by `make metrics-inventory` from the inventory, registry mirror and rules, never hand-edited |
+| [`docs/observability/migration.md`](docs/observability/migration.md) | Pre-standard metric names → replacements, deprecated aliases, sunset checklist |
+| [`docs/observability/runbooks.md`](docs/observability/runbooks.md) | One runbook per alert (the target of every `runbook_url`) |
+| [`docs/runbooks.md`](docs/runbooks.md) | Operational procedures: deploy/rollback, startup refused, stale purge refused, accepted risks, backup/restore |
+| [`deploy/monitoring/metrics-inventory.yaml`](deploy/monitoring/metrics-inventory.yaml) | The metrics contract CI checks against the registry mirror (`metrics-registry.yaml`) |
 | [`VERSIONING.md`](VERSIONING.md) | SemVer scope, release process, compatibility matrix |
 | [`docs/architecture/`](docs/architecture/README.md) | Mermaid diagram sources |
 

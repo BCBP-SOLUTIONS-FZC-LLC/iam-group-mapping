@@ -16,7 +16,7 @@
 #   5. drift check: deploy/monitoring/*.yml == the PrometheusRule rendered
 #      with the production values (the flat copies carry production's
 #      autoscaling.minReplicas), and every alert's runbook_url anchor exists
-#      in docs/runbooks.md; GM-I1 port isolation (Deployment/Service/
+#      in docs/observability/runbooks.md; GM-I1 port isolation (Deployment/Service/
 #      NetworkPolicy/AuthorizationPolicy) asserted on all three renders
 #   6. the chart's fail() guards still fire (each render MUST fail) —
 #      including REPLACE_ME on the raw values-production.yaml and every
@@ -181,11 +181,13 @@ echo "── observability standard"
 # Runs on the flat rule files, which the drift check above just proved equal
 # to the chart's.
 python3 .github/scripts/check-metrics-standard.py
+# docs/observability/metric-registry.md is generated from the same files.
+python3 .github/scripts/render-metric-registry.py --check
 
 echo "── runbook anchors"
 # Every alert must carry runbook_url = <base>#<anchor>, and <anchor> must be
-# the GitHub-generated id of a heading in docs/runbooks.md.
-python3 - "$OUT/rules.yaml" docs/runbooks.md <<'EOF'
+# the GitHub-generated id of a heading in docs/observability/runbooks.md.
+python3 - "$OUT/rules.yaml" docs/observability/runbooks.md <<'EOF'
 import re, sys, yaml
 def anchor(h):
     # GitHub: lower-case, drop punctuation except "-"/"_", spaces -> "-".
@@ -201,10 +203,10 @@ for g in yaml.safe_load(open(sys.argv[1]))["groups"]:
         if not frag or frag not in headings:
             bad.append("%s -> %r" % (r["alert"], url))
 if bad:
-    print("::error title=Runbook anchors::alerts whose runbook_url has no heading in docs/runbooks.md:")
+    print("::error title=Runbook anchors::alerts whose runbook_url has no heading in docs/observability/runbooks.md:")
     print("\n".join(bad))
     sys.exit(1)
-print("every alert's runbook_url resolves to a docs/runbooks.md heading")
+print("every alert's runbook_url resolves to a docs/observability/runbooks.md heading")
 EOF
 
 echo "── fail() guards"
