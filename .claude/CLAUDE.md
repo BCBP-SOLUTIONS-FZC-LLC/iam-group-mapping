@@ -171,7 +171,7 @@ iam-group-mapping/
 │   └── iam/                           # reference IAM policy — SQS consume-only on tenant-lifecycle-groupmap-q (optional CMK kms:Decrypt); queue-policy.json — the queue resource policy: only Core's SNS topic may send, only this role (+ break-glass) may consume
 ├── test/
 │   ├── rls/                           # RLS policy enforcement via testcontainers; repository_path_test.go drives the real withTenantTx path + DELETE policy
-│   ├── integration/                   # cross-layer (Postgres + Valkey via testcontainers); hardening_test.go covers lock serialization, case-insensitive unique indexes, 409 mapping, lock_timeout, cache fence; readiness_fixes_test.go covers closed-pool 503, non-ASCII case folding, BYPASSRLS-role refusal
+│   ├── integration/                   # cross-layer (Postgres + Valkey via testcontainers, floci for SQS); hardening_test.go covers lock serialization, case-insensitive unique indexes, 409 mapping, lock_timeout, cache fence; readiness_fixes_test.go covers closed-pool 503, non-ASCII case folding, BYPASSRLS-role refusal; db_fault_test.go injects DB faults in throwaway databases; consumer_{floci,dlq_floci,queue_depth_floci}_test.go run the real consumer options against SQS (Glue decode, DLQ forwarding, platform_queue_depth/platform_dlq_depth)
 │   ├── e2e/                           # full HTTP-stack request flows
 │   └── testutil/                      # postgres.go, valkey.go — shared testcontainers helpers
 ├── .github/workflows/                 # ci.yml, release.yml (validate → build → docker → deploy-gate → promote → release), validate-*.yml, changelog-check.yml, scheduled-security.yml (nightly govulncheck + Trivy)

@@ -204,6 +204,11 @@ everything to date lives here under `[Unreleased]`.
 - `preStop` lifecycle hook in the Helm `deployment.yaml`.
 
 ### Changed
+- Docs aligned with the queue-depth change: README, ARCHITECTURE (including
+  the observability diagram and its `.mmd` source), the LLD (rev 2.26) and
+  `.claude/*`. They cover the two gauges, the DLQ `GetQueueAttributes` grant,
+  the floci and fault-injection integration tests, and a troubleshooting
+  entry for a stale `APP_NAME` in a local `.env`.
 - Coverage gate raised from 95% to 98%. Merged coverage is now 99.8%, up
   from 95.3%.
   - New unit tests cover the service, HTTP guards, consumer, observability,

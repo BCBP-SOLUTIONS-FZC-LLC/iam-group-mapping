@@ -121,7 +121,7 @@ GET gm:mappings:{tenant}:local
 
 **Spec:** `api/asyncapi.yaml` (AsyncAPI 3.0.0), title "Group Mapping & JIT Config Service — Events". Source of truth for the channel binding, message schema, and DLQ/retry semantics. The spec is compiled into the binary via `//go:embed` (`api/embed.go`) — **not** read from disk at runtime; `GET /asyncapi`/`GET /asyncapi.yaml` both serve `api.AsyncAPISpec` directly. `api/embed.go` is the single embed point — a prior hand-synced duplicate copy under the HTTP adapter package was retired (see CHANGELOG); do not reintroduce a second copy.
 
-**Server:** `tenantLifecycleQueue` — SQS, security scheme `iamRole` (IRSA). The grants are `sqs:ReceiveMessage`/`DeleteMessage`/`ChangeMessageVisibility`/`GetQueueAttributes` on this queue, and `sqs:GetQueueUrl`/`SendMessage` on its DLQ, for forwarding permanent rejects (`deploy/iam/policy.json`). There are no Glue Schema Registry permissions: this service has no Glue client dependency at all.
+**Server:** `tenantLifecycleQueue` — SQS, security scheme `iamRole` (IRSA). The grants are `sqs:ReceiveMessage`/`DeleteMessage`/`ChangeMessageVisibility`/`GetQueueAttributes` on this queue, and `sqs:GetQueueAttributes`/`GetQueueUrl`/`SendMessage` on its DLQ — the backlog read feeds `platform_dlq_depth` (`SQS_QUEUE_DEPTH_INTERVAL`), the send forwards permanent rejects, malformed bodies and last deliveries (`deploy/iam/policy.json`). There are no Glue Schema Registry permissions: this service has no Glue client dependency at all.
 
 **Channel `tenant-lifecycle-groupmap-q`:** one message, `TenantMembershipsPurged`. `bindings.sqs` declares `queue.name`, `fifoQueue: false`, `deadLetterQueue.name: tenant-lifecycle-groupmap-q-dlq`, `maxReceiveCount: 5`, `retentionPeriodSeconds: 691200`.
 
