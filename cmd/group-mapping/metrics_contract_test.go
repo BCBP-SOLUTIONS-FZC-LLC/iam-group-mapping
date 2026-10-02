@@ -88,6 +88,12 @@ func metricType(mf *dto.MetricFamily) string {
 const contractEnvironment = "production"
 
 func TestMain(m *testing.M) {
+	// The identity must not depend on the developer's environment: the
+	// Makefile exports APP_NAME from .env, and a stale value there (for
+	// example the pre-standard group-mapping-jit-config) changes the
+	// service name and so the Tier 3 prefix gincommon enforces. Test the
+	// built-in name, which is what the chart and .env.example set.
+	_ = os.Unsetenv("APP_NAME")
 	_ = gincommon.ObservabilityMiddlewares(gincommonConfig(nil, contractEnvironment))
 	os.Exit(m.Run())
 }

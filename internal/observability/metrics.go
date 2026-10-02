@@ -95,16 +95,24 @@ func MetricsEnvironment(environment string) string {
 	return metricsEnv
 }
 
+// TestBuildVersion is the version InitForTest identifies the process with.
+// A test that also builds a router (NewRouter calls ObservabilityMiddlewares
+// again) must pass this version, or gincommon panics on the mismatch.
+const TestBuildVersion = "test"
+
 // InitForTest initializes gincommon's process-wide metrics identity (domain
-// iam, environment test) if nothing has yet: gincommon.NewCounterVec refuses
-// to build a collector before it. Tests that call NewMetricsOn use it; run()
-// initializes the identity through setupTelemetry instead. The first
-// initialization in a process wins.
+// iam, environment test, version TestBuildVersion) if nothing has yet:
+// gincommon.NewCounterVec refuses to build a collector before it. Tests that
+// call NewMetricsOn use it; run() initializes the identity through
+// setupTelemetry instead. The first initialization in a process wins. The
+// version is explicit because an empty one makes gincommon read
+// BUILD_VERSION, which the Makefile exports from git describe.
 func InitForTest() {
 	_ = gincommon.ObservabilityMiddlewares(gincommon.Config{
-		ServiceName: ServiceName,
-		Domain:      Domain,
-		Environment: MetricsEnvironment("test"),
+		ServiceName:  ServiceName,
+		BuildVersion: TestBuildVersion,
+		Domain:       Domain,
+		Environment:  MetricsEnvironment("test"),
 	})
 }
 
