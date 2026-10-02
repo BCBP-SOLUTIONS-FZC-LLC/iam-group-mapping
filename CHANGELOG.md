@@ -14,6 +14,17 @@ This service has never been deployed and no version has ever been tagged —
 everything to date lives here under `[Unreleased]`.
 
 ### Added
+- Queue backlog metrics from platform-events (`events.WithQueueDepthMetrics`,
+  `SQS_QUEUE_DEPTH_INTERVAL`, default 60s; `0s` disables):
+  `platform_queue_depth{queue}` and `platform_dlq_depth{queue}`. They are on
+  a new "Queue backlog" dashboard panel and in the backlog runbooks.
+  - They are registry-proposed, so they are not alerted on: the backlog
+    alerts stay on CloudWatch until ratification.
+  - IAM: the new `SampleTenantLifecycleDLQDepth` statement grants
+    `sqs:GetQueueAttributes` on the DLQ.
+- `internal/adapter/inbound/http` tests clear `APP_NAME` in `TestMain`, so a
+  stale value in a developer's `.env` (which the Makefile exports) no longer
+  breaks `make test-ci`.
 - `make metrics-lint` (`.github/scripts/metricslint.sh`, run by
   `validate-quality.yml`) runs platform-gincommon's `metricslint`, as
   iam-org-membership does. `check` validates the production `/metrics`

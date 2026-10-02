@@ -48,7 +48,8 @@ resource "aws_iam_role" "group_mapping_jit_config" {
 # One SQS inbound queue plus its DLQ. The pod consumes the source queue,
 # reads its RedrivePolicy (sqs:GetQueueAttributes) and forwards permanent
 # rejects to the DLQ (sqs:GetQueueUrl + sqs:SendMessage, platform-events'
-# DLQPublisher). group-mapping-jit-config publishes zero events, so there is
+# DLQPublisher). sqs:GetQueueAttributes on both queues also feeds
+# platform-events' queue-depth sampler (SQS_QUEUE_DEPTH_INTERVAL). group-mapping-jit-config publishes zero events, so there is
 # no SNS topic, and there is no Glue Schema Registry or S3 usage.
 # KMS: only when the queues are SSE-KMS with a customer-managed key (see
 # README "Queue encryption"). Then kms:Decrypt (receive) and

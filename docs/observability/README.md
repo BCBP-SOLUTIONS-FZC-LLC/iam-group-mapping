@@ -215,7 +215,7 @@ Not adopted. Each needs registry ratification before any service emits it:
 
 | Proposed metric | Would replace here | Status |
 |---|---|---|
-| `platform_queue_depth{queue}` / `platform_dlq_depth{queue}` | CloudWatch `aws_sqs_approximate_number_of_messages_visible_*` (`GroupMappingOffboardingDLQGrowing`) | Registry-proposed |
+| `platform_queue_depth{queue}` / `platform_dlq_depth{queue}` | CloudWatch `aws_sqs_approximate_*` behind `GroupMappingOffboardingQueueStalled` / `GroupMappingOffboardingDLQGrowing` (and `GroupMappingSQSCloudWatchMetricsAbsent`) | Registry-proposed. **Emitted** since `SQS_QUEUE_DEPTH_INTERVAL` (platform-events `WithQueueDepthMetrics`) and graphed on the dashboards; the alerts move to them once governance ratifies the metrics |
 | `platform_dependency_request_seconds{dependency,operation}` for HTTP clients | Catalog Service calls (no metric today) | Registry-proposed |
 | An IAM domain metric for group-to-role resolution (for example `iam_group_resolution_total{outcome}`) | `iam_group_mapping_resolution_calls_total` | New; only if another IAM service resolves groups with identical semantics |
 

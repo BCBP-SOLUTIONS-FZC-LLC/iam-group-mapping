@@ -356,6 +356,10 @@ func TestOptions_DLQForwardingAndTimeouts(t *testing.T) {
 	if full-base != 4 {
 		t.Fatalf("Options added %d options for DLQ + 3 timeouts, want 4", full-base)
 	}
+	withDepth := len(consumer.Options(consumer.Settings{Concurrency: 1, QueueDepthInterval: time.Minute}, nopLogger{}, nil))
+	if withDepth-base != 1 {
+		t.Fatalf("a queue-depth interval added %d options, want 1 (WithQueueDepthMetrics)", withDepth-base)
+	}
 }
 
 // Handle's own errors classify through any wrapping.

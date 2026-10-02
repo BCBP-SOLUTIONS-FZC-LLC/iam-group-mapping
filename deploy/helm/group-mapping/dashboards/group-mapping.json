@@ -1049,6 +1049,69 @@
       ]
     },
     {
+      "id": 25,
+      "type": "timeseries",
+      "title": "Queue backlog (platform_queue_depth / platform_dlq_depth — proposed)",
+      "description": "Messages waiting on tenant-lifecycle-groupmap-q and on its RedrivePolicy DLQ (SQS ApproximateNumberOfMessages), sampled by platform-events every SQS_QUEUE_DEPTH_INTERVAL (WithQueueDepthMetrics). Every replica samples the same queue, so max, not sum. Registry-proposed: graphed only. GroupMappingOffboardingQueueStalled and GroupMappingOffboardingDLQGrowing still alert on the CloudWatch (aws_sqs_*) series until ratification.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 67
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (queue) (platform_queue_depth{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"})",
+          "legendFormat": "queue {{queue}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "max by (queue) (platform_dlq_depth{job=\"$job\", namespace=\"$namespace\", domain=\"$domain\", service=\"$service\", environment=\"$environment\"})",
+          "legendFormat": "DLQ of {{queue}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        }
+      ]
+    },
+    {
       "id": 18,
       "type": "row",
       "title": "Postgres (platform-pgcommon)",
@@ -1057,7 +1120,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 67
+        "y": 75
       },
       "panels": []
     },
@@ -1074,7 +1137,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 68
+        "y": 76
       },
       "fieldConfig": {
         "defaults": {
@@ -1146,7 +1209,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 68
+        "y": 76
       },
       "fieldConfig": {
         "defaults": {
@@ -1209,7 +1272,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 76
+        "y": 84
       },
       "fieldConfig": {
         "defaults": {
@@ -1263,7 +1326,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 76
+        "y": 84
       },
       "fieldConfig": {
         "defaults": {
@@ -1335,7 +1398,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 84
+        "y": 92
       },
       "fieldConfig": {
         "defaults": {

@@ -736,6 +736,12 @@ aws cloudwatch get-metric-statistics --region $REGION --namespace AWS/SQS \
 kubectl logs -n $NS -l app.kubernetes.io/name=group-mapping --prefix --max-log-requests=20 --since=30m | grep -iE 'sqs|offboarding'
 ```
 
+The service's own scrape has the backlog too, sampled by platform-events every
+`SQS_QUEUE_DEPTH_INTERVAL` (dashboard panel "Queue backlog"; registry-proposed,
+so it is a cross-check, not the alert source):
+`max by (queue) (platform_queue_depth{job="group-mapping"})`. A flat, non-zero
+value here while the pods are up means the consumer is not draining.
+
 Cross-check [GroupMappingSQSReceiveErrors](#groupmappingsqsreceiveerrors) and
 [GroupMappingOffboardingCascadeFailing](#groupmappingoffboardingcascadefailing).
 
@@ -747,7 +753,9 @@ Cross-check [GroupMappingSQSReceiveErrors](#groupmappingsqsreceiveerrors) and
 
 **Meaning:** `tenant-lifecycle-groupmap-q-dlq` has had visible messages for 5
 minutes (from the CloudWatch exporter). Each message is a purge that has **not**
-been applied.
+been applied. The same backlog is on the service's own scrape as
+`max by (queue) (platform_dlq_depth{job="group-mapping"})`, where `queue` is the
+source queue's name (registry-proposed: a cross-check, not the alert source).
 
 **Likely causes:** see
 [GroupMappingPurgeMessageDeadLettered](#groupmappingpurgemessagedeadlettered),

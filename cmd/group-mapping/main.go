@@ -288,11 +288,12 @@ func run() error {
 		WaitSeconds: 20,
 		Logger:      logger,
 	}, handler, consumeradapter.Options(consumeradapter.Settings{
-		Concurrency:       cfg.ConsumerConcurrency,
-		VisibilityTimeout: cfg.SQSVisibilityTimeout,
-		HandlerTimeout:    cfg.SQSHandlerTimeout,
-		DrainTimeout:      cfg.SQSDrainTimeout,
-		DLQ:               dlqPublisher,
+		Concurrency:        cfg.ConsumerConcurrency,
+		VisibilityTimeout:  cfg.SQSVisibilityTimeout,
+		QueueDepthInterval: cfg.SQSQueueDepthInterval,
+		HandlerTimeout:     cfg.SQSHandlerTimeout,
+		DrainTimeout:       cfg.SQSDrainTimeout,
+		DLQ:                dlqPublisher,
 	}, logger, metrics)...,
 	)
 	if err != nil {

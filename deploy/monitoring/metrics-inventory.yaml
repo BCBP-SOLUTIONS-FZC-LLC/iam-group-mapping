@@ -170,6 +170,11 @@ metrics:
   - {name: platform_message_processing_duration_seconds, tier: library, owner: platform-events, type: histogram, labels: [queue, event_type], status: library, registry_status: proposed}
   - {name: platform_message_timeouts_total, tier: library, owner: platform-events, type: counter, labels: [queue, event_type, operation], status: library, registry_status: proposed}
   - {name: platform_messages_in_flight, tier: library, owner: platform-events, type: gauge, labels: [queue], status: library, registry_status: proposed}
+  # WithQueueDepthMetrics (SQS_QUEUE_DEPTH_INTERVAL): queue is the SOURCE
+  # queue's name on both. Proposed, so graphed only — the backlog alerts
+  # stay on CloudWatch (aws_sqs_*) until governance ratifies them.
+  - {name: platform_queue_depth, tier: library, owner: platform-events, type: gauge, labels: [queue], status: library, registry_status: proposed}
+  - {name: platform_dlq_depth, tier: library, owner: platform-events, type: gauge, labels: [queue], status: library, registry_status: proposed}
   - {name: platform_event_propagation_seconds, tier: library, owner: platform-events, type: histogram, labels: [queue, event_type], status: library, registry_status: proposed}
   - {name: platform_dependency_request_seconds, tier: library, owner: platform-events, type: histogram, labels: [dependency, operation, outcome], status: library, registry_status: proposed, label_values: {outcome: [success, error]}}
   - {name: platform_telemetry_label_overflow_total, tier: library, owner: platform-events, type: counter, labels: [label], status: library, registry_status: proposed}

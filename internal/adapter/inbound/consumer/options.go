@@ -33,6 +33,12 @@ type Settings struct {
 	HandlerTimeout time.Duration
 	// DrainTimeout is how long Stop waits for in-flight messages.
 	DrainTimeout time.Duration
+	// QueueDepthInterval enables events.WithQueueDepthMetrics: platform-events
+	// samples the queue's and its RedrivePolicy DLQ's backlog into
+	// platform_queue_depth / platform_dlq_depth at this interval (minimum
+	// 10s). Both gauges are registry-proposed, so they are graphed, not
+	// alerted on; the backlog alerts stay on CloudWatch until ratification.
+	QueueDepthInterval time.Duration
 	// DLQ enables events.WithDLQForwarding: a body that is not a valid
 	// envelope, and the last delivery of a message that kept failing, are
 	// forwarded (raw body and attributes) to the queue's RedrivePolicy DLQ
@@ -77,6 +83,9 @@ func Options(s Settings, logger port.Logger, metrics *observability.Metrics) []e
 	}
 	if s.DrainTimeout > 0 {
 		opts = append(opts, events.WithDrainTimeout(s.DrainTimeout))
+	}
+	if s.QueueDepthInterval > 0 {
+		opts = append(opts, events.WithQueueDepthMetrics(s.QueueDepthInterval))
 	}
 	return opts
 }

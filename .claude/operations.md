@@ -92,6 +92,7 @@ The libraries own these names; renaming one is an upstream change.
 | `AWS_REGION` | `AWS_DEFAULT_REGION`, else `us-east-1` | Region for the SQS client |
 | `AWS_ENDPOINT_URL` | `""` | SQS endpoint override (floci locally), passed to both `events.SQSConfig` and `events.DLQConfig`; unset in real environments |
 | `SQS_VISIBILITY_TIMEOUT` | `60s` | Must equal the queue's own `VisibilityTimeout`; 1s..12h. platform-events extends visibility while a message is still being processed |
+| `SQS_QUEUE_DEPTH_INTERVAL` | `60s` | platform-events' backlog sampler (`WithQueueDepthMetrics` → `platform_queue_depth` / `platform_dlq_depth`, proposed, graphed only); `0s` disables, else ≥ `10s` |
 | `SQS_HANDLER_TIMEOUT` / `SQS_DRAIN_TIMEOUT` | `30s` / `35s` | Per-message processing bound / how long `Stop` waits for in-flight messages; must be positive, and `SQS_DRAIN_TIMEOUT` ≥ `SQS_HANDLER_TIMEOUT` (startup fails otherwise) |
 | `CONSUMER_CONCURRENCY` | `4` | `events.WithConcurrency` for the SQS consumer; must be 1..64 (each worker holds a pool connection while its cascade runs) — out of range or non-integer fails startup |
 | `WRITE_CONCURRENCY` | `4` | Concurrent tenant-admin writes per process (1..64) — `GroupMappingService.SetWriteConcurrency`; waiters hold no DB connection, so writes can't exhaust the pool GM-I1 needs |
