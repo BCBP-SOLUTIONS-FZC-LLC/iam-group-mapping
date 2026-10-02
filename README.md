@@ -424,6 +424,7 @@ make cover-func    # per-function coverage summary
 | `VALKEY_ALLOW_NO_AUTH` | No | `false` | Production requires `VALKEY_PASSWORD` + `VALKEY_TLS=true`; set true only for a cache no other workload can reach |
 | `CONSUMER_CONCURRENCY` | No | `4` | SQS consumer goroutine concurrency, 1..64 (non-integer or out of range fails startup) |
 | `SQS_VISIBILITY_TIMEOUT` | No | `60s` | Must equal the queue's own VisibilityTimeout (1s..12h); the consumer extends visibility while a message is still processing |
+| `SQS_QUEUE_DEPTH_INTERVAL` | No | `60s` | How often platform-events samples the queue's and DLQ's backlog into `platform_queue_depth` / `platform_dlq_depth` (`WithQueueDepthMetrics`); `0s` disables, otherwise ≥ `10s` (startup fails below). Needs `sqs:GetQueueAttributes` on the DLQ (`deploy/iam`) |
 | `SQS_HANDLER_TIMEOUT` / `SQS_DRAIN_TIMEOUT` | No | `30s` / `35s` | Bound on one message's processing / how long shutdown waits for in-flight messages. Must be positive, and `SQS_DRAIN_TIMEOUT` ≥ `SQS_HANDLER_TIMEOUT` (startup fails otherwise) |
 | `STALE_PURGE_OVERRIDE_EVENT_IDS` | No | — | Comma-separated `TenantMembershipsPurged` event UUIDs allowed through the 8-day stale-purge guard after an operator confirmed them (docs/runbooks.md); empty in normal operation, a malformed UUID fails startup |
 | `APP_NAME` | No | `group-mapping` | `service` label on every metric, OTel `service.name`, log service name. Must stay `group-mapping`: gincommon derives the `iam_group_mapping_` Tier 3 prefix from it and refuses to start otherwise |

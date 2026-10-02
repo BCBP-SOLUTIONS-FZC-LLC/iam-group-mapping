@@ -64,6 +64,8 @@ Emitted by the shared libraries on this service's `/metrics` under the same iden
 | `platform_message_processing_duration_seconds` | platform-events | histogram | proposed | `queue`, `event_type` |
 | `platform_message_timeouts_total` | platform-events | counter | proposed | `queue`, `event_type`, `operation` |
 | `platform_messages_in_flight` | platform-events | gauge | proposed | `queue` |
+| `platform_queue_depth` | platform-events | gauge | proposed | `queue` |
+| `platform_dlq_depth` | platform-events | gauge | proposed | `queue` |
 | `platform_event_propagation_seconds` | platform-events | histogram | proposed | `queue`, `event_type` |
 | `platform_dependency_request_seconds` | platform-events | histogram | proposed | `dependency`, `operation`, `outcome`<br>`outcome` ∈ `success`, `error` |
 | `platform_telemetry_label_overflow_total` | platform-events | counter | proposed | `label` |

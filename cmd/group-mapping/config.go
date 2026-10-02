@@ -27,10 +27,12 @@ const devAppRolePassword = "group_mapping_app_dev_password"
 // the 5s statement timeout) and below the visibility timeout. The drain is
 // the shutdown budget terminationGracePeriodSeconds is sized for.
 const (
-	defaultSQSVisibilityTimeout = 60 * time.Second
-	maxSQSVisibilityTimeout     = 12 * time.Hour
-	defaultSQSHandlerTimeout    = 30 * time.Second
-	defaultSQSDrainTimeout      = 35 * time.Second
+	defaultSQSVisibilityTimeout  = 60 * time.Second
+	maxSQSVisibilityTimeout      = 12 * time.Hour
+	defaultSQSHandlerTimeout     = 30 * time.Second
+	defaultSQSDrainTimeout       = 35 * time.Second
+	defaultSQSQueueDepthInterval = 60 * time.Second
+	minSQSQueueDepthInterval     = 10 * time.Second
 )
 
 // maxConsumerConcurrency bounds CONSUMER_CONCURRENCY: each worker holds a
@@ -82,6 +84,9 @@ type config struct {
 	SQSVisibilityTimeout time.Duration
 	SQSHandlerTimeout    time.Duration
 	SQSDrainTimeout      time.Duration
+	// SQSQueueDepthInterval is how often platform-events samples the queue
+	// and DLQ backlog (platform_queue_depth / platform_dlq_depth); 0 disables.
+	SQSQueueDepthInterval time.Duration
 
 	// WriteConcurrency (WRITE_CONCURRENCY, default 4) bounds concurrent
 	// tenant-admin writes per process so they can never occupy the whole
@@ -195,6 +200,13 @@ func loadConfig() (config, error) {
 	} else if cfg.SQSHandlerTimeout > 0 && cfg.SQSDrainTimeout < cfg.SQSHandlerTimeout {
 		// A shorter drain would cancel in-flight cascades on every shutdown.
 		errs = append(errs, fmt.Errorf("SQS_DRAIN_TIMEOUT (%s) must be at least SQS_HANDLER_TIMEOUT (%s)", cfg.SQSDrainTimeout, cfg.SQSHandlerTimeout))
+	}
+	// platform-events would silently raise an interval below 10s to 10s;
+	// refuse it instead so the configured value is the one that runs.
+	if cfg.SQSQueueDepthInterval, err = getEnvDuration("SQS_QUEUE_DEPTH_INTERVAL", defaultSQSQueueDepthInterval); err != nil {
+		errs = append(errs, err)
+	} else if cfg.SQSQueueDepthInterval != 0 && cfg.SQSQueueDepthInterval < minSQSQueueDepthInterval {
+		errs = append(errs, fmt.Errorf("SQS_QUEUE_DEPTH_INTERVAL must be 0 (disabled) or at least %s, got %s", minSQSQueueDepthInterval, cfg.SQSQueueDepthInterval))
 	}
 
 	// Migrations take a session-scoped advisory lock, which does not survive
