@@ -7,7 +7,7 @@ import (
 	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
 )
 
-// Tracing is platform-gincommon's: gincommon.InitTracing
+// Tracing is platform-gincommon's: gincommon.InitTracingWithConfig
 // (cmd/group-mapping/telemetry.go) installs the TracerProvider, OTLP
 // exporter and W3C propagator, and these names forward to gincommon's
 // public tracing API. Nothing in this service imports OpenTelemetry

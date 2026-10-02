@@ -14,6 +14,17 @@ This service has never been deployed and no version has ever been tagged —
 everything to date lives here under `[Unreleased]`.
 
 ### Added
+- Queue backlog metrics from platform-events (`events.WithQueueDepthMetrics`,
+  `SQS_QUEUE_DEPTH_INTERVAL`, default 60s; `0s` disables):
+  `platform_queue_depth{queue}` and `platform_dlq_depth{queue}`. They are on
+  a new "Queue backlog" dashboard panel and in the backlog runbooks.
+  - They are registry-proposed, so they are not alerted on: the backlog
+    alerts stay on CloudWatch until ratification.
+  - IAM: the new `SampleTenantLifecycleDLQDepth` statement grants
+    `sqs:GetQueueAttributes` on the DLQ.
+- `internal/adapter/inbound/http` tests clear `APP_NAME` in `TestMain`, so a
+  stale value in a developer's `.env` (which the Makefile exports) no longer
+  breaks `make test-ci`.
 - `make metrics-lint` (`.github/scripts/metricslint.sh`, run by
   `validate-quality.yml`) runs platform-gincommon's `metricslint`, as
   iam-org-membership does. `check` validates the production `/metrics`
@@ -193,6 +204,11 @@ everything to date lives here under `[Unreleased]`.
 - `preStop` lifecycle hook in the Helm `deployment.yaml`.
 
 ### Changed
+- Docs aligned with the queue-depth change: README, ARCHITECTURE (including
+  the observability diagram and its `.mmd` source), the LLD (rev 2.26) and
+  `.claude/*`. They cover the two gauges, the DLQ `GetQueueAttributes` grant,
+  the floci and fault-injection integration tests, and a troubleshooting
+  entry for a stale `APP_NAME` in a local `.env`.
 - Coverage gate raised from 95% to 98%. Merged coverage is now 99.8%, up
   from 95.3%.
   - New unit tests cover the service, HTTP guards, consumer, observability,

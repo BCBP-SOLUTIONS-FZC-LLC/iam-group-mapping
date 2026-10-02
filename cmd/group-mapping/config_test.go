@@ -68,6 +68,22 @@ func TestLoadConfig_SQSAndRegionSettings(t *testing.T) {
 	}
 }
 
+func TestLoadConfig_QueueDepthInterval(t *testing.T) {
+	setBaseEnv(t)
+	t.Setenv("SQS_QUEUE_DEPTH_INTERVAL", "")
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SQSQueueDepthInterval != time.Minute {
+		t.Fatalf("default queue-depth interval = %s, want 1m", cfg.SQSQueueDepthInterval)
+	}
+	t.Setenv("SQS_QUEUE_DEPTH_INTERVAL", "0s")
+	if cfg, err = loadConfig(); err != nil || cfg.SQSQueueDepthInterval != 0 {
+		t.Fatalf("0s must disable sampling: interval %s, err %v", cfg.SQSQueueDepthInterval, err)
+	}
+}
+
 func TestLoadConfig_RejectsInvalidValues(t *testing.T) {
 	cases := map[string]map[string]string{
 		"missing catalog URL":       {"CATALOG_SERVICE_BASE_URL": ""},
@@ -92,6 +108,8 @@ func TestLoadConfig_RejectsInvalidValues(t *testing.T) {
 		"zero handler timeout":      {"SQS_HANDLER_TIMEOUT": "0s"},
 		"malformed drain timeout":   {"SQS_DRAIN_TIMEOUT": "soon"},
 		"drain below handler":       {"SQS_DRAIN_TIMEOUT": "10s", "SQS_HANDLER_TIMEOUT": "30s"},
+		"queue depth below 10s":     {"SQS_QUEUE_DEPTH_INTERVAL": "5s"},
+		"malformed queue depth":     {"SQS_QUEUE_DEPTH_INTERVAL": "often"},
 	}
 	for name, env := range cases {
 		t.Run(name, func(t *testing.T) {

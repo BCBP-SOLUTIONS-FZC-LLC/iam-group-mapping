@@ -24,6 +24,16 @@
       ]
     },
     {
+      "Sid": "SampleTenantLifecycleDLQDepth",
+      "Effect": "Allow",
+      "Action": [
+        "sqs:GetQueueAttributes"
+      ],
+      "Resource": [
+        "${tenant_lifecycle_groupmap_dlq_arn}"
+      ]
+    },
+    {
       "Sid": "ForwardPermanentRejectsToDLQ",
       "Effect": "Allow",
       "Action": [

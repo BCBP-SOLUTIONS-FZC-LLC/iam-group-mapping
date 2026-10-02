@@ -203,6 +203,12 @@ env:
   SQS_VISIBILITY_TIMEOUT: "60s"
   SQS_HANDLER_TIMEOUT: "30s"
   SQS_DRAIN_TIMEOUT: "35s"
+  # platform-events samples the queue's and its DLQ's backlog into
+  # platform_queue_depth / platform_dlq_depth (WithQueueDepthMetrics): one or
+  # two sqs:GetQueueAttributes calls per replica per interval. 0s disables;
+  # anything else must be >= 10s. The gauges are registry-proposed, so they
+  # are graphed only; the backlog alerts stay on CloudWatch.
+  SQS_QUEUE_DEPTH_INTERVAL: "60s"
 
   # OpenTelemetry — tracing is bootstrapped by platform-gincommon's
   # InitTracingWithConfig with the same identity as metrics (service.name
