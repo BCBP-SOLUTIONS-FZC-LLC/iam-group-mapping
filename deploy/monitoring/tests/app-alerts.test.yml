@@ -181,9 +181,203 @@ tests:
         exp_alerts:
           - exp_labels: {severity: page, service: group-mapping-jit-config, queue: tenant-lifecycle-groupmap-q}
             exp_annotations:
-              summary: group-mapping dropped a malformed message from tenant-lifecycle-groupmap-q
-              description: "1 message(s) on tenant-lifecycle-groupmap-q failed to parse as an event envelope and were deleted without reaching the DLQ. If any was a TenantMembershipsPurged, that tenant's group mappings were NOT deleted. Recover the body from the consumer's \"failed to unmarshal message body\" log line and re-run the cascade by hand."
+              summary: group-mapping forwarded a malformed message from tenant-lifecycle-groupmap-q to the DLQ
+              description: "1 message(s) on tenant-lifecycle-groupmap-q failed to parse as an event envelope and were forwarded to tenant-lifecycle-groupmap-q-dlq verbatim (message attribute DLQReason \"malformed message body: ...\"). If any was a TenantMembershipsPurged, that tenant's group mappings were NOT deleted. Read the body from the DLQ and re-run the cascade by hand."
               runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingpurgemessagemalformed"
       - eval_time: 8m
         alertname: GroupMappingPurgeMessageDeadLettered
         exp_alerts: []
+
+  # Handler errors for 10m+ → GroupMappingConsumerHandlerErrors, by
+  # event_type and reason.
+  - interval: 1m
+    input_series:
+      - series: 'platform_messages_failed_total{job="group-mapping", pod="a", queue="tenant-lifecycle-groupmap-q", event_type="TenantMembershipsPurged", reason="handler_error", domain="iam", environment="prod", service="group-mapping"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: GroupMappingConsumerHandlerErrors
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: GroupMappingConsumerHandlerErrors
+        exp_alerts:
+          - exp_labels: {severity: warning, team: platform, event_type: TenantMembershipsPurged, reason: handler_error}
+            exp_annotations:
+              summary: group-mapping's event handler keeps failing
+              description: "15 TenantMembershipsPurged deliveries failed with handler_error in the last 15 minutes. They are retried, and forwarded to the DLQ after the 5th delivery."
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingconsumerhandlererrors"
+
+  # One replica at 19/20 connections for 10m+ pages nothing on the others'
+  # average: the alert takes the worst replica.
+  - interval: 1m
+    input_series:
+      - series: 'platform_db_pool_connections{job="group-mapping", instance="a", pool="default", state="acquired"}'
+        values: '19x30'
+      - series: 'platform_db_pool_max_connections{job="group-mapping", instance="a", pool="default"}'
+        values: '20x30'
+      - series: 'platform_db_pool_connections{job="group-mapping", instance="b", pool="default", state="acquired"}'
+        values: '2x30'
+      - series: 'platform_db_pool_max_connections{job="group-mapping", instance="b", pool="default"}'
+        values: '20x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: GroupMappingDBPoolSaturated
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: GroupMappingDBPoolSaturated
+        exp_alerts:
+          - exp_labels: {severity: warning, team: platform, metric_status: proposed, pool: default}
+            exp_annotations:
+              summary: group-mapping's Postgres pool is over 90% checked out
+              description: "95% of pool default's connections have been checked out for 10 minutes on the most-utilised replica; callers are about to queue for connections."
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingdbpoolsaturated"
+
+  # Handler-answered timeouts (the service's own counter) for 5m+ fire
+  # GroupMappingRequestTimeouts; gincommon's counter stays at 0 meanwhile.
+  - interval: 1m
+    input_series:
+      - series: 'iam_group_mapping_request_timeouts_total{job="group-mapping", pod="a", route="/api/v1/tenants/:id/group-mappings/departments"}'
+        values: '0+1x30'
+      - series: 'platform_http_request_timeouts_total{job="group-mapping", pod="a", method="GET", route="/api/v1/tenants/:id/group-mappings/departments"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: GroupMappingRequestTimeouts
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: GroupMappingRequestTimeouts
+        exp_alerts:
+          - exp_labels: {severity: warning, team: platform, metric_status: proposed}
+            exp_annotations:
+              summary: group-mapping requests are timing out
+              description: "Requests are being answered 503 request_timeout: the 15s request deadline or a statement timeout expired. Check Postgres/Valkey/Catalog Service latency — a timed-out request is almost certainly blocked on one of those dependencies."
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingrequesttimeouts"
+
+  # A failed DLQ forward warns at once and clears after the 15m window.
+  - interval: 1m
+    input_series:
+      - series: 'platform_messages_failed_total{job="group-mapping", pod="a", queue="q", event_type="TenantMembershipsPurged", reason="dead_letter_error"}'
+        values: '0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: GroupMappingDLQForwardFailing
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: GroupMappingDLQForwardFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, team: platform, queue: q}
+            exp_annotations:
+              summary: group-mapping cannot forward messages to its DLQ
+              description: "1 dead-letter forward(s) on q failed in the last 15 minutes. The messages fall back to SQS's redrive; check the pod role's DLQ grants and that the DLQ still exists."
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingdlqforwardfailing"
+      - eval_time: 30m
+        alertname: GroupMappingDLQForwardFailing
+        exp_alerts: []
+
+  # Zero statement errors: the padded ratio is 0 (present, not absent) and
+  # GroupMappingDBQueryErrorRatioHigh stays quiet. An idle pool (no
+  # statements) gives no ratio at all.
+  - interval: 1m
+    input_series:
+      - series: 'platform_db_queries_total{job="group-mapping", instance="a", pool="default", operation="select", outcome="success"}'
+        values: '0+60x30'
+      - series: 'platform_db_queries_total{job="group-mapping", instance="b", pool="idle", operation="select", outcome="success"}'
+        values: '0x30'
+    promql_expr_test:
+      - expr: iam_group_mapping:db_query_error_ratio:rate5m
+        eval_time: 20m
+        exp_samples:
+          - labels: 'iam_group_mapping:db_query_error_ratio:rate5m{pool="default"}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: GroupMappingDBQueryErrorRatioHigh
+        exp_alerts: []
+
+  # 10% of statements failing for 10m+ → GroupMappingDBQueryErrorRatioHigh.
+  - interval: 1m
+    input_series:
+      - series: 'platform_db_queries_total{job="group-mapping", instance="a", pool="default", operation="select", outcome="success"}'
+        values: '0+54x30'
+      - series: 'platform_db_queries_total{job="group-mapping", instance="a", pool="default", operation="select", outcome="error"}'
+        values: '0+6x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: GroupMappingDBQueryErrorRatioHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, team: platform, metric_status: proposed, pool: default}
+            exp_annotations:
+              summary: over 5% of group-mapping's Postgres statements are failing
+              description: "The statement error ratio on pool default is 10%."
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingdbqueryerrorratiohigh"
+
+  # One replica failing 20% of acquires for 5m+ pages, by its worst replica.
+  - interval: 1m
+    input_series:
+      - series: 'platform_db_pool_acquires_total{job="group-mapping", instance="a", pool="default", outcome="success"}'
+        values: '0+48x30'
+      - series: 'platform_db_pool_acquires_total{job="group-mapping", instance="a", pool="default", outcome="error"}'
+        values: '0+12x30'
+      - series: 'platform_db_pool_acquires_total{job="group-mapping", instance="b", pool="default", outcome="success"}'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: GroupMappingDBPoolAcquireErrors
+        exp_alerts:
+          - exp_labels: {severity: page, team: platform, metric_status: proposed, pool: default}
+            exp_annotations:
+              summary: group-mapping cannot get Postgres connections
+              description: "20% of connection acquires from pool default are failing on the worst replica (acquire timeout, closed pool or database unreachable)."
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingdbpoolacquireerrors"
+
+  # p99 above 1s for 10m+ → GroupMappingDBQueryLatencyHigh.
+  - interval: 1m
+    input_series:
+      - series: 'platform_db_query_duration_seconds_bucket{job="group-mapping", instance="a", pool="default", operation="select", le="1"}'
+        values: '0x30'
+      - series: 'platform_db_query_duration_seconds_bucket{job="group-mapping", instance="a", pool="default", operation="select", le="2.5"}'
+        values: '0+60x30'
+      - series: 'platform_db_query_duration_seconds_bucket{job="group-mapping", instance="a", pool="default", operation="select", le="+Inf"}'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: GroupMappingDBQueryLatencyHigh
+        exp_alerts:
+          - exp_labels: {severity: warning, team: platform, metric_status: proposed, pool: default}
+            exp_annotations:
+              summary: group-mapping's Postgres p99 statement latency is above 1s
+              description: "p99 statement latency on pool default is 2.485s."
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingdbquerylatencyhigh"
+
+  # Exhausted retries warn at once, by reason.
+  - interval: 1m
+    input_series:
+      - series: 'platform_db_transaction_retries_exhausted_total{job="group-mapping", instance="a", pool="default", reason="deadlock"}'
+        values: '0 0 0 0 0 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: GroupMappingDBRetriesExhausted
+        exp_alerts:
+          - exp_labels: {severity: warning, team: platform, metric_status: proposed, pool: default, reason: deadlock}
+            exp_annotations:
+              summary: group-mapping transactions are failing after all retries
+              description: "2 transaction(s) on pool default exhausted their retries (deadlock) in 15 minutes; callers saw the failure."
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingdbretriesexhausted"
+
+  # More than one slow statement every 10s for 15m+ → ticket.
+  - interval: 1m
+    input_series:
+      - series: 'platform_db_slow_queries_total{job="group-mapping", instance="a", pool="default"}'
+        values: '0+12x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: GroupMappingDBSlowQueriesSustained
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: GroupMappingDBSlowQueriesSustained
+        exp_alerts:
+          - exp_labels: {severity: ticket, team: platform, metric_status: proposed, pool: default}
+            exp_annotations:
+              summary: group-mapping has sustained slow Postgres statements
+              description: "More than one statement every 10s has exceeded the slow-query threshold on pool default for 15 minutes."
+              runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingdbslowqueriessustained"

@@ -65,7 +65,11 @@ func newPipeline(t *testing.T, withDLQ bool) *pipelineFixture {
 	if withDLQ {
 		cfg.DLQ = f.dlq
 	}
-	f.h = f.c.Pipeline(context.Background(), cfg)
+	h, err := f.c.Pipeline(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.h = h
 	return f
 }
 
@@ -251,29 +255,41 @@ func TestPipeline_TransientErrorPassesThrough(t *testing.T) {
 	}
 }
 
-// Without a resolvable RedrivePolicy the pipeline is unwrapped: a reject is
-// returned (retried until SQS's redrive), not counted as dead-lettered.
-func TestPipeline_UnresolvableDLQFallsBackToRedrive(t *testing.T) {
+// A missing or malformed RedrivePolicy is a deployment error: Pipeline
+// fails, so startup fails, instead of silently dropping DLQ routing.
+func TestPipeline_PermanentDLQErrorFailsStartup(t *testing.T) {
+	for _, kind := range []error{events.ErrDLQNotConfigured, events.ErrDLQInvalidRedrivePolicy} {
+		dlq := &mock.DLQPublisher{}
+		dlq.SetError(&events.DLQError{Kind: kind, SourceQueue: testQueueURL})
+		c := consumer.NewOffboardingConsumer(&fakeOffboardingService{}, nil, nopLogger{}, nooptrace.NewTracerProvider().Tracer("test"))
+		if _, err := c.Pipeline(context.Background(), consumer.PipelineConfig{Ledger: newFakeIdempotencyStore(), DLQ: dlq, QueueURL: testQueueURL}); !errors.Is(err, kind) {
+			t.Errorf("Pipeline with %v = %v, want it returned", kind, err)
+		}
+	}
+}
+
+// A transient lookup failure at startup (IRSA not ready, throttling) keeps
+// routing on: SendToDLQ resolves the DLQ again on first use.
+func TestPipeline_TransientDLQErrorKeepsRouting(t *testing.T) {
 	f := &pipelineFixture{svc: &fakeOffboardingService{}, store: newFakeIdempotencyStore(), dlq: &mock.DLQPublisher{}, reg: prometheus.NewRegistry()}
 	metrics, err := observability.NewMetricsOn(f.reg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.dlq.SetError(errors.New("queue has no RedrivePolicy"))
+	f.dlq.SetError(&events.DLQError{Kind: events.ErrDLQUnresolved, Cause: errors.Join(events.ErrRetryable, errors.New("throttled"))})
 	f.c = consumer.NewOffboardingConsumer(f.svc, metrics, nopLogger{}, nooptrace.NewTracerProvider().Tracer("test"))
-	f.h = f.c.Pipeline(context.Background(), consumer.PipelineConfig{Ledger: f.store, DLQ: f.dlq, QueueURL: testQueueURL})
+	if f.h, err = f.c.Pipeline(context.Background(), consumer.PipelineConfig{Ledger: f.store, DLQ: f.dlq, QueueURL: testQueueURL}); err != nil {
+		t.Fatalf("a transient lookup failure must not fail startup: %v", err)
+	}
 	f.dlq.Reset()
 
 	env := purge(uuid.NewString(), `{}`)
 	env.Type = ""
-	if err := f.h(context.Background(), env); !errors.Is(err, consumer.ErrMalformedEnvelope) {
-		t.Fatalf("got %v, want ErrMalformedEnvelope returned for SQS redrive", err)
+	if err := f.h(context.Background(), env); err != nil {
+		t.Fatalf("the reject must still be forwarded and acknowledged, got %v", err)
 	}
-	if len(f.dlq.Sent()) != 0 {
-		t.Error("routing must be off when ResolveDLQ failed at startup")
-	}
-	if got := count(t, f.reg, deadLettered, map[string]string{"reason": observability.DLQReasonMalformedEnvelope}); got != 0 {
-		t.Errorf("an unforwarded reject is not dead-lettered yet: %v", got)
+	if len(f.dlq.Sent()) != 1 {
+		t.Fatalf("DLQ sends = %d, want 1", len(f.dlq.Sent()))
 	}
 }
 
@@ -306,19 +322,39 @@ func TestPipeline_EmitsNoTier1Metrics(t *testing.T) {
 	}
 }
 
-// DeadLetterHandler counts the last delivery as retries_exhausted.
+// DeadLetterHandler counts the last delivery as retries_exhausted. With DLQ
+// forwarding it returns nil so platform-events forwards the message; without
+// it, it must return an error, or platform-events would delete the message.
 func TestDeadLetterHandler_CountsRetriesExhausted(t *testing.T) {
-	reg := prometheus.NewRegistry()
-	metrics, err := observability.NewMetricsOn(reg)
-	if err != nil {
-		t.Fatal(err)
+	for _, forwarding := range []bool{true, false} {
+		reg := prometheus.NewRegistry()
+		metrics, err := observability.NewMetricsOn(reg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		consumer.NewOffboardingConsumer(&fakeOffboardingService{}, metrics, nil, nooptrace.NewTracerProvider().Tracer("test"))
+		err = consumer.DeadLetterHandler(nopLogger{}, metrics, forwarding)(context.Background(), purge(uuid.NewString(), `{}`))
+		if forwarding && err != nil {
+			t.Fatalf("with forwarding: got %v, want nil so platform-events forwards the message", err)
+		}
+		if !forwarding && err == nil {
+			t.Fatal("without forwarding: nil would delete the message; want an error")
+		}
+		if got := count(t, reg, deadLettered, dlqLabel(observability.DLQReasonRetriesExhausted)); got != 1 {
+			t.Errorf("forwarding=%v: retries_exhausted = %v, want 1", forwarding, got)
+		}
 	}
-	consumer.NewOffboardingConsumer(&fakeOffboardingService{}, metrics, nil, nooptrace.NewTracerProvider().Tracer("test"))
-	if consumer.DeadLetterHandler(nopLogger{}, metrics)(context.Background(), purge(uuid.NewString(), `{}`)) == nil {
-		t.Fatal("DeadLetterHandler must always return an error")
-	}
-	if got := count(t, reg, deadLettered, dlqLabel(observability.DLQReasonRetriesExhausted)); got != 1 {
-		t.Errorf("retries_exhausted = %v, want 1", got)
+}
+
+// Options adds WithDLQForwarding and the timeouts only when configured.
+func TestOptions_DLQForwardingAndTimeouts(t *testing.T) {
+	base := len(consumer.Options(consumer.Settings{Concurrency: 1}, nopLogger{}, nil))
+	full := len(consumer.Options(consumer.Settings{
+		Concurrency: 1, VisibilityTimeout: time.Minute, HandlerTimeout: 30 * time.Second,
+		DrainTimeout: 35 * time.Second, DLQ: &mock.DLQPublisher{},
+	}, nopLogger{}, nil))
+	if full-base != 4 {
+		t.Fatalf("Options added %d options for DLQ + 3 timeouts, want 4", full-base)
 	}
 }
 

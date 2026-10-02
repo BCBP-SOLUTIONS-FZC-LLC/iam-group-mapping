@@ -103,12 +103,16 @@ func wrapConnErr(err error) error {
 		return err
 	}
 	switch {
+	// The deadline is checked first: when it expires during a retry backoff,
+	// pgcommon returns an error wrapping BOTH ctx.Err() and the last
+	// deadlock/serialization failure, and that request timed out — it is not
+	// a conflict the caller should resolve.
+	case pgcommon.IsQueryCanceled(err) || errors.Is(err, context.DeadlineExceeded):
+		return domain.WithCause(domain.ErrCodeTimeout, "request timed out", err)
 	case pgcommon.IsUniqueViolation(err):
 		return domain.WithCause(domain.ErrCodeConflict, "conflicting concurrent write", err)
 	case pgcommon.IsDeadlock(err) || pgcommon.IsSerializationFailure(err):
 		return domain.WithCause(domain.ErrCodeConflict, "concurrent writes kept conflicting", err)
-	case pgcommon.IsQueryCanceled(err) || errors.Is(err, context.DeadlineExceeded):
-		return domain.WithCause(domain.ErrCodeTimeout, "request timed out", err)
 	case pgcommon.IsConnectionException(err), pgcommon.IsInsufficientResources(err),
 		pgcommon.IsOperatorIntervention(err), pgcommon.IsSystemError(err),
 		pgcommon.IsLockNotAvailable(err), pgcommon.IsPoolClosed(err):

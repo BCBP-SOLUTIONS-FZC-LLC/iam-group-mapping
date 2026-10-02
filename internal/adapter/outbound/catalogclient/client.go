@@ -100,15 +100,16 @@ func setInternalHeaders(req *http.Request) {
 	req.Header.Set("x-tenant-roles", "iam-system")
 }
 
-// injectTraceContext writes the W3C traceparent (and baggage, if any) from
-// ctx onto req's headers, so the client-side span started by fetchDepartments
-// actually links to the Catalog Service's own server-side span instead of
-// producing two disconnected traces. httpClient has no otelhttp.Transport, so
-// this has to be done explicitly — the same mechanism
-// platform-gincommon's PropagateHeaders uses, adapted here since this call
-// site has no *gin.Context to read identity headers back from.
+// injectTraceContext writes what platform-gincommon's PropagateHeaders
+// would, from a context.Context instead of a *gin.Context: the W3C
+// traceparent (and baggage, if any), so the client-side span started by
+// fetchDepartments links to the Catalog Service's own server-side span, and
+// the caller's x-request-id, so the two services' logs correlate. httpClient
+// has no otelhttp.Transport, so this is done explicitly. A refresh shared by
+// several callers (singleflight) carries the first caller's ID.
 func injectTraceContext(ctx context.Context, req *http.Request) {
 	observability.InjectTraceContext(ctx, req.Header)
+	observability.InjectRequestID(ctx, req.Header)
 }
 
 type departmentDTO struct {

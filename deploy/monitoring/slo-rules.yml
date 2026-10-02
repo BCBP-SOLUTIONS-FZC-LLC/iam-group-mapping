@@ -240,33 +240,3 @@ groups:
             persistent dependency failure. Check consumer logs and
             tenant-lifecycle-groupmap-q-dlq depth.
           runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingslo3_offboardingerrorrateelevated"
-
-  # DEPRECATED aliases (observability standard, BACKWARD COMPATIBILITY):
-  # the pre-standard recording-rule names (no iam_ level), kept only for consumers outside
-  # this repo until the sunset in deploy/monitoring/metrics-inventory.yaml.
-  # Nothing here reads them. Each alias is exactly its iam_group_mapping:*
-  # replacement (.github/scripts/check-metrics-standard.py). Delete this group
-  # at the sunset.
-  - name: group-mapping-jit-config.slo.deprecated-aliases
-    interval: 30s
-    rules:
-      - record: group_mapping:gm_i1_latency_sli:ratio_rate_5m
-        expr: iam_group_mapping:gm_i1_latency_sli:ratio_rate_5m
-      - record: group_mapping:gm_i1_latency_sli:ratio_rate_30m
-        expr: iam_group_mapping:gm_i1_latency_sli:ratio_rate_30m
-      - record: group_mapping:gm_i1_latency_sli:ratio_rate_1h
-        expr: iam_group_mapping:gm_i1_latency_sli:ratio_rate_1h
-      - record: group_mapping:gm_i1_latency_sli:ratio_rate_6h
-        expr: iam_group_mapping:gm_i1_latency_sli:ratio_rate_6h
-      - record: group_mapping:write_error_rate:ratio_rate_5m
-        expr: iam_group_mapping:write_error_rate:ratio_rate_5m
-      - record: group_mapping:write_error_rate:ratio_rate_30m
-        expr: iam_group_mapping:write_error_rate:ratio_rate_30m
-      - record: group_mapping:write_error_rate:ratio_rate_1h
-        expr: iam_group_mapping:write_error_rate:ratio_rate_1h
-      - record: group_mapping:write_error_rate:ratio_rate_6h
-        expr: iam_group_mapping:write_error_rate:ratio_rate_6h
-      - record: group_mapping:writes:rate_1h
-        expr: iam_group_mapping:writes:rate_1h
-      - record: group_mapping:offboarding_error_rate:ratio_rate_5m
-        expr: iam_group_mapping:offboarding_error_rate:ratio_rate_5m

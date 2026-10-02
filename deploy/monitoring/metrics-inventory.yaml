@@ -26,11 +26,8 @@ service: group-mapping
 domain: iam
 service_prefix: iam_group_mapping_
 # Recording rules follow level:metric:operation with the service prefix as
-# the level. A group_mapping:* rule may exist only as a deprecated alias
-# (group *.slo.deprecated-aliases, expr = the replacement record) until the
-# sunset.
+# the level.
 recording_rule_prefix: 'iam_group_mapping:'
-legacy_recording_rule_prefix: 'group_mapping:'
 
 # Injected once, centrally. Instrumentation code never sets them:
 #   gincommon.Config{Domain, ServiceName, Environment} for gincommon's and
@@ -42,18 +39,6 @@ const_labels: [domain, environment, service]
 # Stricter than the registry for this service: identifiers it handles that
 # must never become a label.
 additional_prohibited_labels: [actor_id, group_name, group_key, department_id, trace_id, span_id]
-
-# Compatibility period for the group_mapping_* -> iam_group_mapping_* rename
-# (standard, BACKWARD COMPATIBILITY). The legacy group_mapping_* metric
-# twins are gone: platform-gincommon now refuses a service metric without
-# the iam_group_mapping_ prefix, and no release ever emitted them in dev or
-# production. What remains until the sunset are the legacy recording-rule
-# aliases (group_mapping:*) and the HPA custom-metric alias
-# group_mapping_requests_per_second; delete both at the sunset.
-compatibility:
-  deprecated_since: 2026-09-30
-  # PROPOSED. Governance must confirm the sunset period.
-  sunset: 2026-12-31
 
 metrics:
   # Tier 1 (platform_*): none emitted by this service itself. Every
@@ -125,6 +110,19 @@ metrics:
     labels: []
     status: active
     description: 1 if the last real Postgres readiness ping succeeded, else 0.
+  - name: iam_group_mapping_request_timeouts_total
+    tier: service
+    type: counter
+    labels: [route]
+    status: active
+    source: internal/adapter/inbound/http (respondDomainError)
+    description: >-
+      Requests this service's handlers answered 503 request_timeout (the 15s
+      request deadline or a statement timeout expired), by gin route
+      template. Pre-initialized at 0 for every /api and /internal route.
+      gincommon's platform_http_request_timeouts_total counts only timeouts
+      no handler answered, which these handlers never leave;
+      GroupMappingRequestTimeouts reads both.
   - name: iam_group_mapping_dead_lettered_messages_total
     tier: service
     type: counter
@@ -136,13 +134,13 @@ metrics:
     source: internal/adapter/inbound/consumer (DeadLetterHandler, routeRejectsToDLQ)
     description: >-
       Messages on their way to the DLQ, under this service's reason.
-      retries_exhausted is the last delivery before SQS's redrive
-      (DeadLetterHandler, observability-only). The other reasons are
-      permanent rejects the consumer forwarded to the DLQ on first delivery
-      through platform-events' DLQPublisher. platform-events counts those
-      forwards in platform_dlq_messages_total too, but only as
-      reason="explicit", and does not count the DeadLetterHandler's
-      observation at all, so the alerts read this metric. Pre-initialized
+      retries_exhausted is the 5th and last delivery (DeadLetterHandler),
+      which platform-events then forwards (platform_dlq_messages_total{
+      reason="max_receive_count"}). The other reasons are permanent rejects
+      the consumer forwarded to the DLQ on first delivery through
+      platform-events' DLQPublisher, which platform-events counts only as
+      reason="explicit". The alerts read this metric because only it carries
+      the service's reason. Pre-initialized
       at 0 for TenantMembershipsPurged; event_type is capped at 20 values
       plus "other".
 
@@ -177,7 +175,7 @@ metrics:
   - {name: platform_telemetry_label_overflow_total, tier: library, owner: platform-events, type: counter, labels: [label], status: library, registry_status: proposed}
   - {name: platform_outbox_errors_total, tier: library, owner: platform-events, type: counter, labels: [operation], status: library, registry_status: proposed}
   - {name: platform_outbox_dead_letter_operations_total, tier: library, owner: platform-events, type: counter, labels: [operation], status: library, registry_status: proposed}
-  - {name: platform_library_info, tier: library, owner: platform-events and platform-pgcommon, type: gauge, labels: [library, library_version], status: library, registry_status: proposed}
+  - {name: platform_library_info, tier: library, owner: platform-events, type: gauge, labels: [library, library_version], status: library, registry_status: proposed}
   # platform-pgcommon (pool registered after pgmetrics.InitWithIdentity)
   - {name: platform_db_queries_total, tier: library, owner: platform-pgcommon, type: counter, labels: [pool, operation, outcome], status: library, registry_status: proposed, label_values: {outcome: [success, error]}}
   - {name: platform_db_query_duration_seconds, tier: library, owner: platform-pgcommon, type: histogram, labels: [pool, operation], status: library, registry_status: proposed}
@@ -197,9 +195,6 @@ hpa_metrics:
   - name: iam_group_mapping_requests_per_second
     status: active
     source: platform_http_requests_total
-  - name: group_mapping_requests_per_second
-    status: deprecated
-    replaced_by: iam_group_mapping_requests_per_second
 
 # Labels that Prometheus or the scrape adds (target labels), which rules and
 # dashboards may select on in addition to a metric's own and const labels.

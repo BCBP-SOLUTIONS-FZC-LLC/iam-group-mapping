@@ -239,6 +239,9 @@ expect_fail "classic Ingress without allowUnauthenticated" \
 expect_fail "JWT provider missing a trusted header mapping" \
   "must map header \"x-tenant-roles\"" \
   "${EXPOSED_VALUES[@]}" --set-json 'ingress.gateway.jwt.providers[0].claimToHeaders=[{"header":"x-user-id","claim":"sub"},{"header":"x-tenant-id","claim":"tenant_id"}]'
+expect_fail "in-process migrations without a migration DSN" \
+  "they get no MIGRATION_DATABASE_URL" \
+  "${CI_VALUES[@]}" --set migration.enabled=false --set migration.existingSecret=
 expect_fail "missing DATABASE_URL" \
   "Secret key \"DATABASE_URL\" is required" \
   "${CI_VALUES[@]}" --set secretValues.DATABASE_URL=

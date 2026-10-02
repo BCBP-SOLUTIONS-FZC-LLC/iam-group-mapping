@@ -7,11 +7,11 @@ SHELL := /bin/sh
 # Structured to mirror the sibling iam-org-membership service's Makefile
 # conventions (config block, .env sourcing, tidy/fmt-check/vet/lint/test-ci
 # pipeline, per-suite test targets, coverage, docker-up/down, godoc,
-# pin-base-images) so switching between IAM repos feels the same. Targets
-# that don't apply here (private-module GOPRIVATE export, Swagger
-# generation, AsyncAPI schema governance, a reconciler binary) are
-# intentionally omitted — see README.md for what this service does and does
-# not do.
+# pin-base-images, swag, schema-gov, metrics-lint) so switching between IAM
+# repos feels the same. What does not apply here is omitted: there is no
+# reconciler binary, no mock servers, and no Glue registration
+# (schema-register/verify/prune), because this service publishes no events —
+# see README.md for what it does and does not do.
 # ---------------------------------------------------------------------------
 
 # -----------------------------
@@ -23,6 +23,16 @@ APP_NAME      ?= group-mapping
 APP_ENV       ?= dev
 GO            ?= go
 BUILD_VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+
+# Private modules (platform-gincommon/-events/-pgcommon) — resolved via SSH
+# (git@github.com:) using the global URL rewrite. No tokens needed for local
+# dev; an SSH key registered with the BCBP-SOLUTIONS-FZC-LLC org is required.
+export GOPRIVATE  ?= github.com/BCBP-SOLUTIONS-FZC-LLC/*
+export GONOSUMDB  ?= github.com/BCBP-SOLUTIONS-FZC-LLC/*
+
+# Docker socket for testcontainers-go (Mac Docker Desktop uses a user socket).
+DOCKER_SOCKET     := $(shell [ -S /Users/$(USER)/.docker/run/docker.sock ] && echo unix:///Users/$(USER)/.docker/run/docker.sock || echo unix:///var/run/docker.sock)
+export DOCKER_HOST ?= $(DOCKER_SOCKET)
 
 export APP_NAME APP_ENV BUILD_VERSION
 
@@ -54,13 +64,13 @@ COVER_PKG_LIST := $(shell $(GO) list ./internal/... 2>/dev/null | tr '\n' ',' | 
 .PHONY: all setup install-hooks help godoc pin-base-images \
         tidy fmt fmt-check vet mod-verify vuln-check lint \
         build run clean \
-        test test-unit test-integration test-rls test-e2e \
+        test test-unit test-integration test-rls test-e2e test-smoke \
         _test-unit-plain _test-integration-plain _test-rls-plain \
         race _race-unit _race-integration _race-rls _race-e2e \
         test-ci _test-unit-cov _test-integration-cov _test-rls-cov _merge-coverage \
         cover cover-func \
         docker-build docker-push docker-up docker-down compose-up compose-down \
-        swag swag-check metrics-check metrics-inventory extract-schemas schema-validate docs-serve \
+        swag swag-check metrics-check metrics-inventory metrics-lint schema-pull extract-schemas schema-validate docs-serve \
         generate ci
 
 all: build
@@ -118,6 +128,7 @@ help:
 	@echo "  make test-integration- integration tests: Postgres+Valkey via Testcontainers (requires Docker)"
 	@echo "  make test-rls        - Postgres Row-Level-Security tests via Testcontainers (requires Docker)"
 	@echo "  make test-e2e        - end-to-end tests: Postgres+Valkey via Testcontainers (requires Docker)"
+	@echo "  make test-smoke      - CI-only image gate: size <=200MB + startup checks (requires a local docker image tagged group-mapping-ci-test)"
 	@echo "  make race            - all four suites with -race, in parallel (requires Docker)"
 	@echo "  make test-ci         - race + coverage, merged into coverage.out (used in CI, requires Docker)"
 	@echo "  make cover           - coverage HTML report"
@@ -134,7 +145,9 @@ help:
 	@echo "  make swag            - regenerate docs/swagger/ from handler annotations"
 	@echo "  make swag-check      - fail if Swagger regeneration would change docs/swagger/ (CI drift gate)"
 	@echo "  make metrics-check   - observability-standard gate: metric inventory vs registry, and every rule/dashboard/HPA reference"
+	@echo "  make metrics-lint    - platform-gincommon metricslint: a real /metrics scrape + rule/dashboard references (same script CI runs)"
 	@echo "  make metrics-inventory - regenerate docs/observability/metric-registry.md from the inventory, registry mirror and rules"
+	@echo "  make schema-pull     - pull the schema-gov Docker image"
 	@echo "  make extract-schemas - derive internal/adapter/inbound/consumer/schemas/*.json from api/asyncapi.yaml (schema-gov)"
 	@echo "  make schema-validate - extract, then validate AsyncAPI + embedded schemas (schema-gov; Docker, no AWS)"
 	@echo "  make docs-serve      - run the service and print the doc URLs (/, /swagger, /asyncapi.yaml)"
@@ -175,6 +188,12 @@ vuln-check:
 lint:
 	$(GO) tool golangci-lint run ./...
 	$(GO) tool golangci-lint run --build-tags=$(ALL_TEST_TAGS) ./...
+
+# metrics-lint: platform-gincommon's metricslint over a real /metrics scrape
+# and the alert/dashboard references (same script CI runs; mirrors
+# iam-org-membership).
+metrics-lint:
+	bash .github/scripts/metricslint.sh
 
 # arch-lint: enforce .go-arch-lint.yml component boundaries — the same script
 # CI runs (validate-test.yml).
@@ -227,6 +246,9 @@ test-rls:
 
 test-e2e:
 	$(GO) test $(TEST_E2E_PKGS) -tags=e2e -count=1 -timeout 300s -v
+
+test-smoke:
+	bash .github/scripts/smoke-tests.sh
 
 race:
 	$(MAKE) -j4 _race-unit _race-integration _race-rls _race-e2e
@@ -340,6 +362,9 @@ SCHEMA_GOV_IMAGE ?= ghcr.io/bcbp-solutions-fzc-llc/platform-schemagov:0.4
 # Image is published linux/amd64 only; Apple Silicon needs this for pull/run.
 SCHEMA_GOV_PLATFORM ?= linux/amd64
 CONSUMED_SCHEMA_DIR := internal/adapter/inbound/consumer/schemas
+
+schema-pull:
+	docker pull --platform "$(SCHEMA_GOV_PLATFORM)" "$(SCHEMA_GOV_IMAGE)"
 
 extract-schemas:
 	docker run --rm --platform "$(SCHEMA_GOV_PLATFORM)" \

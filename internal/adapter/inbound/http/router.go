@@ -174,12 +174,13 @@ func (d DocsConfig) active() bool {
 // GM-1..GM-6 tenant-admin configuration endpoint.
 var requiredPublicRoles = []string{"tenant_admin", "tenant_owner"}
 
-// requestTimeout bounds every GM-1..GM-6 / GM-I1 handler to a per-request
-// context deadline, independent of and well under the HTTP server's own
-// 30s WriteTimeout (cmd/group-mapping/main.go) — so a slow Postgres/Valkey/
-// Catalog Service call is canceled and answered with an explicit 503
-// (gincommon.TimeoutMiddleware) instead of running for the server's full
-// write budget. 15s covers the Catalog Service client's own 5s timeout
+// requestTimeout bounds every route on both engines (gincommon
+// Config.RequestTimeout) to a per-request context deadline, independent of
+// and well under the HTTP server's own 30s WriteTimeout
+// (cmd/group-mapping/main.go) — so a slow Postgres/Valkey/Catalog Service
+// call is canceled and answered with an explicit 503 instead of running for
+// the server's full write budget. /readyz sets its own shorter 2s deadline
+// inside it. 15s covers the Catalog Service client's own 5s timeout
 // (catalogclient.NewClient) plus DB/cache round-trips with margin to
 // spare, while still leaving the server time to write the timeout response
 // itself before WriteTimeout fires.
@@ -236,20 +237,35 @@ func newEngine(logger port.Logger, buildVersion, environment string) *gin.Engine
 	// Limit request bodies to 1 MiB globally for POST/PUT/PATCH.
 	engine.Use(maxBodySize())
 	// Panic recovery, request-id, OTel HTTP server span, correlation
-	// headers, Prometheus http_* metrics, and structured http_request
+	// headers, Prometheus platform_http_* metrics, and structured http_request
 	// logging — gincommon's ObservabilityMiddlewares bundle, matching
 	// iam-realm-provisioner / iam-org-membership. Composition root calls
 	// the same function first so business/events/pgcommon collectors land
 	// on gincommon.MetricsRegisterer; this repeats that identity (gincommon
 	// rejects a different one), with the environment from MetricsEnvironment.
+	// RequestTimeout is gincommon's preferred form of TimeoutMiddleware: the
+	// bundle installs it innermost, so metrics, the access log and the server
+	// span record the same 503 the client receives on a timeout.
 	engine.Use(gincommon.ObservabilityMiddlewares(gincommon.Config{
-		Logger:       logger,
-		ServiceName:  resolveServiceName(),
-		BuildVersion: buildVersion,
-		Domain:       observability.Domain,
-		Environment:  observability.MetricsEnvironment(environment),
+		Logger:         logger,
+		ServiceName:    resolveServiceName(),
+		BuildVersion:   buildVersion,
+		Domain:         observability.Domain,
+		Environment:    observability.MetricsEnvironment(environment),
+		RequestTimeout: requestTimeout,
 	})...)
+	engine.Use(requestIDToContext)
 	return engine
+}
+
+// requestIDToContext copies the correlation ID gincommon's RequestIDMiddleware
+// stored on the *gin.Context into the request's context.Context, so outbound
+// clients that only see a context (catalogclient) can forward x-request-id.
+func requestIDToContext(c *gin.Context) {
+	if id := gincommon.RequestIDFromContext(c); id != "" {
+		c.Request = c.Request.WithContext(observability.WithRequestID(c.Request.Context(), id))
+	}
+	c.Next()
 }
 
 // NewRouter wires every route: the public tenant-admin APIs (RBAC via
@@ -263,6 +279,7 @@ func NewRouter(
 	catalog Pinger,
 	logger port.Logger,
 	tracer observability.Tracer,
+	metrics *observability.Metrics,
 	buildVersion string,
 	docs DocsConfig,
 ) *Router {
@@ -270,15 +287,15 @@ func NewRouter(
 	engine := newEngine(logger, buildVersion, docs.Environment)
 	internalEngine := newEngine(logger, buildVersion, docs.Environment)
 
-	h := &handlers{svc: svc, tracer: tracer, logger: observability.NewSlogStyleLogger(logger)}
+	h := &handlers{svc: svc, tracer: tracer, logger: observability.NewSlogStyleLogger(logger), metrics: metrics}
 	hc := &healthHandlers{postgres: postgres, cache: cache, catalog: catalog}
 
 	public := engine.Group("/api/v1/tenants/:id/group-mappings")
-	// TimeoutMiddleware first, per gincommon's own recommendation, so the
-	// deadline covers every middleware and handler that follows in this group.
-	public.Use(gincommon.TimeoutMiddleware(requestTimeout))
 	public.Use(requireJSONContentType())
-	public.Use(gincommon.ProtectedMiddlewares(gincommon.Config{})...)
+	// The logger receives gincommon's warn-level audit entry for every
+	// rejected request (401 missing/invalid identity, 400 ambiguous headers
+	// or invalid roles); with a nil logger they are silently dropped.
+	public.Use(gincommon.ProtectedMiddlewares(gincommon.Config{Logger: logger})...)
 	public.Use(requireRoles(requiredPublicRoles...))
 	public.Use(requireOwnTenant())
 	public.GET("/department-roles", h.getDeptRoleMappings)
@@ -289,7 +306,6 @@ func NewRouter(
 	public.GET("/tenant-roles", h.getTenantRoleMappings)
 
 	internal := internalEngine.Group("/internal/tenants/:id")
-	internal.Use(gincommon.TimeoutMiddleware(requestTimeout))
 	internal.Use(requireJSONContentType())
 	internal.POST("/group-resolution", h.resolveGroups)
 
@@ -347,6 +363,16 @@ func NewRouter(
 				stdSwagger(c)
 			}
 		})
+	}
+
+	// The timeout counter's series exist at 0 for every API route, so the
+	// alert's increase() sees the first timeout after a restart.
+	for _, e := range []*gin.Engine{engine, internalEngine} {
+		for _, r := range e.Routes() {
+			if strings.HasPrefix(r.Path, "/api/") || strings.HasPrefix(r.Path, "/internal/") {
+				metrics.InitRequestTimeoutSeries(r.Path)
+			}
+		}
 	}
 
 	return &Router{engine: engine, internal: internalEngine}

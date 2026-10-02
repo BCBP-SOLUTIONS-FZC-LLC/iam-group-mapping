@@ -13,6 +13,9 @@
 {{- if and .Values.migration.enabled (has "MIGRATION_DATABASE_URL" .Values.envFromSecret) }}
 {{- fail "envFromSecret must not contain MIGRATION_DATABASE_URL while migration.enabled is true — the DDL-role DSN belongs only to the migration hook Job (migration.existingSecret / migration.databaseURL)." }}
 {{- end }}
+{{- if and (not .Values.migration.enabled) (not .Values.migration.existingSecret) (not (has "MIGRATION_DATABASE_URL" .Values.envFromSecret)) }}
+{{- fail "migration.enabled is false, so the app pods run migrations at startup, but they get no MIGRATION_DATABASE_URL — set migration.existingSecret (or list MIGRATION_DATABASE_URL in envFromSecret). The binary refuses to fall back to DATABASE_URL: the migration runner's session advisory lock does not survive PgBouncer." }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -169,7 +172,11 @@ spec:
                 secretKeyRef:
                   name: {{ $secretName }}
                   key: {{ . }}
-                  {{- if ne . "DATABASE_URL" }}
+                  {{- /* Required: DATABASE_URL always, and MIGRATION_DATABASE_URL when the
+                         pods run migrations themselves (migration.enabled=false) —
+                         a missing key then stops the pod at container creation
+                         (CreateContainerConfigError) instead of crash-looping. */}}
+                  {{- if and (ne . "DATABASE_URL") (not (and (eq . "MIGRATION_DATABASE_URL") (not $.Values.migration.enabled))) }}
                   # Optional: an existingSecret without this key still starts.
                   optional: true
                   {{- end }}

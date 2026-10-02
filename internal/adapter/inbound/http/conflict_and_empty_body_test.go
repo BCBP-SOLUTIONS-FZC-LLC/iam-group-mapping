@@ -54,7 +54,7 @@ func (l *recordingLogger) find(msg string) (loggedLine, bool) {
 func TestPutDeptRoleMappings_ConflictIs409AndLogsCause(t *testing.T) {
 	logger := &recordingLogger{}
 	svc := &fakeService{err: domain.WithCause(domain.ErrCodeConflict, "mapping conflict", errors.New("SQLSTATE 23505"))}
-	router := httpadapter.NewRouter(svc, fakePinger{}, fakePinger{}, fakePinger{}, logger, nooptrace.NewTracerProvider().Tracer("test"), "test-version", httpadapter.DocsConfig{Environment: "test"})
+	router := httpadapter.NewRouter(svc, fakePinger{}, fakePinger{}, fakePinger{}, logger, nooptrace.NewTracerProvider().Tracer("test"), nil, "test-version", httpadapter.DocsConfig{Environment: "test"})
 	tenantID := uuid.New()
 
 	rec := doRequest(t, bothListeners(router), http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles",

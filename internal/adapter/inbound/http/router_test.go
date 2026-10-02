@@ -13,10 +13,12 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 
 	httpadapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/http"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
 
 // fakeService is an in-memory port.GroupMappingService stand-in used only
@@ -67,7 +69,7 @@ func (p fakePinger) Ping(context.Context) error { return p.err }
 func newTestRouter(t *testing.T, svc *fakeService) http.Handler {
 	t.Helper()
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(svc, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, "test-version", httpadapter.DocsConfig{Environment: "test"})
+	router := httpadapter.NewRouter(svc, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, nil, "test-version", httpadapter.DocsConfig{Environment: "test"})
 	return bothListeners(router)
 }
 
@@ -89,7 +91,7 @@ func bothListeners(router *httpadapter.Router) http.Handler {
 // tenant-admin identity headers.
 func TestRouter_ListenersAreSeparated(t *testing.T) {
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, "test-version", httpadapter.DocsConfig{Environment: "test"})
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, nil, "test-version", httpadapter.DocsConfig{Environment: "test"})
 	tenant := uuid.New().String()
 
 	req := httptest.NewRequest(http.MethodPost, "/internal/tenants/"+tenant+"/group-resolution", strings.NewReader(`{"groups":["g"]}`))
@@ -447,7 +449,7 @@ func TestResolveGroups_NoRoleRequired(t *testing.T) {
 func newRouterWithPingers(t *testing.T, postgres, cache, catalog Pinger) http.Handler {
 	t.Helper()
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, postgres, cache, catalog, nil, tracer, "test-version", httpadapter.DocsConfig{Environment: "test"})
+	router := httpadapter.NewRouter(&fakeService{}, postgres, cache, catalog, nil, tracer, nil, "test-version", httpadapter.DocsConfig{Environment: "test"})
 	return router.Handler()
 }
 
@@ -455,7 +457,7 @@ type Pinger = httpadapter.Pinger
 
 func TestReadyz_ValkeyDown_StaysReady(t *testing.T) {
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{err: context.DeadlineExceeded}, fakePinger{}, nil, tracer, "test-version", httpadapter.DocsConfig{Environment: "test"})
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{err: context.DeadlineExceeded}, fakePinger{}, nil, tracer, nil, "test-version", httpadapter.DocsConfig{Environment: "test"})
 
 	rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, "/readyz")
 	if rec.Code != http.StatusOK {
@@ -660,7 +662,7 @@ func TestUnmatchedRoute_Returns404(t *testing.T) {
 
 func TestDocsSurface_DisabledInProductionByDefault(t *testing.T) {
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, "test-version", httpadapter.DocsConfig{Environment: "production"})
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, nil, "test-version", httpadapter.DocsConfig{Environment: "production"})
 
 	for _, path := range []string{"/", "/docs", "/asyncapi", "/asyncapi.yaml", "/swagger/index.html"} {
 		rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, path)
@@ -672,7 +674,7 @@ func TestDocsSurface_DisabledInProductionByDefault(t *testing.T) {
 
 func TestDocsSurface_EnabledInProductionViaFlag(t *testing.T) {
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, "test-version", httpadapter.DocsConfig{Environment: "production", Enabled: true})
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, nil, "test-version", httpadapter.DocsConfig{Environment: "production", Enabled: true})
 
 	rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, "/")
 	if rec.Code != http.StatusOK {
@@ -682,7 +684,7 @@ func TestDocsSurface_EnabledInProductionViaFlag(t *testing.T) {
 
 func TestDocsSurface_AuthTokenRequiredInProduction(t *testing.T) {
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, "test-version", httpadapter.DocsConfig{
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, nil, "test-version", httpadapter.DocsConfig{
 		Environment: "production", Enabled: true, AuthToken: "s3cr3t",
 	})
 
@@ -997,4 +999,81 @@ func TestRouter_DeadlineIsTimeoutNot499(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503, got %d: %s", rec.Code, rec.Body.String())
 	}
+}
+
+// A handler that answers 503 request_timeout itself is counted in
+// iam_group_mapping_request_timeouts_total by route template: gincommon's
+// platform_http_request_timeouts_total only counts timeouts no handler
+// answered, which never happens here.
+func TestRouter_HandlerTimeoutIsCounted(t *testing.T) {
+	// Building a router sets gincommon's metrics identity (this package's
+	// "test-version"), which NewMetricsOn needs.
+	_ = newTestRouter(t, &fakeService{})
+	reg := prometheus.NewRegistry()
+	metrics, err := observability.NewMetricsOn(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracer := nooptrace.NewTracerProvider().Tracer("test")
+	svc := &fakeService{err: domain.NewError(domain.ErrCodeTimeout, "request timed out")}
+	router := httpadapter.NewRouter(svc, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, metrics, "test-version", httpadapter.DocsConfig{Environment: "test"})
+
+	tenant := uuid.New()
+	rec := doRequest(t, bothListeners(router), http.MethodGet, "/api/v1/tenants/"+tenant.String()+"/group-mappings/departments", nil, tenant, "tenant_admin")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", rec.Code)
+	}
+	counts := map[string]float64{}
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mf := range mfs {
+		if mf.GetName() != "iam_group_mapping_request_timeouts_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "route" {
+					counts[l.GetValue()] = m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	if got := counts["/api/v1/tenants/:id/group-mappings/departments"]; got != 1 {
+		t.Fatalf("timeout counter for the route = %v, want 1 (all series: %v)", got, counts)
+	}
+	if _, ok := counts["/internal/tenants/:id/group-resolution"]; !ok {
+		t.Fatal("every API route's series must be pre-initialized at 0")
+	}
+}
+
+// warnRecorder keeps every Warn message, for the audit-log assertion.
+type warnRecorder struct{ warns []string }
+
+func (*warnRecorder) Debug(string, map[string]any)        {}
+func (*warnRecorder) Info(string, map[string]any)         {}
+func (l *warnRecorder) Warn(msg string, _ map[string]any) { l.warns = append(l.warns, msg) }
+func (*warnRecorder) Error(string, map[string]any)        {}
+
+// ProtectedMiddlewares writes gincommon's audit entry for every rejected
+// request only when it is given a logger (it is a silent no-op without one).
+func TestRouter_RejectedRequestIsAuditLogged(t *testing.T) {
+	log := &warnRecorder{}
+	tracer := nooptrace.NewTracerProvider().Tracer("test")
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, log, tracer, nil, "test-version", httpadapter.DocsConfig{Environment: "test"})
+
+	tenant := uuid.New()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/"+tenant.String()+"/group-mappings/departments", http.NoBody)
+	rec := httptest.NewRecorder()
+	router.Handler().ServeHTTP(rec, req) // no identity headers
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", rec.Code)
+	}
+	for _, m := range log.warns {
+		if m == "auth: request rejected" {
+			return
+		}
+	}
+	t.Fatalf("no \"auth: request rejected\" audit entry; warns = %v", log.warns)
 }

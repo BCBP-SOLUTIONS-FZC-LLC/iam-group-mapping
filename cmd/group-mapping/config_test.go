@@ -14,6 +14,7 @@ func setBaseEnv(t *testing.T) {
 	t.Setenv("CATALOG_SERVICE_BASE_URL", "http://catalog:8080")
 	t.Setenv("SQS_QUEUE_URL", "http://sqs/000000000000/q")
 	t.Setenv("ENVIRONMENT", "development")
+	t.Setenv("MIGRATION_DATABASE_URL", "postgres://migrator:pw@db:5432/group_mapping?sslmode=disable")
 }
 
 func TestLoadConfig_Defaults(t *testing.T) {
@@ -27,6 +28,43 @@ func TestLoadConfig_Defaults(t *testing.T) {
 	}
 	if !cfg.RunMigrations || cfg.MigrateOnly {
 		t.Fatalf("expected RunMigrations=true, MigrateOnly=false by default, got %+v", cfg)
+	}
+	if cfg.SQSVisibilityTimeout != 60*time.Second || cfg.SQSHandlerTimeout != 30*time.Second || cfg.SQSDrainTimeout != 35*time.Second {
+		t.Fatalf("unexpected SQS timeout defaults: visibility %s handler %s drain %s", cfg.SQSVisibilityTimeout, cfg.SQSHandlerTimeout, cfg.SQSDrainTimeout)
+	}
+}
+
+// MIGRATION_DATABASE_URL may be omitted only when no migration runs here:
+// the runner's session advisory lock must not go through PgBouncer.
+func TestLoadConfig_MigrationDSNRequiredWhenMigrating(t *testing.T) {
+	setBaseEnv(t)
+	t.Setenv("MIGRATION_DATABASE_URL", "")
+	if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "MIGRATION_DATABASE_URL") {
+		t.Fatalf("RUN_MIGRATIONS defaults to true: want a MIGRATION_DATABASE_URL error, got %v", err)
+	}
+	t.Setenv("RUN_MIGRATIONS", "false")
+	if _, err := loadConfig(); err != nil {
+		t.Fatalf("no migration runs: MIGRATION_DATABASE_URL must be optional, got %v", err)
+	}
+}
+
+func TestLoadConfig_SQSAndRegionSettings(t *testing.T) {
+	setBaseEnv(t)
+	t.Setenv("AWS_REGION", "")
+	t.Setenv("AWS_DEFAULT_REGION", "ap-south-1")
+	t.Setenv("SQS_VISIBILITY_TIMEOUT", "2m")
+	t.Setenv("SQS_HANDLER_TIMEOUT", "45s")
+	t.Setenv("SQS_DRAIN_TIMEOUT", "50s")
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.AWSRegion != "ap-south-1" || cfg.SQSVisibilityTimeout != 2*time.Minute || cfg.SQSHandlerTimeout != 45*time.Second || cfg.SQSDrainTimeout != 50*time.Second {
+		t.Fatalf("got region %q visibility %s handler %s drain %s", cfg.AWSRegion, cfg.SQSVisibilityTimeout, cfg.SQSHandlerTimeout, cfg.SQSDrainTimeout)
+	}
+	t.Setenv("AWS_REGION", "eu-west-1")
+	if cfg, _ = loadConfig(); cfg.AWSRegion != "eu-west-1" {
+		t.Fatalf("AWS_REGION must win over AWS_DEFAULT_REGION, got %q", cfg.AWSRegion)
 	}
 }
 
@@ -48,6 +86,12 @@ func TestLoadConfig_RejectsInvalidValues(t *testing.T) {
 		"pgbouncer mode garbage":    {"PG_BOUNCER_MODE": "maybe"},
 		"bad stale override id":     {"STALE_PURGE_OVERRIDE_EVENT_IDS": "not-a-uuid"},
 		"zero write concurrency":    {"WRITE_CONCURRENCY": "0"},
+		"malformed visibility":      {"SQS_VISIBILITY_TIMEOUT": "60"},
+		"visibility below 1s":       {"SQS_VISIBILITY_TIMEOUT": "500ms"},
+		"visibility above 12h":      {"SQS_VISIBILITY_TIMEOUT": "13h"},
+		"zero handler timeout":      {"SQS_HANDLER_TIMEOUT": "0s"},
+		"malformed drain timeout":   {"SQS_DRAIN_TIMEOUT": "soon"},
+		"drain below handler":       {"SQS_DRAIN_TIMEOUT": "10s", "SQS_HANDLER_TIMEOUT": "30s"},
 	}
 	for name, env := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -64,6 +108,7 @@ func TestLoadConfig_RejectsInvalidValues(t *testing.T) {
 
 func TestLoadConfig_MigrateOnlyNeedsNoServiceSettings(t *testing.T) {
 	t.Setenv("MIGRATE_ONLY", "true")
+	t.Setenv("MIGRATION_DATABASE_URL", "postgres://migrator:pw@db:5432/group_mapping?sslmode=disable")
 	t.Setenv("CATALOG_SERVICE_BASE_URL", "")
 	t.Setenv("SQS_QUEUE_URL", "")
 	cfg, err := loadConfig()
@@ -151,6 +196,7 @@ func TestLoadConfig_ParsesBooleansLeniently(t *testing.T) {
 
 func TestLoadConfig_MigrateOneEnablesMigrateOnly(t *testing.T) {
 	t.Setenv("MIGRATE_ONLY", "1")
+	t.Setenv("MIGRATION_DATABASE_URL", "postgres://migrator:pw@db:5432/group_mapping?sslmode=disable")
 	t.Setenv("CATALOG_SERVICE_BASE_URL", "")
 	t.Setenv("SQS_QUEUE_URL", "")
 	cfg, err := loadConfig()
@@ -190,11 +236,30 @@ func TestFinalizePgConfig(t *testing.T) {
 			t.Fatalf("cfg=%+v err=%v", cfg, err)
 		}
 	})
+	// ConfigFromEnv derives MinConns from PG_BOUNCER_MODE before it is forced
+	// on, so unset it must come back 0 (NewPool's PgBouncer-mode default),
+	// not the direct-mode 2; an explicit PG_MIN_CONNS is kept.
+	t.Run("min conns default is the PgBouncer one", func(t *testing.T) {
+		t.Setenv("PG_MIN_CONNS", "")
+		t.Setenv("PG_BOUNCER_MODE", "")
+		cfg, err := load(t, nil)
+		if err != nil || cfg.MinConns != 0 {
+			t.Fatalf("MinConns=%d err=%v, want 0", cfg.MinConns, err)
+		}
+	})
+	t.Run("explicit min conns kept", func(t *testing.T) {
+		cfg, err := load(t, map[string]string{"PG_MIN_CONNS": "3"})
+		if err != nil || cfg.MinConns != 3 {
+			t.Fatalf("MinConns=%d err=%v, want 3", cfg.MinConns, err)
+		}
+	})
 	for name, env := range map[string]map[string]string{
 		"malformed statement timeout": {"PG_STATEMENT_TIMEOUT": "5"},
 		"negative lock timeout":       {"PG_LOCK_TIMEOUT": "-1s"},
 		"zero lock timeout":           {"PG_LOCK_TIMEOUT": "0s"},
 		"lock timeout >= statement":   {"PG_LOCK_TIMEOUT": "5s", "PG_STATEMENT_TIMEOUT": "5s"},
+		"malformed min conns":         {"PG_MIN_CONNS": "abc"},
+		"malformed max conns":         {"PG_MAX_CONNS": "-3"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := load(t, env); err == nil {

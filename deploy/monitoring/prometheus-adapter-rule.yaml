@@ -11,12 +11,9 @@
 # After applying, verify the metric is visible:
 #   kubectl get --raw /apis/custom.metrics.k8s.io/v1beta1 | jq '.resources[].name' | grep group_mapping
 #
-# Migration (observability standard, BACKWARD COMPATIBILITY): the HPA reads
-# iam_group_mapping_requests_per_second from this release on. Both names are
-# served until the sunset in deploy/monitoring/metrics-inventory.yaml, so an
-# HPA from an older chart keeps scaling during the rollout. Apply this
-# ConfigMap first, then upgrade the chart. Delete the legacy rule at the
-# sunset.
+# Apply this ConfigMap before the chart: the HPA reads
+# iam_group_mapping_requests_per_second, which is absent until the adapter
+# serves it (the HPA then scales on CPU only).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -53,17 +50,4 @@ data:
         name:
           matches: "^platform_http_requests_total$"
           as: "iam_group_mapping_requests_per_second"
-        metricsQuery: 'sum(rate(<<.Series>>{<<.LabelMatchers>>,route!~"/healthz|/readyz"}[2m])) by (<<.GroupBy>>)'
-      # DEPRECATED: the pre-standard name, identical query. Serves HPAs
-      # rendered by older charts during the rollout. Remove at the sunset.
-      - seriesQuery: 'platform_http_requests_total{namespace!="",pod!="",job="group-mapping"}'
-        resources:
-          overrides:
-            namespace:
-              resource: namespace
-            pod:
-              resource: pod
-        name:
-          matches: "^platform_http_requests_total$"
-          as: "group_mapping_requests_per_second"
         metricsQuery: 'sum(rate(<<.Series>>{<<.LabelMatchers>>,route!~"/healthz|/readyz"}[2m])) by (<<.GroupBy>>)'

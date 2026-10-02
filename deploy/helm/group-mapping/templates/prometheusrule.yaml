@@ -242,10 +242,15 @@ spec:
             runbook_url: "{{ $rb }}#groupmappingcatalogserviceunavailable"
 
         - alert: GroupMappingRequestTimeouts
-          # platform_http_request_timeouts_total fires when gincommon.TimeoutMiddleware
-          # (router.go's requestTimeout, 15s) cancels a request before the
-          # handler responds.
+          # This service's handlers answer a request whose deadline (15s,
+          # gincommon Config.RequestTimeout) or statement timeout expired with
+          # their own 503 request_timeout, counted in
+          # iam_group_mapping_request_timeouts_total{route}. gincommon's
+          # platform_http_request_timeouts_total counts only a timeout no handler
+          # answered, so it is the backstop for a handler that ignores its context.
           expr: |
+            sum(rate(iam_group_mapping_request_timeouts_total{ {{- $sel -}} }[5m])) > 0
+            or
             sum(rate(platform_http_request_timeouts_total{ {{- $sel -}} }[5m])) > 0
           for: 5m
           labels:
@@ -253,11 +258,12 @@ spec:
             metric_status: proposed
             team: platform
           annotations:
-            summary: group-mapping requests are hitting the 15s handler timeout
+            summary: group-mapping requests are timing out
             description: >-
-              One or more routes are exceeding requestTimeout before responding.
-              Check Postgres/Valkey/Catalog Service latency — a request stuck
-              past 15s is almost certainly blocked on one of those dependencies.
+              Requests are being answered 503 request_timeout: the 15s request
+              deadline or a statement timeout expired. Check Postgres/Valkey/Catalog
+              Service latency — a timed-out request is almost certainly blocked on
+              one of those dependencies.
             runbook_url: "{{ $rb }}#groupmappingrequesttimeouts"
 
         - alert: GroupMappingResolutionCanceledHigh
@@ -482,15 +488,15 @@ spec:
             runbook_url: "{{ $rb }}#groupmappingsqsdeleteerrors"
 
         - alert: GroupMappingPurgeMessageMalformed
-          # platform-events DELETES a message whose body does not unmarshal as
+          # platform-events forwards a message whose body does not unmarshal as
           # an envelope (platform_messages_failed_total{reason="malformed",
-          # event_type="unknown"}) — no retry, and no DLQ since this consumer
-          # does not use WithDLQForwarding. On this queue that is a lost
-          # TenantMembershipsPurged: a tenant's mappings are never erased
-          # (GDPR deletion path), hence severity page on the first one.
-          # The "unless ... offset" arm catches the very first occurrence:
-          # the labelled series does not exist before it, so increase()
-          # alone would read 0 for it.
+          # event_type="unknown"}) to the DLQ verbatim (WithDLQForwarding) and
+          # deletes it only once the forward succeeds. On this queue it is still
+          # a TenantMembershipsPurged that did not apply — the tenant's mappings
+          # are not erased (GDPR deletion path) — hence severity page on the
+          # first one. The "unless ... offset" arm catches the very first
+          # occurrence: the labelled series does not exist before it, so
+          # increase() alone would read 0 for it.
           expr: |
             sum by (queue) (increase(platform_messages_failed_total{ {{- $sel -}}, reason="malformed"}[15m])) > 0
             or
@@ -503,14 +509,14 @@ spec:
             severity: page
             service: group-mapping-jit-config
           annotations:
-            summary: "group-mapping dropped a malformed message from {{ $c.sourceQueueName }}"
+            summary: "group-mapping forwarded a malformed message from {{ $c.sourceQueueName }} to the DLQ"
             description: >-
               {{ "{{ $value }}" }} message(s) on {{ "{{ $labels.queue }}" }} failed to parse
-              as an event envelope and were deleted without reaching the DLQ.
+              as an event envelope and were forwarded to {{ $c.dlqName }}
+              verbatim (message attribute DLQReason "malformed message body: ...").
               If any was a TenantMembershipsPurged, that tenant's group
-              mappings were NOT deleted. Recover the body from the consumer's
-              "failed to unmarshal message body" log line and re-run the
-              cascade by hand.
+              mappings were NOT deleted. Read the body from the DLQ and re-run
+              the cascade by hand.
             runbook_url: "{{ $rb }}#groupmappingpurgemessagemalformed"
 
         - alert: GroupMappingPurgeMessageDeadLettered
@@ -520,11 +526,11 @@ spec:
           # "retries_exhausted"}, receive count past WithMaxReceiveCount(4);
           # pre-initialized at 0, so increase() sees the first one), or the
           # Glue payload will not decode (platform-events'
-          # platform_messages_failed_total{reason="decode_error"} — left visible,
-          # so it burns receives until SQS redrives it; the DeadLetterHandler
-          # never sees it). platform_dlq_messages_total cannot be used: it
-          # records this service's forwards as reason="explicit" and the
-          # observability-only DeadLetterHandler not at all. Pages instead
+          # platform_messages_failed_total{reason="decode_error"} — retried, and
+          # forwarded to the DLQ past the receive limit). The service's own
+          # metric is read because platform_dlq_messages_total records this
+          # service's forwards only as reason="explicit" (the 5th delivery as
+          # max_receive_count), without the service's reason. Pages instead
           # of waiting on GroupMappingOffboardingDLQGrowing, which needs a
           # CloudWatch exporter and lags by minutes.
           expr: |
@@ -549,6 +555,27 @@ spec:
               tenant's mappings are still present. Fix the cause, then redrive
               {{ $c.dlqName }} back to {{ $c.sourceQueueName }}.
             runbook_url: "{{ $rb }}#groupmappingpurgemessagedeadlettered"
+        - alert: GroupMappingDLQForwardFailing
+          # platform-events forwards the 5th and last delivery (and malformed
+          # bodies) to the DLQ itself (WithDLQForwarding) after DeadLetterHandler
+          # returns nil. reason="dead_letter_error" counts a dead-letter handler
+          # or a forward that failed: usually IAM (sqs:SendMessage / GetQueueUrl on
+          # the DLQ, kms:GenerateDataKey) or a deleted DLQ. The message then stays
+          # on the source queue and SQS's own redrive is the backstop, so this is
+          # a warning, not a page — but the same misconfiguration also blocks
+          # first-delivery forwarding of permanent rejects.
+          expr: |
+            sum by (queue) (increase(platform_messages_failed_total{ {{- $sel -}}, reason="dead_letter_error"}[15m])) > 0
+          labels:
+            severity: warning
+            team: platform
+          annotations:
+            summary: group-mapping cannot forward messages to its DLQ
+            description: >-
+              {{ "{{ $value | humanize }}" }} dead-letter forward(s) on {{ "{{ $labels.queue }}" }} failed in the last 15 minutes.
+              The messages fall back to SQS's redrive; check the pod role's DLQ
+              grants and that the DLQ still exists.
+            runbook_url: "{{ $rb }}#groupmappingdlqforwardfailing"
 
         - alert: GroupMappingConsumedSchemaViolation
           # A consumed payload failed its embedded schema (validateConsumed,
@@ -605,8 +632,10 @@ spec:
             summary: "{{ $c.dlqName }} has messages"
             description: >-
               {{ "{{ $value }}" }} message(s) on the dead-letter queue. Each one is a
-              TenantMembershipsPurged delivery that failed 5 consecutive processing
-              attempts. Inspect the DLQ payloads and, once the underlying
+              TenantMembershipsPurged that did not apply: a permanent reject or
+              malformed body forwarded on first delivery (message attribute
+              DLQReason), or a delivery that failed 5 times. Inspect the DLQ
+              payloads and their DLQReason and, once the underlying
               issue is fixed, redrive them back to {{ $c.sourceQueueName }}.
             runbook_url: "{{ $rb }}#groupmappingoffboardingdlqgrowing"
 
@@ -633,6 +662,149 @@ spec:
               exporter, or set alerts.consumer.cloudwatchExporter=false.
             runbook_url: "{{ $rb }}#groupmappingsqscloudwatchmetricsabsent"
         {{- end }}
+
+
+        - alert: GroupMappingConsumerHandlerErrors
+          # platform-events counts every delivery the handler failed or panicked
+          # on. A failed cascade also pages GroupMappingOffboardingCascadeFailing,
+          # but an inbox ledger failure or a panic never reaches the cascade
+          # counter, so without this they would surface only at the 5th delivery.
+          # Permanent rejects are forwarded and acknowledged, so they are not here.
+          expr: |
+            sum by (event_type, reason) (increase(platform_messages_failed_total{ {{- $sel -}}, reason=~"handler_error|handler_panic"}[15m])) > 0
+          for: 10m
+          labels:
+            severity: warning
+            team: platform
+          annotations:
+            summary: group-mapping's event handler keeps failing
+            description: >-
+              {{ "{{ $value | humanize }}" }} {{ "{{ $labels.event_type }}" }} deliveries failed with
+              {{ "{{ $labels.reason }}" }} in the last 15 minutes. They are retried, and forwarded to
+              the DLQ after the 5th delivery.
+            runbook_url: "{{ $rb }}#groupmappingconsumerhandlererrors"
+
+    # ── platform-pgcommon pool and statement health ─────────────────────────
+    # Adapted from platform-pgcommon's reference rules
+    # (monitoring/prometheus/pgcommon.rules.yml): scoped to this service's
+    # selector, recording rules named iam_group_mapping:*, severities mapped
+    # to page/warning/ticket. Error ratios pad the numerator (an error series
+    # exists only after the first error) and drop an idle pool (no sample
+    # instead of 0/0). Pool rules are per scrape target: averaging replicas
+    # hides one saturated pod, so alerts take the worst one.
+    - name: group_mapping_postgres
+      interval: 30s
+      rules:
+        - record: iam_group_mapping:db_query_error_ratio:rate5m
+          expr: |
+            (
+                sum by (pool) (rate(platform_db_queries_total{ {{- $sel -}}, outcome="error"}[5m]))
+              or
+                sum by (pool) (rate(platform_db_queries_total{ {{- $sel -}} }[5m])) * 0
+            )
+              /
+            (sum by (pool) (rate(platform_db_queries_total{ {{- $sel -}} }[5m])) > 0)
+        - record: iam_group_mapping:db_query_duration_seconds:p99_5m
+          expr: |
+            histogram_quantile(0.99, sum by (le, pool) (rate(platform_db_query_duration_seconds_bucket{ {{- $sel -}} }[5m])))
+        - record: iam_group_mapping:db_pool_acquire_error_ratio:rate5m
+          expr: |
+            (
+                sum by (pool, instance) (rate(platform_db_pool_acquires_total{ {{- $sel -}}, outcome="error"}[5m]))
+              or
+                sum by (pool, instance) (rate(platform_db_pool_acquires_total{ {{- $sel -}} }[5m])) * 0
+            )
+              /
+            (sum by (pool, instance) (rate(platform_db_pool_acquires_total{ {{- $sel -}} }[5m])) > 0)
+        - record: iam_group_mapping:db_pool_utilization:ratio
+          expr: |
+            sum by (pool, instance) (platform_db_pool_connections{ {{- $sel -}}, state="acquired"})
+              /
+            (sum by (pool, instance) (platform_db_pool_max_connections{ {{- $sel -}} }) > 0)
+
+        - alert: GroupMappingDBPoolSaturated
+          # Worst replica: one saturated pod is enough. GM-I1 logins and the
+          # consumer queue for connections next (readiness stays green while the
+          # server still answers — that is Pool.Health's saturated shortcut).
+          expr: max by (pool) (iam_group_mapping:db_pool_utilization:ratio) > 0.9
+          for: 10m
+          labels:
+            severity: warning
+            team: platform
+            metric_status: proposed
+          annotations:
+            summary: group-mapping's Postgres pool is over 90% checked out
+            description: >-
+              {{ "{{ $value | humanizePercentage }}" }} of pool {{ "{{ $labels.pool }}" }}'s connections have
+              been checked out for 10 minutes on the most-utilised replica; callers
+              are about to queue for connections.
+            runbook_url: "{{ $rb }}#groupmappingdbpoolsaturated"
+        - alert: GroupMappingDBPoolAcquireErrors
+          # Worst replica: a pod that cannot get connections fails GM-I1 logins.
+          expr: max by (pool) (iam_group_mapping:db_pool_acquire_error_ratio:rate5m) > 0.05
+          for: 5m
+          labels:
+            severity: page
+            team: platform
+            metric_status: proposed
+          annotations:
+            summary: group-mapping cannot get Postgres connections
+            description: >-
+              {{ "{{ $value | humanizePercentage }}" }} of connection acquires from pool
+              {{ "{{ $labels.pool }}" }} are failing on the worst replica (acquire timeout, closed pool
+              or database unreachable).
+            runbook_url: "{{ $rb }}#groupmappingdbpoolacquireerrors"
+        - alert: GroupMappingDBQueryErrorRatioHigh
+          expr: iam_group_mapping:db_query_error_ratio:rate5m > 0.05
+          for: 10m
+          labels:
+            severity: warning
+            team: platform
+            metric_status: proposed
+          annotations:
+            summary: over 5% of group-mapping's Postgres statements are failing
+            description: >-
+              The statement error ratio on pool {{ "{{ $labels.pool }}" }} is {{ "{{ $value | humanizePercentage }}" }}.
+            runbook_url: "{{ $rb }}#groupmappingdbqueryerrorratiohigh"
+        - alert: GroupMappingDBQueryLatencyHigh
+          expr: iam_group_mapping:db_query_duration_seconds:p99_5m > 1
+          for: 10m
+          labels:
+            severity: warning
+            team: platform
+            metric_status: proposed
+          annotations:
+            summary: group-mapping's Postgres p99 statement latency is above 1s
+            description: >-
+              p99 statement latency on pool {{ "{{ $labels.pool }}" }} is {{ "{{ $value | humanizeDuration }}" }}.
+            runbook_url: "{{ $rb }}#groupmappingdbquerylatencyhigh"
+        - alert: GroupMappingDBRetriesExhausted
+          # Reconcile writes that kept deadlocking / failing serialization through
+          # every retry: the caller got 409 mapping_conflict.
+          expr: sum by (pool, reason) (increase(platform_db_transaction_retries_exhausted_total{ {{- $sel -}} }[15m])) > 0
+          labels:
+            severity: warning
+            team: platform
+            metric_status: proposed
+          annotations:
+            summary: group-mapping transactions are failing after all retries
+            description: >-
+              {{ "{{ $value | humanize }}" }} transaction(s) on pool {{ "{{ $labels.pool }}" }} exhausted their
+              retries ({{ "{{ $labels.reason }}" }}) in 15 minutes; callers saw the failure.
+            runbook_url: "{{ $rb }}#groupmappingdbretriesexhausted"
+        - alert: GroupMappingDBSlowQueriesSustained
+          expr: sum by (pool) (rate(platform_db_slow_queries_total{ {{- $sel -}} }[10m])) > 0.1
+          for: 15m
+          labels:
+            severity: ticket
+            team: platform
+            metric_status: proposed
+          annotations:
+            summary: group-mapping has sustained slow Postgres statements
+            description: >-
+              More than one statement every 10s has exceeded the slow-query threshold
+              on pool {{ "{{ $labels.pool }}" }} for 15 minutes.
+            runbook_url: "{{ $rb }}#groupmappingdbslowqueriessustained"
 
     # ── SLOs (see deploy/monitoring/slo-rules.yml for the SLO definitions) ──
     - name: group-mapping-jit-config.slo.records
@@ -802,34 +974,4 @@ spec:
               persistent dependency failure. Check consumer logs and
               {{ $c.dlqName }} depth.
             runbook_url: "{{ $rb }}#groupmappingslo3_offboardingerrorrateelevated"
-
-    # DEPRECATED aliases (observability standard, BACKWARD COMPATIBILITY):
-    # the pre-standard recording-rule names (no iam_ level), kept only for consumers outside
-    # this repo until the sunset in deploy/monitoring/metrics-inventory.yaml.
-    # Nothing here reads them. Each alias is exactly its iam_group_mapping:*
-    # replacement (.github/scripts/check-metrics-standard.py). Delete this group
-    # at the sunset.
-    - name: group-mapping-jit-config.slo.deprecated-aliases
-      interval: 30s
-      rules:
-        - record: group_mapping:gm_i1_latency_sli:ratio_rate_5m
-          expr: iam_group_mapping:gm_i1_latency_sli:ratio_rate_5m
-        - record: group_mapping:gm_i1_latency_sli:ratio_rate_30m
-          expr: iam_group_mapping:gm_i1_latency_sli:ratio_rate_30m
-        - record: group_mapping:gm_i1_latency_sli:ratio_rate_1h
-          expr: iam_group_mapping:gm_i1_latency_sli:ratio_rate_1h
-        - record: group_mapping:gm_i1_latency_sli:ratio_rate_6h
-          expr: iam_group_mapping:gm_i1_latency_sli:ratio_rate_6h
-        - record: group_mapping:write_error_rate:ratio_rate_5m
-          expr: iam_group_mapping:write_error_rate:ratio_rate_5m
-        - record: group_mapping:write_error_rate:ratio_rate_30m
-          expr: iam_group_mapping:write_error_rate:ratio_rate_30m
-        - record: group_mapping:write_error_rate:ratio_rate_1h
-          expr: iam_group_mapping:write_error_rate:ratio_rate_1h
-        - record: group_mapping:write_error_rate:ratio_rate_6h
-          expr: iam_group_mapping:write_error_rate:ratio_rate_6h
-        - record: group_mapping:writes:rate_1h
-          expr: iam_group_mapping:writes:rate_1h
-        - record: group_mapping:offboarding_error_rate:ratio_rate_5m
-          expr: iam_group_mapping:offboarding_error_rate:ratio_rate_5m
 {{- end }}

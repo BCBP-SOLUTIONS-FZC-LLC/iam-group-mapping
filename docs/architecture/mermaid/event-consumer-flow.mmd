@@ -14,12 +14,16 @@ sequenceDiagram
     Note over SQS,DLQ: This service is receive-only on the event bus.<br/>It consumes exactly one event type and publishes zero — no outbox, no SNS producer.<br/>platform-events records platform_messages_* / platform_retry_total / platform_dlq_messages_total around the handler.
 
     SQS ->>+ PE: TenantMembershipsPurged{id, type, tenant_id, time, data}
+    alt body is not a valid envelope
+        PE ->> DLQ: WithDLQForwarding — forward the raw body + attributes (DLQReason "malformed message body: ..."), then delete the source
+    end
     opt dataschema set (Core published through its Glue codec)
         PE ->> PE: GlueDecodeCodec.Decode — strip 18-byte header, no registry lookup<br/>(without WithConsumerCodec this decode fails and Handle never runs)
     end
     alt ApproximateReceiveCount > 4 (5th and last delivery)
-        PE ->> PE: DeadLetterHandler — log "exhausted retries", count iam_group_mapping_dead_lettered_messages_total{reason="retries_exhausted"}, return error (never acks)
-        Note over PE,DLQ: SQS's RedrivePolicy (maxReceiveCount=5) then moves it to the DLQ
+        PE ->> PE: DeadLetterHandler — log "exhausted retries", count iam_group_mapping_dead_lettered_messages_total{reason="retries_exhausted"}, return nil
+        PE ->> DLQ: WithDLQForwarding — forward the original body + attributes (DLQReason "receive count N exceeded..."), then delete the source
+        Note over PE,DLQ: forward failed → the message stays and SQS's RedrivePolicy (maxReceiveCount=5) is the backstop
     end
     PE ->>+ P: Pipeline(env) — deliveries 1-4
     P ->> P: rejectMalformed — env.Type set, env.ID a UUID
@@ -56,16 +60,16 @@ sequenceDiagram
         else cascade failed
             C -->> Idem: error (not recorded)
             Idem -->> SQS: error (message stays on queue for redelivery)
-            Note over SQS,DLQ: redelivered — Handle sees deliveries 1-4, DeadLetterHandler the 5th,<br/>then SQS moves the message to the DLQ (8-day retention)
+            Note over SQS,DLQ: redelivered — Handle sees deliveries 1-4, DeadLetterHandler the 5th,<br/>then platform-events forwards it to the DLQ (14-day retention)
         end
     end
     alt permanent reject (schema_violation, malformed_envelope, payload_mismatch, stale_purge)
-        P ->>+ DLQP: SendToDLQ(queue, envelope with dataschema cleared, DLQReason)
+        P ->>+ DLQP: SendToDLQ(queue, ORIGINAL body + attributes, DLQReason)<br/>(decoded envelope, dataschema cleared, only if the original is unavailable or ErrDLQInvalidMessage)
         DLQP ->> DLQ: SendMessage (+ EventType, DLQReason, OriginalQueue, FailedAt, ConsumerName)
         DLQP -->>- P: ok
         P ->> P: count iam_group_mapping_dead_lettered_messages_total{reason}
         P -->> SQS: nil (ack — forwarded on the FIRST delivery, never retried)
-        Note over P,DLQ: forward failed, or RedrivePolicy unresolved at startup →<br/>the original error is returned: normal retry, then SQS redrive
+        Note over P,DLQ: forward failed → the original error is returned: normal retry, then redrive.<br/>A missing or malformed RedrivePolicy fails startup instead (checkDLQ)
     end
     deactivate P
     deactivate PE

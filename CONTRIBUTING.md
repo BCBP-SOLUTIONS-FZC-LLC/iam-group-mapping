@@ -80,7 +80,7 @@ For full design detail see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ### Adding a new repository migration
 
-Migrations are embedded into the binary from `internal/adapter/outbound/postgres/migrations/` and applied via `platform-pgcommon/pkg/migrate.Runner` (see `cmd/group-mapping/main.go`) — in-process at startup locally, and by the Helm chart's pre-install/pre-upgrade Job (`MIGRATE_ONLY=true`) in deployed environments. There is no separate `make migrate-up`/`migrate-down` step.
+Migrations are embedded into the binary from `internal/adapter/outbound/postgres/migrations/` and applied via `platform-pgcommon/v2/pkg/migrate.Runner` (see `cmd/group-mapping/main.go`) — in-process at startup locally, and by the Helm chart's pre-install/pre-upgrade Job (`MIGRATE_ONLY=true`) in deployed environments. There is no separate `make migrate-up`/`migrate-down` step.
 
 1. Add `NNNN_description.up.sql` and `NNNN_description.down.sql` to `internal/adapter/outbound/postgres/migrations/`. **Until the first real deployment, fold schema changes into `0001_init` instead** — the service has never been deployed, so there is no environment holding migration history to preserve. After that, numbering is monotonic (next is `0002`), never reuse, re-order, or squash — migrations become additive only; if one can fail on existing data, document the pre-check query and the dirty-state recovery in its SQL header.
 2. Verify: `make docker-up && make run` — the app applies the new migration on startup; check the log for `migrations: applied up to version N`.
