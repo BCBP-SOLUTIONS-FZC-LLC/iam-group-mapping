@@ -21,7 +21,7 @@ graph TD
 
     subgraph adapters_in["Inbound Adapters  —  internal/adapter/inbound/"]
         http_h["http/\nhandler_dept_roles · handler_dept_mappings\nhandler_tenant_roles · handler_resolution · handler_health\nrouter.go — RBAC, RLS-friendly context, docs surface\nswagger_theme.go · swagger_initializer.go · asyncapi_catalog.go\n(BCBP-themed Swagger UI + AsyncAPI event catalog)"]
-        consumer["consumer/\nOffboardingConsumer (events.Handler)\ncheck-then-mark idempotency via processed_events"]
+        consumer["consumer/\nOffboardingConsumer (events.Handler) · Pipeline (DLQ routing, checks)\nplatform-events inbox dedup via processed_events"]
     end
 
     subgraph adapters_out["Outbound Adapters  —  internal/adapter/outbound/"]
@@ -45,7 +45,7 @@ graph TD
     end
 
     subgraph observability_grp["Cross-cutting  —  internal/observability/"]
-        observability["observability/\nMetrics — group_mapping_* OTel instruments\nslog field-name constants (trace_id, request_id, tenant_id, user_id)"]
+        observability["observability/\nMetrics — the nine iam_group_mapping_* collectors (gincommon constructors)\nlogging / tracing facades over platform-gincommon\nlog field-name constants (trace_id, request_id, tenant_id, user_id)"]
     end
 
     subgraph tests["Tests  —  test/"]
@@ -87,7 +87,7 @@ graph TD
 
 > Source: [`docs/architecture/mermaid/layer-model.mmd`](docs/architecture/mermaid/layer-model.mmd)
 
-**Dependency rule:** `domain` ← `port` ← `service` ← `adapter` ← `cmd`. Nothing in `internal/core/` may import `internal/adapter/`. Enforced in CI by `go-arch-lint` (`.go-arch-lint.yml`, `make lint` invokes it via `.github/scripts/arch-lint.sh`).
+**Dependency rule:** `domain` ← `port` ← `service` ← `adapter` ← `cmd`. Nothing in `internal/core/` may import `internal/adapter/`. Enforced in CI by `go-arch-lint` (`.go-arch-lint.yml`; `make arch-lint`, also part of `make ci`, runs it via `.github/scripts/arch-lint.sh`).
 
 There is deliberately no `port.EventPublisher` and no `outbox` package — this service never publishes an event, so there is nothing for such a port to do.
 
@@ -171,7 +171,7 @@ sequenceDiagram
         RBAC ->>+ H: c.Next()
     else internal JIT resolution (GM-I1) — INTERNAL_HTTP_PORT only
         MW ->>+ H: c.Next()
-        Note over H: separate Gin engine (Router.InternalHandler) on its own listener;<br/>HTTP_PORT does not route /internal/*. No RBAC, no ProtectedMiddlewares —<br/>mTLS-only network path, tenant isolation still enforced by RLS alone
+        Note over H: separate Gin engine (Router.InternalHandler) on its own listener,<br/>HTTP_PORT does not route /internal/*. No RBAC, no ProtectedMiddlewares —<br/>mTLS-only network path, tenant isolation still enforced by RLS alone
     end
 
     Note over H: path param :id parsed as tenant UUID (uuid.Parse)<br/>request body bound + domain-level Validate() called
@@ -180,7 +180,7 @@ sequenceDiagram
         H -->> Client: 400/422 {code, message}
     else validation passes
         H ->>+ SVC: GetDeptRoleMappings / ReplaceDeptMappings / ResolveGroups / ...
-        SVC ->>+ DB: pgcommon.WithTenantTx(ctx, pool, tenantID, fn)
+        SVC ->>+ DB: postgres.withTenantTx(ctx, pool, tenantID, fn) — pgcommon.WithGUCSet + RunInTxWithRetryOpts
         Note over DB: SELECT set_config('app.tenant_id', $1, true) binds the GUC<br/>for this transaction only, then the query runs.<br/>RLS enforces isolation even if application code forgot a WHERE clause.
         DB -->>- SVC: rows (tenant-scoped) or DomainError
         SVC -->>- H: result or error
@@ -198,7 +198,7 @@ sequenceDiagram
 
 ## Reconcile write flow
 
-Every `PUT` (GM-2, GM-4, GM-6) treats the request body as the **complete desired state** for that tenant and mapping type — not a delta. `internal/core/domain/reconcile.go`'s `Reconcile[T any](current, desired []T, key func(T) string)` computes the minimal `{toInsert, toDelete}` set by natural key; rows present in both are left untouched (no spurious `UPDATE`s, no `updated_at` churn on unchanged rows).
+Every `PUT` (GM-2, GM-4, GM-5) treats the request body as the **complete desired state** for that tenant and mapping type — not a delta. `internal/core/domain/reconcile.go`'s `Reconcile[T any](current, desired []T, key func(T) string)` computes the minimal `{toInsert, toDelete}` set by natural key; rows present in both are left untouched (no spurious `UPDATE`s, no `updated_at` churn on unchanged rows).
 
 ```mermaid
 sequenceDiagram
@@ -207,7 +207,7 @@ sequenceDiagram
     participant Catalog as CatalogClient
     participant Cat as Valkey (gm:departments)
     participant Repo as Repository
-    participant TX as pgcommon.WithTenantTx
+    participant TX as withTenantTx (postgres adapter, over pgcommon)
     participant DB as PostgreSQL
     participant Cache as Valkey (gm:mappings)
 
@@ -231,7 +231,7 @@ sequenceDiagram
     end
 
     SVC ->>+ Repo: ReplaceMappings(ctx, tenantID, desired)
-    Repo ->>+ TX: WithTenantTx(ctx, pool, tenantID, fn)
+    Repo ->>+ TX: withTenantTx(ctx, pool, tenantID, fn)
     TX ->>+ DB: SELECT set_config('app.tenant_id', $1, true)
     TX ->>+ DB: set_config('statement_timeout', …, true), set_config('lock_timeout', …, true)
     TX ->>+ DB: SELECT pg_advisory_xact_lock(hashtextextended('<table>:<tenant>', 0))
@@ -271,25 +271,26 @@ The natural key per table, enforced case-insensitively by the unique `uq_*_group
 
 ## Event consumer flow
 
-This service is **receive-only** on the event bus: it consumes exactly one event type and publishes zero. There is no outbox table, no SNS/EventBridge producer, and no Glue schema registration anywhere in this codebase. The one Glue-aware piece is inbound: Core publishes `TenantMembershipsPurged` through its Glue codec when its registry is configured, and platform-events decodes `data` before `Handle` whenever `dataschema` is set, so the consumer carries a registry-free `GlueDecodeCodec` (platform-events `pkg/events/glue.go`) that strips the 18-byte header. The consumer's options live in `internal/adapter/inbound/consumer/options.go` (`Options`): `WithMaxReceiveCount(4)` + `DeadLetterHandler`, so the observability-only dead-letter log fires on the 5th and last delivery before SQS's own redrive.
+This service is **receive-only** on the event bus: it consumes exactly one event type and publishes zero. There is no outbox table, no SNS/EventBridge producer, and no Glue schema registration anywhere in this codebase. The one Glue-aware piece is inbound: Core publishes `TenantMembershipsPurged` through its Glue codec when its registry is configured, and platform-events decodes `data` before `Handle` whenever `dataschema` is set, so the consumer carries a registry-free `GlueDecodeCodec` (platform-events `pkg/events/glue.go`) that strips the 18-byte header. The consumer's options live in `internal/adapter/inbound/consumer/options.go` (`Options(concurrency, logger, metrics)`): `WithConcurrency`, `WithMaxReceiveCount(4)` + `WithDeadLetterHandler(DeadLetterHandler)`, so the observability-only dead-letter handler (log + `iam_group_mapping_dead_lettered_messages_total{reason="retries_exhausted"}`, then a non-nil error) fires on the 5th and last delivery before SQS's own redrive (`maxReceiveCount=5`), and `WithConsumerCodec(events.GlueDecodeCodec{})`.
 
-The handler is `OffboardingConsumer.Pipeline` (`pipeline.go`). From the outside in, its layers are:
+The handler is `OffboardingConsumer.Pipeline(ctx, PipelineConfig{Ledger, Validator, DLQ, QueueURL})` (`pipeline.go`). From the outside in, its layers are:
 
 1. **DLQ routing** (`dlq.go`).
-2. **`platform_messages_*` metrics.**
-3. **Envelope and consumed-schema checks.** `validateConsumed` checks `data` against the JSON Schema embedded from `api/asyncapi.yaml` by `make extract-schemas`. It makes no Glue call, and an event type with no schema passes through.
-4. **The platform-events inbox.**
-5. **`Handle`.**
+2. **Envelope and consumed-schema checks.** `rejectMalformed` requires a type and a UUID `id`; `validateConsumed` checks `data` against the JSON Schema embedded from `api/asyncapi.yaml` by `make extract-schemas`. It makes no Glue call, and an event type with no schema passes through.
+3. **The platform-events inbox** (`WithDedup` → `inbox.Handler`): a recorded `id` is acknowledged without running `Handle` and counted in `platform_duplicate_messages_total`; an `id` is recorded only after `Handle` returns nil.
+4. **`Handle`.**
 
-A **permanent reject** is an error that fails the same way on every redelivery: `schema_violation`, `malformed_envelope`, `payload_mismatch` or `stale_purge` (`dlqReason`). The router forwards it through platform-events' `DLQPublisher` to the DLQ in the queue's own `RedrivePolicy`, on the message's **first** delivery. The DLQ URL is resolved once at startup. The forwarded envelope has `dataschema` cleared, and carries the `DLQReason`/`EventType` attributes. The source message is then acknowledged. Anything else is retried until SQS's redrive, as before. If the RedrivePolicy can't be resolved at startup, or a forward fails, the reject falls back to that same retry-then-redrive path.
+There is no counting layer of the service's own: platform-events' SQS consumer records the Tier 1 `platform_messages_*`, `platform_retry_total` and `platform_dlq_messages_total` around the whole pipeline.
+
+A **permanent reject** is an error that fails the same way on every redelivery: `schema_violation`, `malformed_envelope`, `payload_mismatch` or `stale_purge` (`dlqReason`). The router forwards it through platform-events' `DLQPublisher` to the DLQ in the queue's own `RedrivePolicy`, on the message's **first** delivery. The DLQ URL is resolved once at startup. The forwarded envelope has `dataschema` cleared, and carries the `DLQReason`/`EventType` attributes. The forward is counted in `iam_group_mapping_dead_lettered_messages_total` under its own reason (platform-events counts it only as `platform_dlq_messages_total{reason="explicit"}`). The source message is then acknowledged. Anything else is retried until SQS's redrive, as before. If the RedrivePolicy can't be resolved at startup, or a forward fails, the reject falls back to that same retry-then-redrive path.
 
 ```mermaid
 sequenceDiagram
     participant SQS as tenant-lifecycle-groupmap-q
     participant PE as platform-events SQS consumer<br/>(consumer.Options)
-    participant P as consumer.Pipeline<br/>(DLQ router → metrics → checks)
-    participant C as OffboardingConsumer
-    participant Idem as processed_events
+    participant P as consumer.Pipeline<br/>(DLQ router → checks)
+    participant Idem as platform-events inbox<br/>(processed_events)
+    participant C as OffboardingConsumer.Handle
     participant SVC as OffboardingService
     participant Repo as Dept/TenantRole/Dept Repos
     participant DB as PostgreSQL
@@ -297,34 +298,32 @@ sequenceDiagram
     participant DLQ as tenant-lifecycle-groupmap-q-dlq
     participant DLQP as platform-events DLQPublisher
 
-    Note over SQS,DLQ: This service is receive-only on the event bus.<br/>It consumes exactly one event type and publishes zero — no outbox, no SNS producer.
+    Note over SQS,DLQ: This service is receive-only on the event bus.<br/>It consumes exactly one event type and publishes zero — no outbox, no SNS producer.<br/>platform-events records platform_messages_* / platform_retry_total / platform_dlq_messages_total around the handler.
 
     SQS ->>+ PE: TenantMembershipsPurged{id, type, tenant_id, time, data}
     opt dataschema set (Core published through its Glue codec)
         PE ->> PE: GlueDecodeCodec.Decode — strip 18-byte header, no registry lookup<br/>(without WithConsumerCodec this decode fails and Handle never runs)
     end
     alt ApproximateReceiveCount > 4 (5th and last delivery)
-        PE ->> PE: DeadLetterHandler — log "exhausted retries", count dlq{reason="retries_exhausted"}, return error (never acks)
+        PE ->> PE: DeadLetterHandler — log "exhausted retries", count iam_group_mapping_dead_lettered_messages_total{reason="retries_exhausted"}, return error (never acks)
         Note over PE,DLQ: SQS's RedrivePolicy (maxReceiveCount=5) then moves it to the DLQ
     end
     PE ->>+ P: Pipeline(env) — deliveries 1-4
     P ->> P: rejectMalformed — env.Type set, env.ID a UUID
     P ->> P: validateConsumed — data against the embedded schema for env.Type<br/>(schemas/*.json from api/asyncapi.yaml, no Glue call, unknown type passes through)
-    P ->>+ C: Handle(env) (via inbox dedup)
-    C ->> C: validate env.TenantID (uuid), data.tenant_id == env.tenant_id
-    alt env.time older than 8 days (maxEventAge = processed_events retention)
-        C -->> P: ErrStalePurge (zero time accepted)
-    end
-
-    C ->>+ Idem: IsProcessed(ctx, event_id)
-    Idem -->>- C: true | false
+    P ->> Idem: IsProcessed(ctx, event_id) (inbox.Handler, via WithDedup)
 
     alt already processed (duplicate redelivery)
-        C -->> SQS: nil (ack — message deleted, no cascade re-run)
+        Idem -->> SQS: nil (ack — no cascade re-run, platform_duplicate_messages_total +1)
     else not yet processed
+        Idem ->> C: Handle(env)
+        C ->> C: exact type match (unknown type → count, log, return nil)<br/>validate env.TenantID (uuid), data.tenant_id == env.tenant_id
+        alt env.time older than 8 days (maxEventAge = processed_events retention)
+            C -->> P: ErrStalePurge (zero time, or an id in STALE_PURGE_OVERRIDE_EVENT_IDS, accepted)
+        end
         C ->>+ SVC: HandleTenantOffboarded(ctx, tenant_id)
         SVC ->>+ Repo: DeleteTenantMappings(ctx, tenant_id)  — dept_role
-        Repo ->>+ DB: WithTenantTx: DELETE WHERE tenant_id=$1
+        Repo ->>+ DB: withTenantTx: DELETE WHERE tenant_id=$1
         DB -->>- Repo: rows deleted
         Repo -->>- SVC: count
         SVC ->>+ Repo: DeleteTenantMappings(ctx, tenant_id)  — tenant_role
@@ -332,26 +331,26 @@ sequenceDiagram
         SVC ->>+ Repo: DeleteTenantMappings(ctx, tenant_id)  — dept
         Repo -->>- SVC: count
         Note over SVC,Repo: three independent statements, not one transaction —<br/>each DELETE is itself idempotent (deleting rows that no<br/>longer exist is a no-op), so a partial failure is safe to<br/>retry in full on redelivery.
-        SVC ->>+ Cache: InvalidateMappings(ctx, tenant_id)
+        SVC ->>+ Cache: InvalidateMappings(ctx, tenant_id) — same fence as the write path
         Cache -->>- SVC: ok (best-effort)
         SVC ->> SVC: metrics.RecordOffboardingCascade(ctx, "success"|"error")
         SVC -->>- C: nil | error
 
         alt cascade succeeded
-            C ->>+ Idem: MarkProcessed(ctx, event_id)
-            Note over Idem: ON CONFLICT DO NOTHING — safe if a concurrent<br/>redelivery already recorded the same event_id
-            Idem -->>- C: ok
-            C -->> SQS: nil (ack — message deleted)
+            C -->> Idem: nil
+            Idem ->> Idem: MarkProcessed(ctx, event_id)<br/>ON CONFLICT DO NOTHING — safe if a concurrent<br/>redelivery already recorded the same event_id
+            Idem -->> SQS: nil (ack — message deleted)
         else cascade failed
-            C -->> SQS: error (message stays on queue for redelivery)
+            C -->> Idem: error (not recorded)
+            Idem -->> SQS: error (message stays on queue for redelivery)
             Note over SQS,DLQ: redelivered — Handle sees deliveries 1-4, DeadLetterHandler the 5th,<br/>then SQS moves the message to the DLQ (8-day retention)
         end
     end
-    deactivate C
     alt permanent reject (schema_violation, malformed_envelope, payload_mismatch, stale_purge)
         P ->>+ DLQP: SendToDLQ(queue, envelope with dataschema cleared, DLQReason)
         DLQP ->> DLQ: SendMessage (+ EventType, DLQReason, OriginalQueue, FailedAt, ConsumerName)
         DLQP -->>- P: ok
+        P ->> P: count iam_group_mapping_dead_lettered_messages_total{reason}
         P -->> SQS: nil (ack — forwarded on the FIRST delivery, never retried)
         Note over P,DLQ: forward failed, or RedrivePolicy unresolved at startup →<br/>the original error is returned: normal retry, then SQS redrive
     end
@@ -414,8 +413,8 @@ flowchart TD
         C6 -- no  --> C8["Proceed to reconcile write"]
     end
 
-    subgraph write["Write / Invalidation Path  (any PUT — GM-2, GM-4, GM-6)"]
-        W1(["Reconcile + commit inside\na single WithTenantTx"]) --> W2{"Committed?"}
+    subgraph write["Write / Invalidation Path  (any PUT — GM-2, GM-4, GM-5)"]
+        W1(["Reconcile + commit inside\na single withTenantTx"]) --> W2{"Committed?"}
         W2 -- no → rollback --> W3["No cache operation\ntransaction error returned"]
         W2 -- yes --> W4["InvalidateMappings(tenantID)\nSET gm:mappings:{tenant}:local = __invalidated__, 15s TTL\n(detached ctx, 1s/attempt, one retry — final failure\nlogged + counted, not fatal)"]
         W4 --> W5["Return updated mapping set\nReads within 15s go to Postgres uncached; after the fence\nexpires the next GM-1/GM-3/GM-6 read re-populates\n— GM-I1 is unaffected, it never used it"]
@@ -442,14 +441,14 @@ Valkey is advisory everywhere: every read path falls back to Postgres on a cache
 
 ## Data model overview
 
-Database `group_mapping` on shared RDS PostgreSQL (PgBouncer-fronted, transaction pooling). **Four tables**, defined in `internal/adapter/outbound/postgres/migrations/0001_init.up.sql` (the single pre-deploy migration), with case-insensitive natural keys (on the Go-computed `group_key` column):
+Database `group_mapping` on shared RDS PostgreSQL (PgBouncer-fronted, transaction pooling). **Four tables**: the three mapping tables, defined in `internal/adapter/outbound/postgres/migrations/0001_init.up.sql` (the single pre-deploy migration) with case-insensitive natural keys (on the Go-computed `group_key` column), and `processed_events`, whose schema platform-events' inbox owns (`inbox.ApplySchema`, applied by `RunMigrations` before `0001_init`, which only grants on it):
 
 | Table | Natural key | RLS | Notes |
 |---|---|---|---|
 | `group_dept_role_mappings` | `(tenant_id, group_key)` | `ENABLE`+`FORCE`, `REVOKE ALL FROM PUBLIC` | `role_code dept_role` (enum: `preparator`, `reviewer`, `approver`) |
 | `group_tenant_role_mappings` | `(tenant_id, group_key)` | `ENABLE`+`FORCE`, `REVOKE ALL FROM PUBLIC` | `role_code tenant_role` (enum: `tenant_owner`, `tenant_admin`, `tender_admin`, `member`), plus `CONSTRAINT chk_gtrm_no_member CHECK (role_code <> 'member')` — the DB-level backstop behind `ErrInvalidRole` (see [Key invariants](#key-invariants)) |
 | `group_dept_mappings` | `(tenant_id, group_key, department_id)` | `ENABLE`+`FORCE`, `REVOKE ALL FROM PUBLIC` | `department_id` validated against the Catalog Service (`gm:departments` cache), not a local FK — there is no local `departments` table to reference |
-| `processed_events` | `(event_id, consumer)` | none (RLS-exempt, not tenant-scoped) | Global idempotency ledger; 8-day retention, pruned at startup (after ≤1m jitter) and then hourly (`runProcessedEventsCleanup`, `cmd/group-mapping/main.go`) |
+| `processed_events` | `(event_id, consumer)` | none (RLS-exempt, not tenant-scoped) | Global idempotency ledger (platform-events `inbox.Store`, `consumer = offboarding_consumer`); 8-day retention, pruned by `inbox.Store.Prune` at startup (after ≤1m jitter) and then hourly (`runProcessedEventsCleanup`, `cmd/group-mapping/main.go`) |
 
 Every mapping table carries `id`, `tenant_id`, `keycloak_group_name text NOT NULL CHECK (keycloak_group_name <> '')`, `group_key text NOT NULL CHECK (group_key <> '')`, `created_at`, `updated_at`, and `record_version bigint NOT NULL DEFAULT 1 CHECK (record_version > 0)`, bumped by the shared `touch_row()` `BEFORE UPDATE ... FOR EACH ROW` trigger, guarded by `WHEN (OLD.* IS DISTINCT FROM NEW.*)` so a no-op reconcile write never spuriously advances the version (see [Reconcile write flow](#reconcile-write-flow) and [Concurrency](#concurrency)).
 
@@ -469,13 +468,13 @@ Full table/enum/constraint catalogue is in [`.claude/database.md`](.claude/datab
 ```mermaid
 sequenceDiagram
     participant Caller as Service method
-    participant TX as pgcommon.WithTenantTx
+    participant TX as withTenantTx (postgres adapter)
     participant Pool as pgx Pool (platform-pgcommon)
     participant DB as PostgreSQL (RLS)
 
-    Note over Caller,TX: Every tenant-scoped repository call goes through WithTenantTx —<br/>there is no code path that hands out a bare connection/tx.
+    Note over Caller,TX: Every tenant-scoped repository call goes through withTenantTx —<br/>there is no code path that hands out a bare connection/tx.
 
-    Caller ->>+ TX: WithTenantTx(ctx, pool, tenantID, fn)
+    Caller ->>+ TX: withTenantTx(ctx, pool, tenantID, fn)
     TX ->>+ Pool: Begin(ctx)
     Pool ->>+ DB: BEGIN
     DB -->>- Pool: tx started
@@ -501,14 +500,14 @@ sequenceDiagram
 
 All three mapping tables have both `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` (`internal/adapter/outbound/postgres/migrations/0001_init.up.sql`). `FORCE` matters: without it, RLS is bypassed for the table owner, which would silently defeat the policy for any migration or admin tooling that connects as the owning role. The runtime role, `group_mapping_app`, is created `NOBYPASSRLS` in the same migration — and the migration refuses to proceed against a pre-existing role that is `SUPERUSER` or `BYPASSRLS` — so it can never bypass RLS even by accident, and no future migration may widen that grant. `PG_BOUNCER_MODE=false` is rejected at startup, so the tenant GUC is always bound transaction-locally.
 
-`processed_events` (also `internal/adapter/outbound/postgres/migrations/0001_init.up.sql`) intentionally carries **no** RLS policy — it is not tenant-scoped data, it is a global idempotency ledger keyed by `event_id`, so `inbox.Store (platform-events)` uses `withPool` (a GUC-less transaction) rather than `WithTenantTx`.
+`processed_events` (created by platform-events' `inbox.ApplySchema`; `0001_init.up.sql` only grants on it) intentionally carries **no** RLS policy — it is not tenant-scoped data, it is a global idempotency ledger keyed by `(event_id, consumer)`, so platform-events' `inbox.Store` queries it on the app-role pool with no tenant GUC rather than through `withTenantTx`.
 
 ## Observability stack
 
 ```mermaid
 graph LR
     subgraph request["Per-request middleware chain (router.go)"]
-        obs_mw["gincommon.ObservabilityMiddlewares\n· panic recovery — defer recover(), log panic + stack, 500 JSON\n· request-id — read/generate X-Request-Id\n· OTel HTTP server span — extracts incoming traceparent\n· correlation response headers — X-Trace-Id / X-Request-Id\n· http_* Prometheus metrics\n· structured http_request log"]
+        obs_mw["gincommon.ObservabilityMiddlewares\n· panic recovery — defer recover(), log panic + stack, 500 JSON\n· request-id — read/generate X-Request-Id\n· OTel HTTP server span — extracts incoming traceparent\n· correlation response headers — X-Trace-Id / X-Request-Id\n· platform_http_* Prometheus metrics\n· structured http_request log"]
         reqctx["gincommon.ProtectedMiddlewares (GM-1..GM-6 only)\n· parse X-Tenant-Id / X-User-Id / X-Tenant-Roles\n· store RequestContext in Gin context"]
     end
 
@@ -516,7 +515,7 @@ graph LR
         p1["platform_http_requests_total\n{method, route, status_class, error_class}\n(gincommon)"]
         p2["platform_http_request_duration_seconds\n{method, route, status_class, error_class}\n(gincommon)"]
         p2b["platform_http_request_timeouts_total\n{method, route} — fires on gincommon.TimeoutMiddleware\n(router.go's requestTimeout, 15s)"]
-        ptier1["platform_messages_received/processed/failed_total,\nplatform_retry_total, platform_dlq_messages_total\n{queue} — Tier 1, offboarding consumer\n(every series also carries domain, environment,\nservice, version — injected centrally)"]
+        ptier1["platform_messages_received/processed/failed_total,\nplatform_retry_total, platform_dlq_messages_total,\nplatform_duplicate_messages_total\n{queue / operation, event_type, reason} — platform-events,\naround the offboarding consumer handler\n(every series carries domain, environment, service,\ninjected centrally — version only on platform_build_info)"]
         p3["iam_group_mapping_writes_total\n{mapping_type, result}\nmapping_type ∈ {dept_role, tenant_role, dept}"]
         p4["iam_group_mapping_resolution_calls_total\n{result}  — GM-I1 calls\n(client cancel → result=canceled, not error)"]
         p5["iam_group_mapping_tenant_offboarding_cascade_total\n{result}  — offboarding consumer"]
@@ -524,11 +523,13 @@ graph LR
         p7["iam_group_mapping_cache_requests_total\n{key, result} — per-lookup counter\nthe cache-hit alert rates"]
         p8["iam_group_mapping_cache_invalidation_failures_total\npost-commit fence failed after its retry"]
         p9["iam_group_mapping_db_up\ngauge 1/0 — /readyz Postgres check (dbReadiness)"]
+        p10["iam_group_mapping_unknown_event_acknowledged_total\n{consumer, event_type} — unwired event types acked"]
+        p11["iam_group_mapping_dead_lettered_messages_total\n{queue, event_type, reason} — retries_exhausted (5th delivery)\nand permanent rejects forwarded to the DLQ"]
     end
 
     subgraph otel["OpenTelemetry Traces"]
         ot1["HTTP server span per request\n(gincommon.TracingMiddleware) + child spans per\nservice method (tracer.Start in GroupMappingService /\nOffboardingService / OffboardingConsumer) + pgcommon's\nown db.query spans (Config.Tracer)"]
-        ot2["OTLP/gRPC export\n→ OTEL_EXPORTER_OTLP_ENDPOINT\n(bootstrapped by gincommon.InitTracing, cmd/group-mapping/telemetry.go)"]
+        ot2["OTLP/gRPC export\n→ OTEL_EXPORTER_OTLP_ENDPOINT\n(bootstrapped by gincommon.InitTracingWithConfig, cmd/group-mapping/telemetry.go)"]
     end
 
     subgraph logs["Structured Logs  (Zap, via platform-gincommon)"]
@@ -538,7 +539,7 @@ graph LR
     end
 
     subgraph db_obs["Database"]
-        db1["pgx pool (platform-pgcommon)\n· WithTenantTx wraps every tenant-scoped query\n· connection pooling safe under PgBouncer\n  transaction-pooling mode\n· Config.Tracer emits db.query spans +\n  platform_db_queries_total/_duration_seconds\n· Config.Logger (LoggerAdapter) routes slow-query\n  WARNs through the same Zap sink as everything else"]
+        db1["pgx pool (platform-pgcommon)\n· withTenantTx wraps every tenant-scoped query\n· connection pooling safe under PgBouncer\n  transaction-pooling mode\n· Config.Tracer emits db.query spans\n· pgmetrics: platform_db_* {pool}, e.g.\n  platform_db_queries_total, platform_db_query_duration_seconds\n· Config.Logger (LoggerAdapter) routes slow-query\n  WARNs through the same Zap sink as everything else"]
     end
 
     subgraph bg["Background goroutine (cmd/group-mapping/main.go)"]
@@ -556,6 +557,12 @@ graph LR
 ```
 
 > Source: [`docs/architecture/mermaid/observability-stack.mmd`](docs/architecture/mermaid/observability-stack.mmd)
+
+Metrics follow the Enterprise Platform Observability Standard; [`docs/observability/README.md`](docs/observability/README.md) explains how, and [`deploy/monitoring/metrics-inventory.yaml`](deploy/monitoring/metrics-inventory.yaml) is the contract. Tier 1 (`platform_*`) comes only from the libraries: `platform_http_*` and `platform_build_info` (platform-gincommon v1.5.0), `platform_messages_*`, `platform_retry_total`, `platform_dlq_messages_total` and `platform_duplicate_messages_total` (platform-events v2.0.0), and `platform_db_*`, labelled `pool` (platform-pgcommon v2.0.0). Tier 2 (`iam_*`) has none adopted. Tier 3 is the nine `iam_group_mapping_*` collectors in `internal/observability/metrics.go`, built with gincommon's constructors on `gincommon.MetricsRegisterer()`, which `events.InitMetrics` and `pgmetrics.InitWithIdentity` also register on, so one scrape of `METRICS_PORT` serves all of them.
+
+Every series carries `domain="iam"`, `service` (`APP_NAME`, else `group-mapping`) and `environment` (`ENVIRONMENT` normalized to `dev`/`test`/`staging`/`prod` by `observability.MetricsEnvironment`), injected once in `cmd/group-mapping/telemetry.go` and passed as the same identity to both libraries. `version` is only on `platform_build_info`, by design: join on it to break a query down by build. The `go_*`/`process_*`/`promhttp_*` runtime families carry none and are exempt. `cmd/group-mapping/metrics_contract_test.go` checks the real `/metrics` wiring against the inventory, and `.github/scripts/check-metrics-standard.py` (`make metrics-check`, `validate-chart.sh`) checks the inventory against the registry mirror and every rule, dashboard and HPA reference against the inventory. [`docs/observability/metric-registry.md`](docs/observability/metric-registry.md) is generated from these files by `make metrics-inventory`; CI fails when it is stale.
+
+The legacy `group_mapping_*` metric twins are gone. The `group_mapping:*` recording-rule aliases and the HPA alias `group_mapping_requests_per_second` remain until the sunset, 2026-12-31 (proposed); [`docs/observability/migration.md`](docs/observability/migration.md) maps the old names and lists the removal checklist. Every alert's `runbook_url` resolves to a heading in [`docs/observability/runbooks.md`](docs/observability/runbooks.md).
 
 ## Concurrency
 
@@ -609,17 +616,17 @@ Migrations are embedded in the binary and applied via `platform-pgcommon/pkg/mig
 
 ## Testing strategy
 
-- **Unit** (beside production code, no Docker) — `internal/core/domain/reconcile_test.go` (the generic diff algorithm in isolation); `internal/core/service/{group_mapping_service,offboarding_service}_test.go` (fully mocked ports — validation branches, cache-hit/miss paths, GM-I1's cache-bypass invariant); `internal/adapter/inbound/http/*_test.go` (`router_test.go`, `security_test.go`, `input_validation_test.go`, `roles_test.go`, `method_allowed_test.go`, `health_infrastructure_test.go`, `resolution_test.go`, `contract_response_test.go`, `org_membership_contract_test.go`, `asyncapi_catalog_internal_test.go` — functional `fake*` mocks of every port); `internal/adapter/outbound/postgres/{dsn,tenanttx,logger_adapter}_test.go` (pure-logic branches — DSN assembly, SQLSTATE classification — that don't need a live database); `internal/adapter/inbound/consumer/offboarding_consumer_test.go`; `internal/observability/{metrics,logging,tracing,facade_internal}_test.go` (the gincommon-backed logging/tracing/metrics facade).
+- **Unit** (beside production code, no Docker) — `internal/core/domain/reconcile_test.go` (the generic diff algorithm in isolation); `internal/core/service/{group_mapping_service,offboarding_service}_test.go` (fully mocked ports — validation branches, cache-hit/miss paths, GM-I1's cache-bypass invariant); `internal/adapter/inbound/http/*_test.go` (`router_test.go`, `security_test.go`, `input_validation_test.go`, `method_allowed_test.go`, `health_infrastructure_test.go`, `resolution_test.go`, `contract_response_test.go`, `org_membership_contract_test.go`, `asyncapi_catalog_internal_test.go` — functional `fake*` mocks of every port); `internal/adapter/outbound/postgres/{tenanttx,logger_adapter}_test.go` (pure-logic branches — SQLSTATE classification — that don't need a live database); `internal/adapter/inbound/consumer/{offboarding_consumer,pipeline,schema_validator_internal}_test.go` (Handle, DLQ routing of permanent rejects, the embedded consumed schema); `internal/observability/{metrics,logging,tracing,facade_internal}_test.go` (the gincommon-backed logging/tracing/metrics facade).
 
 - **RLS** (`test/rls/`, testcontainers-go, real Postgres, full migration suite) — `TestRLS_MissingTenantGUC_ReturnsZeroRows`, `TestRLS_CrossTenantRead_Denied`, `TestRLS_CrossTenantWrite_Denied`, `TestRLS_CrossTenantUpdate_Denied`, and the critical `TestRLS_NoGUCLeakageAcrossPooledConnection` — two transactions back-to-back on one pooled connection, the second with no GUC bound at all, proving the `NULLIF(current_setting(...), '')` fail-closed cast (see [RLS and GUC injection](#row-level-security-rls-and-guc-injection)) actually holds under PgBouncer-style connection reuse, not just in theory. `test/rls/repository_path_test.go` drives the real repositories through `withTenantTx` (not hand-written SQL) and covers the DELETE policy.
 
-- **Integration** (`test/integration/`, testcontainers, real Postgres + Valkey) — `TestCache_*` (round-trip and connection-error handling for both cache regions); `TestTrigger_*` (`record_version` behavior — new row starts at 1, a reconcile-retained row's version stays put, an identical write is a no-op, delete-and-reinsert gets a fresh version); `TestService_*` (`ReplaceDeptMappings` against a real Catalog Service double, real cache invalidation); `TestInboxStore_AsAppRole` (platform-events inbox ledger on the app-role pool: lifecycle, per-consumer isolation, retention pruning); `hardening_test.go` (concurrent first PUTs serialize on the advisory lock, the case-insensitive unique index, `23505`/reconcile-lock `55P03` → `mapping_conflict`, `lock_timeout` enforcement, the cache invalidation fence); `readiness_fixes_test.go` (closed pool → `503 db_unavailable`, non-ASCII case folding resolving across case, the migration refusing a `BYPASSRLS` app role). Unit additions: `cmd/group-mapping/config_test.go` (startup validation — booleans, `ENVIRONMENT`, ports, timeout ordering, `PG_BOUNCER_MODE`), `cmd/group-mapping/readiness_test.go` (`dbReadiness` — saturated pool reports ready without a ping, `iam_group_mapping_db_up`) and `internal/adapter/inbound/http/request_hardening_test.go` (required `mappings`/`groups`, size caps, trimming, case-insensitive duplicates); catalogclient refetch and response-limit tests.
+- **Integration** (`test/integration/`, testcontainers, real Postgres + Valkey) — `TestCache_*` (round-trip and connection-error handling for both cache regions); `TestTrigger_*` (`record_version` behavior — new row starts at 1, a reconcile-retained row's version stays put, an identical write is a no-op, delete-and-reinsert gets a fresh version); `TestService_*` (`ReplaceDeptMappings` against a real Catalog Service double, real cache invalidation); `TestInboxStore_AsAppRole` (platform-events inbox ledger on the app-role pool: lifecycle, per-consumer isolation, retention pruning); `hardening_test.go` (concurrent first PUTs serialize on the advisory lock, the case-insensitive unique index, `23505`/reconcile-lock `55P03` → `mapping_conflict`, `lock_timeout` enforcement, the cache invalidation fence); `readiness_fixes_test.go` (closed pool → `503 db_unavailable`, non-ASCII case folding resolving across case, the migration refusing a `BYPASSRLS` app role). `consumer_floci_test.go` / `consumer_dlq_floci_test.go` run the real consumer options and DLQ forwarding against floci SQS. Unit additions: `cmd/group-mapping/metrics_contract_test.go` (the real `/metrics` wiring against `deploy/monitoring/metrics-inventory.yaml`: types, labels, required identity labels, `version` only on `platform_build_info`), `cmd/group-mapping/config_test.go` (startup validation — booleans, `ENVIRONMENT`, ports, timeout ordering, `PG_BOUNCER_MODE`), `cmd/group-mapping/readiness_test.go` (`dbReadiness` — saturated pool reports ready without a ping, `iam_group_mapping_db_up`) and `internal/adapter/inbound/http/request_hardening_test.go` (required `mappings`/`groups`, size caps, trimming, case-insensitive duplicates); catalogclient refetch and response-limit tests.
 
 - **E2E** (`test/e2e/`, `-tags=e2e`) — `TestE2E_ConfigureThenResolve_AlwaysReadsLive` and `TestE2E_ConfigureThenList_PopulatesAndHitsAdminCache` wire the real `httpadapter.NewRouter` (the same function `cmd/group-mapping/main.go` calls), so the e2e suite and production share one route table by construction rather than a hand-copied duplicate that could drift.
 
 - **Smoke** (CI only, `.github/scripts/smoke-tests.sh`) — a Docker-image gate, not a functional test: image size ≤ 200 MB plus a startup-gate check that the built image exits with exactly code 1 and prints the expected `loadConfig` messages on missing required env vars and on an invalid boolean/`ENVIRONMENT`.
 
-Coverage is measured over `./internal/...` via `make cover-func`/`make cover`, merging unit + integration + RLS profiles (`scripts/merge_coverage.py`). `.github/scripts/coverage-gate.sh` enforces `COVERAGE_THRESHOLD` (default 95%) — unlike a sibling service whose own gate sits unmet against its actual coverage, this service's merged coverage runs **above** the gate today (~95.2%), so `make test-ci` genuinely passes rather than needing an explicit downward pin to match reality.
+Coverage is measured over `./internal/...` via `make cover-func`/`make cover`, merging unit + integration + RLS profiles (`scripts/merge_coverage.py`). `.github/scripts/coverage-gate.sh` enforces `COVERAGE_THRESHOLD` (98%; merged coverage ~99.8%) — unlike a sibling service whose own gate sits unmet against its actual coverage, this service's merged coverage runs **above** the gate today (~95.2%), so `make test-ci` genuinely passes rather than needing an explicit downward pin to match reality.
 
 ## Event contract governance
 
@@ -661,8 +668,8 @@ A small number of judgment calls and bug fixes came out of a post-implementation
 1. **`ApplyStatementTimeout`'s query-string separator.** `internal/adapter/outbound/postgres/dsn.go` unconditionally appended `&options=...` to a DSN when `PG_STATEMENT_TIMEOUT` was set, assuming the DSN already had a `?`-prefixed query string. Every DSN this service ships in `.env.example`/Helm values does (`?sslmode=...`), which masked the bug — but a `MIGRATION_DATABASE_URL` supplied as a bare `postgres://user:pass@host:5432/db` (a normal way to hand a DSN via a secrets manager) would produce a malformed `.../db&options=...` DSN with no preceding `?`, breaking the in-process migration step this service's own startup depends on (see [Migration safety](#migration-safety)) on a genuinely fresh deploy. Fixed to pick `?` vs `&` based on whether the DSN already carries a query string; covered by `TestApplyStatementTimeout_BareDSNWithNoQueryString`. *(Later superseded: `dsn.go` was removed. DSNs come from `pgcommon.ConfigFromEnv`/`MigrationDSNFromEnv` with no timeout options, and timeouts are pgcommon's per-transaction `Config.StatementTimeout`/`LockTimeout`.)*.
 2. **SQLSTATE classification by structured code, not error text.** `tenanttx.go`'s `isOperatorOrSystemErrorSQLState` (SQLSTATE class 57/58 → `db_unavailable`, 503) substring-matched the *formatted* error text for `"SQLSTATE 57"`/`"SQLSTATE 58"` rather than inspecting `*pgconn.PgError.Code` directly. This conflated `query_canceled` (57014 — what Postgres reports when the `PG_STATEMENT_TIMEOUT` introduced above actually fires on a slow-but-healthy query) with a genuine connectivity/resource outage, making an ordinary statement timeout indistinguishable from a real incident in monitoring. Fixed to classify via `errors.As(err, &pgconn.PgError{})` and `.Code`, with `query_canceled` explicitly excluded; covered by `TestWrapConnErr_QueryCanceledPassesThrough` and `TestWrapConnErr_ClassifiesByStructuredCodeNotMessageText`.
 3. **`ObservabilityMiddlewares`' `ServiceName` resolved independently in two places.** `cmd/group-mapping/telemetry.go`'s composition-root call resolved `ServiceName` from `APP_NAME` (falling back to a constant); `router.go`'s own call hardcoded the constant directly. The two would silently disagree whenever `APP_NAME` was customized (e.g. a per-cell deployment), splitting metrics/traces/logs across two different `service` labels for the same process. Fixed by giving `router.go` its own `resolveServiceName()` that resolves `APP_NAME` the same way.
-4. **`setupTelemetry` mutated its own process environment.** A prior revision called `os.Setenv` on `APP_ENV`/`APP_NAME`/`OTEL_SERVICE_NAME`/`BUILD_VERSION` purely to feed `gincommon.InitTracingFromEnv`'s own env-reading, even though every one of those values was already known in Go at that point (and every real deployment already sets them explicitly in `.env.example`/Helm values, so the fallback logic was doing nothing in practice). Replaced with a direct `gincommon.InitTracing(service, version, endpoint)` call — same resolved values, no global mutable-state side effect for other code to observe during or after startup.
-5. **`processed_events` retention floored to whole days.** `inbox.Store.Prune` (platform-events)/`Prune` converted the caller's `time.Duration` retention to `int(retention.Hours()/24)` before building the `make_interval(days => $1)` cutoff — a sub-day retention (e.g. 90 minutes, plausible in a test or a future non-default config) silently rounded up to a full day, deleting nothing until 24h had passed regardless of what was actually requested. `Prune` now takes `time.Duration` straight through to `make_interval(secs => $1)`, honoring the exact value; covered by the integration test `TestProcessedEventsRepository_CleanupExpired_HonorsSubDayPrecision` against a real Postgres. *(Later superseded: dedup moved to platform-events' inbox; `inbox.Store.Prune` takes the duration the same way.)*
+4. **`setupTelemetry` mutated its own process environment.** A prior revision called `os.Setenv` on `APP_ENV`/`APP_NAME`/`OTEL_SERVICE_NAME`/`BUILD_VERSION` purely to feed `gincommon.InitTracingFromEnv`'s own env-reading, even though every one of those values was already known in Go at that point (and every real deployment already sets them explicitly in `.env.example`/Helm values, so the fallback logic was doing nothing in practice). Replaced with a direct `gincommon.InitTracingWithConfig(service, version, endpoint)` call — same resolved values, no global mutable-state side effect for other code to observe during or after startup.
+5. **`processed_events` retention floored to whole days.** `inbox.Store.Prune` (platform-events)/`Prune` converted the caller's `time.Duration` retention to `int(retention.Hours()/24)` before building the `make_interval(days => $1)` cutoff — a sub-day retention (e.g. 90 minutes, plausible in a test or a future non-default config) silently rounded up to a full day, deleting nothing until 24h had passed regardless of what was actually requested. `Prune` now takes `time.Duration` straight through to `make_interval(secs => $1)`, honoring the exact value; covered at the time by the integration test `TestProcessedEventsRepository_CleanupExpired_HonorsSubDayPrecision` against a real Postgres. *(Later superseded: dedup moved to platform-events' inbox, that repository and its test were removed, and `inbox.Store.Prune` takes the duration the same way; `TestInboxStore_AsAppRole` covers retention pruning.)*
 
 ## Documentation assets
 
@@ -673,6 +680,11 @@ A small number of judgment calls and bug fixes came out of a post-implementation
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Development setup, extending the service, testing, PR process |
 | [CHANGELOG.md](CHANGELOG.md) | Keep a Changelog — required entry under `[Unreleased]` for any change touching `cmd/`, `internal/`, `api/`, or `deploy/` |
 | [docs/architecture/README.md](docs/architecture/README.md) | Index of the Mermaid source files embedded above |
+| [docs/observability/README.md](docs/observability/README.md) | How the observability standard is applied: tiers, identity labels, library metrics, CI enforcement, compatibility period, governance, SLOs, HPA |
+| [docs/observability/metric-registry.md](docs/observability/metric-registry.md) | Generated (`make metrics-inventory`) metric, label, rule and alert reference — never hand-edited |
+| [docs/observability/migration.md](docs/observability/migration.md) | Pre-standard metric names → replacements, deprecated aliases, sunset checklist |
+| [docs/observability/runbooks.md](docs/observability/runbooks.md) | One runbook per alert; every `runbook_url` points here |
+| [docs/runbooks.md](docs/runbooks.md) | Operational procedures: deploy/rollback, startup refused, stale purge refused, accepted risks, backup/restore |
 | [api/asyncapi.yaml](api/asyncapi.yaml) | Hand-maintained source-of-truth spec, embedded exactly once by `api/embed.go` and served at `/asyncapi.yaml` — the REST contract has no equivalent; `docs/swagger/` (generated) is the only REST API doc surface |
 | [.claude/CLAUDE.md](.claude/CLAUDE.md) | Codebase guidance for Claude Code: commands, package layout, key files |
 | [.claude/database.md](.claude/database.md) | Full table/enum/RLS/pool/migration/trigger catalogue (see [Data model overview](#data-model-overview)) |

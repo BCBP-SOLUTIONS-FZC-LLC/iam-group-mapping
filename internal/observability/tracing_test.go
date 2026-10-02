@@ -31,3 +31,17 @@ func TestTracingHelpers_NoSpan(t *testing.T) {
 	_, span := observability.NoopTracer().Start(ctx, "x")
 	span.End()
 }
+
+// NewTracer forwards to gincommon's TracerProvider: it returns a usable
+// tracer whose spans carry the returned context.
+func TestNewTracer_StartsSpans(t *testing.T) {
+	tr := observability.NewTracer("group-mapping-test")
+	if tr == nil {
+		t.Fatal("NewTracer returned nil")
+	}
+	ctx, span := tr.Start(context.Background(), "op")
+	defer span.End()
+	if ctx == nil || span == nil {
+		t.Fatalf("Start returned ctx=%v span=%v", ctx, span)
+	}
+}

@@ -5,16 +5,15 @@
 **Pool configuration** (`cmd/group-mapping/main.go`), matching `iam-user-profile`'s and `iam-org-membership`'s own wiring:
 ```go
 pgCfg, pgWarnings := pgcommon.ConfigFromEnv()  // DATABASE_URL/PG_* — one DSN/pool-sizing implementation
-// ... log pgWarnings ...
+finalizePgConfig(&pgCfg, pgWarnings)  // 5s/3s defaults, lock < statement rule, PGBouncerMode = true (forced; library default is false — loadConfig rejects PG_BOUNCER_MODE=false)
 pgCfg.GUCProvider = pgcommon.GUCSetFromContext
-pgCfg.PGBouncerMode = true  // forced; library default is false — loadConfig rejects PG_BOUNCER_MODE=false
-pgCfg.Logger = postgres.NewLoggerAdapter(logger)  // pgcommon v1.2.0+ domain.Logger — see below
+pgCfg.Logger = postgres.NewLoggerAdapter(logger)  // pgcommon's public pkg/domain.Logger — see below
 pgCfg.Tracer = observability.NewPgTracer(ginCfg.ServiceName)  // db.query spans on gincommon's TracerProvider (internal/observability/tracing.go)
-pgcommon.NewPool(ctx, pgCfg)
+pgcommon.NewPool(ctx, pgCfg)  // after initMetrics (pgmetrics.InitWithIdentity) and RunMigrations
 ```
 `PGBouncerMode: true` forces `platform-pgcommon` to bind RLS GUCs **transaction-locally** (`set_config(..., true)`), never session-wide, so a pooled physical connection can never leak one tenant's GUC into the next transaction — the RLS test suite depends on this. An explicit `PG_BOUNCER_MODE=false` (or any value `strconv.ParseBool` rejects) fails startup in `cmd/group-mapping/config.go`, rather than being silently overridden. `MaxConns`/`MinConns`/`SlowQueryThreshold` are no longer hardcoded here; they come from `ConfigFromEnv()`'s `PG_MAX_CONNS`/`PG_MIN_CONNS`/`PG_SLOW_QUERY_THRESHOLD` env vars, defaulting to the same values (10/2/200ms) this service previously hardcoded.
 
-**Logger** (`internal/adapter/outbound/postgres/logger_adapter.go`): `pgcommon.Config.Logger` was retyped in v1.2.0 against a public `pkg/domain.Logger` (previously an internal, externally-unimplementable interface) — `LoggerAdapter` wraps this service's own `port.Logger` to satisfy it, so pgcommon's slow-query WARN log now routes through the same Zap-backed sink as everything else, matching both sibling services' identical `LoggerAdapter`.
+**Logger** (`internal/adapter/outbound/postgres/logger_adapter.go`): `pgcommon.Config.Logger` is typed against pgcommon's public `pkg/domain.Logger` — `LoggerAdapter` wraps this service's own `port.Logger` to satisfy it, so pgcommon's slow-query WARN log now routes through the same Zap-backed sink as everything else, matching both sibling services' identical `LoggerAdapter`.
 
 **GUC for RLS tenant scoping:** `app.tenant_id` (custom GUC).
 
@@ -25,7 +24,7 @@ pgcommon.NewPool(ctx, pgCfg)
 | `group_dept_role_mappings` | Group → at most one department-role level per tenant (GDRM-1) | Yes | Yes (`FORCE`) |
 | `group_tenant_role_mappings` | Group → tenant-level role | Yes | Yes (`FORCE`) |
 | `group_dept_mappings` | Group → one or more departments (GDM-1) | Yes | Yes (`FORCE`) |
-| `processed_events` | SQS consumer idempotency ledger | No | No (deliberately — see below) |
+| `processed_events` | SQS consumer idempotency ledger — schema owned by platform-events' inbox (`inbox.ApplySchema`) | No | No (deliberately — see below) |
 
 ## Table shapes
 
@@ -61,6 +60,7 @@ updated_at timestamptz NOT NULL DEFAULT now()
 Uniqueness (GDM-1 — a group MAY map to multiple departments, so `department_id` is part of the natural key): `uq_gdm_tenant_group_key_dept UNIQUE INDEX (tenant_id, group_key, department_id)` (its leading columns also serve lookups and tenant-scoped reads/deletes). No FK on `department_id` — it's validated against the Catalog Service over HTTP at write time (GM-4), not enforced by Postgres.
 
 ### `processed_events`
+Owned by platform-events (`pkg/inbox` migration `001_create_processed_events`, applied by `inbox.ApplySchema` with its own `inbox_migrations` tracking table, from `postgres.RunMigrations` **before** `0001_init`, which only grants on it):
 ```sql
 event_id uuid NOT NULL
 consumer text NOT NULL
@@ -106,13 +106,16 @@ CLI step; the tracking table is
 30s `lock_timeout`, so concurrent pods starting during a rolling deploy
 serialize on it rather than double-applying.
 
+`RunMigrations` first applies platform-events' inbox schema
+(`inbox.ApplySchema` — `processed_events`, tracked in `inbox_migrations`, so it
+never collides with `pgcommon_migrations`), then `0001_init`.
+
 `0001_init` is the pre-deploy squash of seven original incremental
 migrations. It creates, in order: the `dept_role`/`tenant_role` enums; the
 `touch_row()` trigger function; all three mapping tables (each with its
 indexes, touch trigger, `ENABLE`/`FORCE ROW LEVEL SECURITY`, `REVOKE ALL
 FROM PUBLIC`, and the fail-closed `tenant_isolation` policy using
-`NULLIF(...,'')::uuid`); `processed_events` (no RLS, composite PK
-`(event_id, consumer)`); the `group_mapping_app` runtime role — created
+`NULLIF(...,'')::uuid`); the `group_mapping_app` runtime role — created
 `NOLOGIN NOSUPERUSER NOBYPASSRLS` with **no password** if absent, and a
 `RAISE EXCEPTION` if an existing role is `SUPERUSER` or `BYPASSRLS`;
 `REVOKE CREATE ON SCHEMA public FROM PUBLIC`; and the app role's grants. The
@@ -151,14 +154,14 @@ CREATE POLICY tenant_isolation ON group_dept_role_mappings
 
 **GUC injection from Go** (`internal/adapter/outbound/postgres/tenanttx.go`) — the only sanctioned path:
 ```go
-func withTenantTx(ctx context.Context, pool *pgcommon.Pool, tenantID uuid.UUID, fn func(ctx context.Context, tx pgx.Tx) error) error {
+func withTenantTx(ctx context.Context, pool *pgcommon.Pool, tenantID uuid.UUID, fn func(ctx context.Context, tx pgcommon.Tx) error) error {
     ctx = pgcommon.WithGUCSet(ctx, pgdomain.GUCSet{TenantID: tenantID.String()})
-    return wrapConnErr(pgcommon.RunInTxWithRetryOpts(ctx, pool, pgx.TxOptions{}, writeRetryOpts, fn))
+    return wrapConnErr(pgcommon.RunInTxWithRetryOpts(ctx, pool, pgcommon.TxOptions{}, writeRetryOpts, fn))
 }
 ```
 (pgcommon's `RunInTx` itself applies `statement_timeout`/`lock_timeout` transaction-locally from `pgcommon.Config.StatementTimeout`/`LockTimeout` — `PG_STATEMENT_TIMEOUT`/`PG_LOCK_TIMEOUT`, service defaults 5s/3s — before the callback runs.)
 
-With `PGBouncerMode: true`, `pgcommon.RunInTxWithRetryOpts` issues `SELECT set_config('app.tenant_id', $1, true)` (transaction-local) right after `BEGIN`, then retries a deadlock (`40P01`) or serialization failure (`40001`) with exponential backoff + jitter (`writeRetryOpts`: 3 attempts, 10ms initial wait, 500ms max, ×2 multiplier, 25% jitter) before giving up. A closed pool surfaces as `puddle.ErrClosedPool` (`RunInTx` begins on the underlying pgxpool, bypassing pgcommon's own closed flag), which `wrapConnErr` maps to `db_unavailable`. `wrapConnErr` classifies whatever error comes out: a `*domain.Error` returned by the callback passes straight through (this is how `lockTenantTable`'s own `55P03` → `mapping_conflict` (`409`) survives); `23505 unique_violation`, or a `40P01`/`40001` that exhausted the retries (sustained contention), becomes `mapping_conflict` (`409`); `query_canceled` (57014 — the per-transaction `statement_timeout` firing) or an expired request deadline becomes `request_timeout` (`503`); a connectivity/resource SQLSTATE (class 08/53 via pgcommon's `IsConnectionException`/`IsInsufficientResources`, class 57/58 via a local check on `*pgconn.PgError.Code`, excluding `query_canceled`), any **other** `55P03 lock_not_available` (a lock wait other than the reconcile lock — e.g. a read behind a migration's `ACCESS EXCLUSIVE` lock, a database-side stall), or `puddle.ErrClosedPool` becomes `domain.ErrDBUnavailable` (`503 db_unavailable`); anything else passes through unchanged, never defaulted to `db_unavailable`.
+With `PGBouncerMode: true`, `pgcommon.RunInTxWithRetryOpts` issues `SELECT set_config('app.tenant_id', $1, true)` (transaction-local) right after `BEGIN`, then retries a deadlock (`40P01`) or serialization failure (`40001`) with exponential backoff + jitter (`writeRetryOpts`: 3 attempts, 10ms initial wait, 500ms max, ×2 multiplier, 25% jitter) before giving up. `wrapConnErr` classifies — every check a `pgcommon.Is*`, no pgx/pgconn import — whatever error comes out: a `*domain.Error` returned by the callback passes straight through (this is how `lockTenantTable`'s own `55P03` → `mapping_conflict` (`409`) survives); `23505 unique_violation`, or a `40P01`/`40001` that exhausted the retries (sustained contention), becomes `mapping_conflict` (`409`); `query_canceled` (57014 — the per-transaction `statement_timeout` firing) or an expired request deadline becomes `request_timeout` (`503`); a connectivity/resource/system SQLSTATE (classes 08/53/57/58 via `IsConnectionException`/`IsInsufficientResources`/`IsOperatorIntervention`/`IsSystemError`; `57014` already matched above), any **other** `55P03 lock_not_available` (`IsLockNotAvailable` — a lock wait other than the reconcile lock, e.g. a read behind a migration's `ACCESS EXCLUSIVE` lock, a database-side stall), or a closed pool (`IsPoolClosed`) becomes `domain.ErrDBUnavailable` (`503 db_unavailable`); anything else passes through unchanged, never defaulted to `db_unavailable`.
 
 **Fail-closed, and why the `NULLIF` wrapper matters:** `current_setting('app.tenant_id', true)` returns NULL if the GUC was never referenced on this connection, but on a **reused pooled connection** Postgres reverts an already-registered custom GUC to `''` (empty string, not NULL) after `COMMIT` — exactly the pattern PgBouncer transaction-pooling connection reuse produces. `NULLIF(current_setting(...), '')` normalizes both the never-set and reverted-to-empty cases to NULL before the `::uuid` cast, so a missing/unbound GUC always evaluates `tenant_id = NULL` — never true — excluding every row on read and rejecting every write, rather than raising an `invalid input syntax for type uuid` error. This hardening (beyond a literal `current_setting(...)::uuid`) was proven necessary by `TestRLS_NoGUCLeakageAcrossPooledConnection` and is called out in the migration's comments.
 
@@ -166,7 +169,7 @@ With `PGBouncerMode: true`, `pgcommon.RunInTxWithRetryOpts` issues `SELECT set_c
 
 ## App role / permissions
 
-- `group_mapping_app` — created by the migration only if absent, `NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION`, **no password**. The login password is provisioned out of band (`ALTER ROLE group_mapping_app LOGIN PASSWORD '...'` — runbook "Required before the first release"); docker-compose pre-creates it with `LOGIN` + the dev password via `deploy/local/postgres-init/01-app-role.sql` (initdb, first volume init only), and the testcontainers fixture runs the `ALTER ROLE` after migrating. `cmd/group-mapping/config.go` still refuses a production `DATABASE_URL`/`PG_PASSWORD` carrying the dev password. A pre-existing role that is `SUPERUSER` or `BYPASSRLS` makes the migration `RAISE`. The migration also revokes `CREATE` on schema `public` from `PUBLIC`. Grants: `USAGE ON SCHEMA public`, `SELECT, INSERT, UPDATE, DELETE` on all four tables. **No DDL grants, no `TRUNCATE`/`REFERENCES`.**
+- `group_mapping_app` — created by the migration only if absent, `NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION`, **no password**. The login password is provisioned out of band (`ALTER ROLE group_mapping_app LOGIN PASSWORD '...'` — `docs/runbooks.md`, "Required before the first release"); docker-compose pre-creates it with `LOGIN` + the dev password via `deploy/local/postgres-init/01-app-role.sql` (initdb, first volume init only), and the testcontainers fixture runs the `ALTER ROLE` after migrating. `cmd/group-mapping/config.go` still refuses a production `DATABASE_URL`/`PG_PASSWORD` carrying the dev password. A pre-existing role that is `SUPERUSER` or `BYPASSRLS` makes the migration `RAISE`. The migration also revokes `CREATE` on schema `public` from `PUBLIC`. Grants: `USAGE ON SCHEMA public`, `SELECT, INSERT, UPDATE, DELETE` on all four tables (the three mapping tables plus the inbox's `processed_events`). **No DDL grants, no `TRUNCATE`/`REFERENCES`.**
 - **Standing invariant: `group_mapping_app` never has `BYPASSRLS`. No migration may grant it, at any point.** Unlike `iam-user-profile`, this service has **no second BYPASSRLS pool** for cross-tenant reads — it doesn't need one, since its only cross-tenant operation (the offboarding cascade) deletes by an explicitly-supplied `tenant_id`, not by scanning across tenants.
 - The migration itself must be run by a role that already has superuser/BYPASSRLS (e.g. the docker-compose `postgres` superuser, or an externally provisioned migrator role, referenced via `MIGRATION_DATABASE_URL`) — provisioned outside this repo's migration set, to avoid the chicken-and-egg problem of a migration creating the very role required to run it.
 
@@ -185,7 +188,7 @@ All three mapping repositories (`group_dept_role_repository.go`, `group_tenant_r
 
 `ResolveGroups(ctx, tenantID, names)` (all three repos) — `WHERE tenant_id = $1 AND group_key = ANY($2::text[])` with the names mapped through `domain.GroupKey`. GM-I1 itself goes through `GroupResolutionRepository.ResolveGroups` (`group_resolution_repository.go`, `port.GroupResolver`), which runs the same three lookups as three statements inside **one** `withTenantTx` — one pooled connection per login instead of three.
 
-platform-events `pkg/inbox` deliberately does **not** use `withTenantTx` — this table isn't tenant-scoped/RLS-protected, so it uses `withPool` (a plain transaction with the same per-transaction timeouts, but no GUC ever bound). `IsProcessed`/`MarkProcessed`/`inbox.Store.Prune` are its three methods (see `api-and-events.md`'s Events section for the exact SQL).
+platform-events' `inbox.Store` (`pkg/inbox`) does **not** use `withTenantTx` — `processed_events` isn't tenant-scoped/RLS-protected — it runs its own `pgcommon.RunInTx` transactions on the app pool (same per-transaction timeouts; on the consumer path `ctx` carries the event's tenant GUC from platform-events' `HandlerContext`, which is harmless because the table has no RLS policy). `IsProcessed`/`MarkProcessed`/`Prune` are the methods this service uses (see `api-and-events.md`'s Events section for the exact SQL). `withPool` (`tenanttx.go`, a plain `pgcommon.RunInTx` with no GUC) is used only by `VerifyRuntime`'s startup checks.
 
 **No SQL-side `MERGE`/upsert** — every reconcile diff is computed in Go (`domain.Reconcile`) with bulk `DELETE ... = ANY(...)` for removals and one `unnest()`-batched `UPDATE` and `INSERT` each for the rest.
 
@@ -193,7 +196,7 @@ platform-events `pkg/inbox` deliberately does **not** use `withTenantTx` — thi
 
 `test/testutil/postgres.go`'s `StartPostgres(ctx)`:
 - Launches `postgres:16-alpine` via `testcontainers.GenericContainer` (`POSTGRES_DB=group_mapping`), waits for the port then `waitForPing` (polls up to 30s).
-- Applies the migration via `postgres.RunMigrations` (the same function `cmd/group-mapping/main.go` calls in production) against an **admin DSN** (superuser role) — no direct `golang-migrate/migrate/v4` dependency in this file anymore.
+- Applies the migrations via `postgres.RunMigrations` (the same function `cmd/group-mapping/main.go` calls in production — inbox schema, then `0001_init`) against an **admin DSN** (superuser role).
 - Then `ALTER ROLE group_mapping_app LOGIN PASSWORD 'group_mapping_app_dev_password'` (the migration creates the role `NOLOGIN` with no password) and builds an **app DSN** with those credentials — so RLS tests exercise the same restricted, `NOBYPASSRLS` role production code uses, not a superuser.
 - Returns `&PostgresFixture{AdminDSN, AppDSN}` + a `teardown func()`.
-- Contains no reference to `PGBouncerMode`/`MinConns`/`MaxConns` itself — it only produces raw DSN strings; the RLS/integration/e2e suites that consume the fixture open their own `pgcommon.Pool` with whatever `PGBouncerMode` they want to exercise.
+- `StartPostgres` itself only produces DSN strings. The package also provides `NewPool(ctx, dsn)` (a `pgcommon.Pool` with `PGBouncerMode: true` and no `GUCProvider`, used for the admin role and by RLS tests that bind `app.tenant_id` themselves), `Exec` and `QueryRowScan` (through `pgcommon.RunInTx`, so test SQL never opens a raw pgxpool); suites may still open their own `pgcommon.Pool` with a `GUCProvider`.

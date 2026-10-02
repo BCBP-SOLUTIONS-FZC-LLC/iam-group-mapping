@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -76,12 +78,21 @@ func TestSchemaValidator_LoadErrors(t *testing.T) {
 		"no schemas dir": {},
 		"not JSON":       {"schemas/a.json": {Data: []byte(`{`)}},
 		"invalid schema": {"schemas/a.json": {Data: []byte(`{"type":7}`)}},
+		// Both names map to event type "AB": a second schema for one event
+		// type must fail loudly rather than silently shadow the first.
+		"duplicate event type": {
+			"schemas/a_b.json":  {Data: []byte(`{"type":"object"}`)},
+			"schemas/a__b.json": {Data: []byte(`{"type":"object"}`)},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := newSchemaValidatorFromFS(fsys); err == nil {
 				t.Fatal("expected a load error")
 			}
 		})
+	}
+	if _, err := newSchemaValidatorFromFS(unreadableFS{fstest.MapFS{"schemas/a.json": {Data: []byte(`{}`)}}}); err == nil || !strings.Contains(err.Error(), "read schema a.json") {
+		t.Fatalf("unreadable schema file: got %v, want a read error", err)
 	}
 	v, err := newSchemaValidatorFromFS(fstest.MapFS{
 		"schemas/readme.txt":    {Data: []byte("ignored")},
@@ -93,6 +104,13 @@ func TestSchemaValidator_LoadErrors(t *testing.T) {
 	if _, ok := v.schemas["MyEvent"]; !ok || len(v.schemas) != 1 {
 		t.Fatalf("schemas = %v, want only MyEvent", v.schemas)
 	}
+}
+
+// unreadableFS lists its schemas/ directory but fails every file read.
+type unreadableFS struct{ fstest.MapFS }
+
+func (unreadableFS) ReadFile(name string) ([]byte, error) {
+	return nil, &fs.PathError{Op: "read", Path: name, Err: fs.ErrPermission}
 }
 
 func TestEventTypeFromSchemaFile(t *testing.T) {

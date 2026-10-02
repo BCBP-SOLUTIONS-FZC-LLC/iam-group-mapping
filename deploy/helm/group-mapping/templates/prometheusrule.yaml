@@ -28,7 +28,7 @@ Rules on a registry-"proposed" metric (every gincommon HTTP metric,
 platform_dependency_request_seconds) carry metric_status: proposed.
 
 Every alert's runbook_url is alerts.runbookBaseURL + "#<lower-cased alert
-name>", the GitHub anchor of that alert's heading in docs/runbooks.md.
+name>", the GitHub anchor of that alert's heading in docs/observability/runbooks.md.
 */ -}}
 {{- $sel := include "group-mapping.promSelector" . }}
 {{- $c := .Values.alerts.consumer }}
@@ -670,7 +670,7 @@ spec:
             }[{{ . }}]))
         {{- end }}
 
-        # SLO-2: write-path error rate across GM-2/GM-4/GM-6. Numerator is
+        # SLO-2: write-path error rate across GM-2/GM-4/GM-5. Numerator is
         # result="error" (5xx only); the denominator excludes
         # result="rejected" (4xx: validation, 403, 409, 422), which are the
         # caller's errors and must not dilute (or count against) the budget.
@@ -760,7 +760,7 @@ spec:
           annotations:
             summary: "SLO-2 fast-burn: write-path error rate above target"
             description: >-
-              {{ "{{ $value | humanizePercentage }}" }} of GM-2/GM-4/GM-6 reconcile
+              {{ "{{ $value | humanizePercentage }}" }} of GM-2/GM-4/GM-5 reconcile
               writes are failing with 5xx over the last 1h + 5m. Likely a
               Postgres failure — cross-reference /readyz and recent deploys.
             runbook_url: "{{ $rb }}#groupmappingslo2_writeerrorratefastburn"
@@ -780,7 +780,7 @@ spec:
           annotations:
             summary: "SLO-2 slow-burn: write-path 5xx rate eroding the error budget"
             description: >-
-              {{ "{{ $value | humanizePercentage }}" }} of GM-2/GM-4/GM-6 reconcile
+              {{ "{{ $value | humanizePercentage }}" }} of GM-2/GM-4/GM-5 reconcile
               writes failed with 5xx over the last 6h + 30m — a persistent,
               lower-grade failure (intermittent Postgres errors, statement
               timeouts, catalog outages on GM-4).

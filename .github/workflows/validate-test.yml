@@ -21,10 +21,10 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
-  # 95% matches the sibling iam-org-membership service's convention (see
-  # .github/scripts/coverage-gate.sh) — actual merged coverage is ~96.0%.
+  # Raised 95% -> 98% on 2026-10-03; actual merged coverage is ~99.8% (see
+  # .github/scripts/coverage-gate.sh for what remains uncovered).
   # Ratchet this up over time; never lower it to make a failing PR pass.
-  COVERAGE_THRESHOLD: '95'
+  COVERAGE_THRESHOLD: '98'
 
 jobs:
   test:

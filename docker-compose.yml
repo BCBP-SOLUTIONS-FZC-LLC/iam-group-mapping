@@ -169,6 +169,9 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector:4317
       OTEL_EXPORTER_OTLP_INSECURE: "true"
       OTEL_TRACES_SAMPLER_RATIO: "1"
+      OTEL_TRACES_IGNORE_REMOTE_PARENT_SAMPLED: "false"
+      LOG_LEVEL: debug
+      LOG_SAMPLING: "false"
       ENVIRONMENT: development
     restart: unless-stopped
 

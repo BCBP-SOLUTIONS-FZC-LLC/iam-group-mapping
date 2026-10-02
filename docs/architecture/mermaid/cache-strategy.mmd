@@ -13,8 +13,8 @@ flowchart TD
     end
 
     subgraph resolve["GM-I1 — Internal JIT Resolution  (POST /internal/tenants/:id/group-resolution)"]
-        R1(["mTLS-only caller, no RBAC"]) --> R2["normalize names (lower/trim/dedup)\nempty → return [] with no DB call"]
-        R2 --> R3["GroupResolver: one tenant tx, three SQL-filtered statements:\ngroup_key = ANY($2) (domain.GroupKey), RLS-scoped\n— gm:mappings:{tenant}:local is never read or written here\nReturn 200"]
+        R1(["mTLS-only caller, no RBAC\n(INTERNAL_HTTP_PORT)"]) --> R2["normalize names (trim/NFC, dedup by GroupKey)\nempty → return [] with no DB call"]
+        R2 --> R3["GroupResolver: 3 SQL-filtered lookups in ONE\nwithTenantTx on one connection:\ngroup_key = ANY($2), RLS-scoped\n— gm:mappings:{tenant}:local is never read or written here\nReturn 200"]
     end
 
     subgraph catalog["GM-4 — Department Validation  (PUT .../departments)"]
@@ -32,10 +32,10 @@ flowchart TD
         C6 -- no  --> C8["Proceed to reconcile write"]
     end
 
-    subgraph write["Write / Invalidation Path  (any PUT — GM-2, GM-4, GM-6)"]
-        W1(["Reconcile + commit inside\na single WithTenantTx"]) --> W2{"Committed?"}
+    subgraph write["Write / Invalidation Path  (any PUT — GM-2, GM-4, GM-5)"]
+        W1(["Reconcile + commit inside\na single withTenantTx"]) --> W2{"Committed?"}
         W2 -- no → rollback --> W3["No cache operation\ntransaction error returned"]
-        W2 -- yes --> W4["InvalidateMappings(tenantID)\nSET gm:mappings:{tenant}:local = __invalidated__, 15s TTL\n(detached from request cancellation, 1 retry;\nfailure logged + counted, not fatal)"]
+        W2 -- yes --> W4["InvalidateMappings(tenantID)\nSET gm:mappings:{tenant}:local = __invalidated__, 15s TTL\n(detached ctx, 1s/attempt, one retry — final failure\nlogged + counted, not fatal)"]
         W4 --> W5["Return updated mapping set\nReads within 15s go to Postgres uncached; after the fence\nexpires the next GM-1/GM-3/GM-6 read re-populates\n— GM-I1 is unaffected, it never used it"]
     end
 

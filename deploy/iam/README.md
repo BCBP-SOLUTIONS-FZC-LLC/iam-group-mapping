@@ -124,7 +124,7 @@ a pending GDPR deletion, before anyone inspects it.
   redrive and inspection are an operator action performed with a separate,
   more privileged role. A compromised pod could therefore put a forged
   message on the DLQ, so an operator must inspect a DLQ message before
-  redriving it (docs/runbooks.md). The same pod already has direct database
+  redriving it (docs/observability/runbooks.md, GroupMappingPurgeMessageDeadLettered). The same pod already has direct database
   write access to the mappings, so this adds no new capability.
 
 ## Rolling out
