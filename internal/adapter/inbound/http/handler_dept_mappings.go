@@ -8,6 +8,14 @@ import (
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
 )
 
+func deptMappingGroupNames(mappings []domain.GroupDeptMapping) []string {
+	names := make([]string, len(mappings))
+	for i, m := range mappings {
+		names[i] = m.KeycloakGroupName
+	}
+	return names
+}
+
 // getDeptMappings implements GM-3.
 //
 // @Summary      List department mappings
@@ -85,10 +93,12 @@ func (h *handlers) putDeptMappings(c *gin.Context) {
 		return
 	}
 
-	result, err := h.svc.ReplaceDeptMappings(c.Request.Context(), tenantID, actorFrom(c), desired)
+	actor := actorFrom(c)
+	result, err := h.svc.ReplaceDeptMappings(c.Request.Context(), tenantID, actor, desired)
 	if err != nil {
 		h.respondDomainError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, DeptMappingListResponse{Mappings: toDeptMappingDTOs(result)})
+	h.auditGroupMappingWrite(c.Request.Context(), tenantID, "config.group_mapping.departments.changed", actor.UserID, deptMappingGroupNames(desired))
 }

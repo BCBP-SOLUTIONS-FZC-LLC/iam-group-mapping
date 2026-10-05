@@ -69,7 +69,7 @@ func (p fakePinger) Ping(context.Context) error { return p.err }
 func newTestRouter(t *testing.T, svc *fakeService) http.Handler {
 	t.Helper()
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(svc, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, nil, "test-version", httpadapter.DocsConfig{Environment: "test"})
+	router := httpadapter.NewRouter(svc, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, nil, "test-version", httpadapter.DocsConfig{Environment: "test"}, nil)
 	return bothListeners(router)
 }
 
@@ -91,7 +91,7 @@ func bothListeners(router *httpadapter.Router) http.Handler {
 // tenant-admin identity headers.
 func TestRouter_ListenersAreSeparated(t *testing.T) {
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, nil, "test-version", httpadapter.DocsConfig{Environment: "test"})
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, nil, "test-version", httpadapter.DocsConfig{Environment: "test"}, nil)
 	tenant := uuid.New().String()
 
 	req := httptest.NewRequest(http.MethodPost, "/internal/tenants/"+tenant+"/group-resolution", strings.NewReader(`{"groups":["g"]}`))
@@ -449,7 +449,7 @@ func TestResolveGroups_NoRoleRequired(t *testing.T) {
 func newRouterWithPingers(t *testing.T, postgres, cache, catalog Pinger) http.Handler {
 	t.Helper()
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, postgres, cache, catalog, nil, tracer, nil, "test-version", httpadapter.DocsConfig{Environment: "test"})
+	router := httpadapter.NewRouter(&fakeService{}, postgres, cache, catalog, nil, tracer, nil, "test-version", httpadapter.DocsConfig{Environment: "test"}, nil)
 	return router.Handler()
 }
 
@@ -457,7 +457,7 @@ type Pinger = httpadapter.Pinger
 
 func TestReadyz_ValkeyDown_StaysReady(t *testing.T) {
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{err: context.DeadlineExceeded}, fakePinger{}, nil, tracer, nil, "test-version", httpadapter.DocsConfig{Environment: "test"})
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{err: context.DeadlineExceeded}, fakePinger{}, nil, tracer, nil, "test-version", httpadapter.DocsConfig{Environment: "test"}, nil)
 
 	rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, "/readyz")
 	if rec.Code != http.StatusOK {
@@ -662,7 +662,7 @@ func TestUnmatchedRoute_Returns404(t *testing.T) {
 
 func TestDocsSurface_DisabledInProductionByDefault(t *testing.T) {
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, nil, "test-version", httpadapter.DocsConfig{Environment: "production"})
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, nil, "test-version", httpadapter.DocsConfig{Environment: "production"}, nil)
 
 	for _, path := range []string{"/", "/docs", "/asyncapi", "/asyncapi.yaml", "/swagger/index.html"} {
 		rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, path)
@@ -674,7 +674,7 @@ func TestDocsSurface_DisabledInProductionByDefault(t *testing.T) {
 
 func TestDocsSurface_EnabledInProductionViaFlag(t *testing.T) {
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, nil, "test-version", httpadapter.DocsConfig{Environment: "production", Enabled: true})
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, nil, "test-version", httpadapter.DocsConfig{Environment: "production", Enabled: true}, nil)
 
 	rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, "/")
 	if rec.Code != http.StatusOK {
@@ -686,7 +686,7 @@ func TestDocsSurface_AuthTokenRequiredInProduction(t *testing.T) {
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
 	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, nil, "test-version", httpadapter.DocsConfig{
 		Environment: "production", Enabled: true, AuthToken: "s3cr3t",
-	})
+	}, nil)
 
 	rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, "/")
 	if rec.Code != http.StatusUnauthorized {
@@ -1016,7 +1016,7 @@ func TestRouter_HandlerTimeoutIsCounted(t *testing.T) {
 	}
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
 	svc := &fakeService{err: domain.NewError(domain.ErrCodeTimeout, "request timed out")}
-	router := httpadapter.NewRouter(svc, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, metrics, "test-version", httpadapter.DocsConfig{Environment: "test"})
+	router := httpadapter.NewRouter(svc, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, metrics, "test-version", httpadapter.DocsConfig{Environment: "test"}, nil)
 
 	tenant := uuid.New()
 	rec := doRequest(t, bothListeners(router), http.MethodGet, "/api/v1/tenants/"+tenant.String()+"/group-mappings/departments", nil, tenant, "tenant_admin")
@@ -1061,7 +1061,7 @@ func (*warnRecorder) Error(string, map[string]any)        {}
 func TestRouter_RejectedRequestIsAuditLogged(t *testing.T) {
 	log := &warnRecorder{}
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, log, tracer, nil, "test-version", httpadapter.DocsConfig{Environment: "test"})
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, log, tracer, nil, "test-version", httpadapter.DocsConfig{Environment: "test"}, nil)
 
 	tenant := uuid.New()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/"+tenant.String()+"/group-mappings/departments", http.NoBody)

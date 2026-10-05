@@ -1,12 +1,42 @@
 package http
 
 import (
+	"context"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
 )
+
+// auditGroupMappingWrite fires a best-effort AL-5 write in a detached
+// goroutine so Audit Log latency or unavailability never delays the response.
+// A nil auditClient is a no-op (tests, or when AUDIT_LOG_BASE_URL is unset).
+func (h *handlers) auditGroupMappingWrite(ctx context.Context, tenantID uuid.UUID, entryType, actorID string, groupNames []string) {
+	if h.auditClient == nil {
+		return
+	}
+	occurredAt := time.Now()
+	detached := context.WithoutCancel(ctx)
+	go func() {
+		auditCtx, cancel := context.WithTimeout(detached, 5*time.Second)
+		defer cancel()
+		if err := h.auditClient.WriteGroupMappingEntry(auditCtx, tenantID, entryType, actorID, groupNames, occurredAt); err != nil {
+			h.logger.WarnContext(detached, "audit log write failed (best-effort, not retried)",
+				"entry_type", entryType, "error", err.Error())
+		}
+	}()
+}
+
+func deptRoleGroupNames(mappings []domain.GroupDeptRoleMapping) []string {
+	names := make([]string, len(mappings))
+	for i, m := range mappings {
+		names[i] = m.KeycloakGroupName
+	}
+	return names
+}
 
 // getDeptRoleMappings implements GM-1.
 //
@@ -83,10 +113,12 @@ func (h *handlers) putDeptRoleMappings(c *gin.Context) {
 		return
 	}
 
-	result, err := h.svc.ReplaceDeptRoleMappings(c.Request.Context(), tenantID, actorFrom(c), desired)
+	actor := actorFrom(c)
+	result, err := h.svc.ReplaceDeptRoleMappings(c.Request.Context(), tenantID, actor, desired)
 	if err != nil {
 		h.respondDomainError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, DeptRoleMappingListResponse{Mappings: toDeptRoleMappingDTOs(result)})
+	h.auditGroupMappingWrite(c.Request.Context(), tenantID, "config.group_mapping.department_roles.changed", actor.UserID, deptRoleGroupNames(desired))
 }

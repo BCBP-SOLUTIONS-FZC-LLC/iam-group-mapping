@@ -31,6 +31,11 @@ type Cache interface {
 	SetMappings(ctx context.Context, tenantID uuid.UUID, snapshot domain.GroupResolution) error
 	InvalidateMappings(ctx context.Context, tenantID uuid.UUID) error
 
+	// InvalidateDepartments deletes the gm:departments cache entry so the
+	// next GM-4 validation fetches fresh data from the Catalog Service. Called
+	// by the catalog consumer on DepartmentCatalogChanged (GM-OMA-12 fix).
+	InvalidateDepartments(ctx context.Context) error
+
 	// Ping verifies connectivity, for use by readiness probes.
 	Ping(ctx context.Context) error
 }

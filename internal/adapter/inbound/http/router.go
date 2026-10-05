@@ -282,12 +282,13 @@ func NewRouter(
 	metrics *observability.Metrics,
 	buildVersion string,
 	docs DocsConfig,
+	auditClient port.AuditLogClient,
 ) *Router {
 	gin.SetMode(gin.ReleaseMode)
 	engine := newEngine(logger, buildVersion, docs.Environment)
 	internalEngine := newEngine(logger, buildVersion, docs.Environment)
 
-	h := &handlers{svc: svc, tracer: tracer, logger: observability.NewSlogStyleLogger(logger), metrics: metrics}
+	h := &handlers{svc: svc, tracer: tracer, logger: observability.NewSlogStyleLogger(logger), metrics: metrics, auditClient: auditClient}
 	hc := &healthHandlers{postgres: postgres, cache: cache, catalog: catalog}
 
 	public := engine.Group("/api/v1/tenants/:id/group-mappings")

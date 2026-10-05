@@ -26,6 +26,7 @@ import (
 	httpadapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/http"
 
 	consumeradapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/consumer"
+	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/auditlog"
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/catalogclient"
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/postgres"
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/valkey"
@@ -207,11 +208,17 @@ func run() error {
 	groupMappingService.SetWriteConcurrency(cfg.WriteConcurrency)
 	offboardingService := service.NewOffboardingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, metrics, logger, tracer)
 
+	// AL-5 audit client — best-effort; nil when AUDIT_LOG_BASE_URL is unset.
+	var auditClient port.AuditLogClient
+	if cfg.AuditLogBaseURL != "" {
+		auditClient = auditlog.New(cfg.AuditLogBaseURL, cfg.AuditLogTimeout)
+	}
+
 	router := httpadapter.NewRouter(groupMappingService, newDBReadiness(pgPool, metrics), cache, catalogClient, logger, tracer, metrics, ginCfg.BuildVersion, httpadapter.DocsConfig{
 		Environment: cfg.Environment,
 		Enabled:     cfg.DocsEnabled,
 		AuthToken:   cfg.DocsAuthToken,
-	})
+	}, auditClient)
 	httpServer := &http.Server{
 		Addr:              ":" + cfg.HTTPPort,
 		Handler:           router.Handler(),
@@ -300,6 +307,30 @@ func run() error {
 		return fmt.Errorf("create events consumer: %w", err)
 	}
 
+	// Catalog consumer — optional: only started when CATALOG_SQS_QUEUE_URL is
+	// set. Receives DepartmentCatalogChanged from catalog-groupmap-q and
+	// invalidates gm:departments so GM-4 validates against fresh data (GM-OMA-12
+	// fix). No DLQ, no inbox dedup — invalidation is idempotent.
+	var catalogConsumer interface {
+		Start(context.Context) error
+		Stop() error
+	}
+	if cfg.CatalogSQSQueueURL != "" {
+		catalogHandler := consumeradapter.NewCatalogConsumer(cache, metrics, logger)
+		var catalogErr error
+		catalogConsumer, catalogErr = events.NewSQSConsumer(events.SQSConfig{
+			QueueURL:    cfg.CatalogSQSQueueURL,
+			Region:      cfg.AWSRegion,
+			EndpointURL: cfg.AWSEndpointURL,
+			MaxMessages: 10,
+			WaitSeconds: 20,
+			Logger:      logger,
+		}, catalogHandler.Handle, consumeradapter.CatalogOptions()...)
+		if catalogErr != nil {
+			return fmt.Errorf("create catalog events consumer: %w", catalogErr)
+		}
+	}
+
 	group, gctx := errgroup.WithContext(baseCtx)
 
 	group.Go(func() error {
@@ -333,6 +364,15 @@ func run() error {
 		return nil
 	})
 
+	if catalogConsumer != nil {
+		group.Go(func() error {
+			if err := catalogConsumer.Start(gctx); err != nil && !errors.Is(err, context.Canceled) {
+				return fmt.Errorf("catalog events consumer: %w", err)
+			}
+			return nil
+		})
+	}
+
 	group.Go(func() error {
 		runProcessedEventsCleanup(gctx, inboxStore, cfg.ProcessedEventsCleanupInterval, logger)
 		return nil
@@ -360,6 +400,11 @@ func run() error {
 		}
 		if err := eventsConsumer.Stop(); err != nil {
 			logger.Error("events consumer stop failed", map[string]any{"error": err.Error()})
+		}
+		if catalogConsumer != nil {
+			if err := catalogConsumer.Stop(); err != nil {
+				logger.Error("catalog events consumer stop failed", map[string]any{"error": err.Error()})
+			}
 		}
 		return nil
 	})

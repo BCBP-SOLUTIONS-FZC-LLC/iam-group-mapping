@@ -261,6 +261,8 @@ func (f *fakeCache) InvalidateMappings(ctx context.Context, tenantID uuid.UUID) 
 	return nil
 }
 
+func (f *fakeCache) InvalidateDepartments(context.Context) error { return nil }
+
 func (f *fakeCache) Ping(context.Context) error { return nil }
 
 // fakeCatalogClient is an in-memory port.CatalogClient.

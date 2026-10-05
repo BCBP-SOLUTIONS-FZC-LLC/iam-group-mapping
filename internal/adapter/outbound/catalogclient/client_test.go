@@ -56,6 +56,7 @@ func (f *cacheAdapter) SetMappings(context.Context, uuid.UUID, domain.GroupResol
 	return nil
 }
 func (f *cacheAdapter) InvalidateMappings(context.Context, uuid.UUID) error { return nil }
+func (f *cacheAdapter) InvalidateDepartments(context.Context) error         { return nil }
 func (f *cacheAdapter) Ping(context.Context) error                          { return nil }
 
 func newLogger() port.Logger { return nil }

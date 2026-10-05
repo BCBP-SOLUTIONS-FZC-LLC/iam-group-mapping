@@ -368,15 +368,15 @@ components:
           type: "TenantMembershipsPurged (const)"
           tenant_id: uuid
           time: date-time
-        producer-lifecycle-status: unknown
-        # We don't control the producer's x-lifecycle state and have no
-        # automated visibility into it. If the producer ever deprecates
-        # TenantMembershipsPurged in favor of a replacement event (e.g.
-        # TenantMembershipsPurged.v2), this service needs a NEW consumer for that
-        # event type before the producer's retire-after deadline — see
-        # ARCHITECTURE.md § Event consumer flow. Track any such notice as
-        # a project memory / ticket the moment the producer team announces
-        # it; there is no CI check that will surface it automatically.
+        producer-lifecycle-status: active
+        # Cross-verified against iam-org-membership/api/asyncapi.yaml (COMPAT-024
+        # fix, 2026-10-05): TenantMembershipsPurged is the current, active event
+        # name — not deprecated. If the producer ever deprecates it in favour of
+        # a replacement (e.g. TenantMembershipsPurged.v2), this service needs a
+        # NEW consumer for that event type before the producer's retire-after
+        # deadline — see ARCHITECTURE.md § Event consumer flow. Track any such
+        # notice as a project memory / ticket the moment the producer team
+        # announces it; there is no CI check that will surface it automatically.
 
   schemas:
     TenantMembershipsPurgedPayload:
