@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
 
 // auditGroupMappingWrite fires a best-effort AL-5 write in a detached
@@ -18,14 +19,48 @@ func (h *handlers) auditGroupMappingWrite(ctx context.Context, tenantID uuid.UUI
 	if h.auditClient == nil {
 		return
 	}
+	// Validate actorID is a UUID before sending to AL-5. Non-UUID identities
+	// (e.g. service accounts like "iam-system") would be rejected by AL-5's
+	// ProtectedMiddlewares with a 4xx, permanently losing the audit entry.
+	if _, err := uuid.Parse(actorID); err != nil {
+		h.logger.WarnContext(ctx, "audit write skipped — actorID is not a UUID",
+			"entry_type", entryType, "actor_id", actorID)
+		if h.metrics != nil {
+			h.metrics.RecordAuditWriteFailure(entryType)
+		}
+		return
+	}
+
+	// Enforce a concurrency cap so a sustained AL-5 outage cannot accumulate
+	// unbounded goroutines. Audit writes are best-effort; dropping is safe.
+	select {
+	case h.auditSem <- struct{}{}:
+	default:
+		h.logger.WarnContext(ctx, "audit write dropped — AL-5 goroutine cap reached",
+			"entry_type", entryType)
+		if h.metrics != nil {
+			h.metrics.RecordAuditWriteFailure(entryType)
+		}
+		return
+	}
+
 	occurredAt := time.Now()
+	// Capture propagation headers synchronously while the handler's OTel span
+	// is still active — the goroutine may be scheduled after span.End().
+	propHeaders := make(http.Header)
+	observability.InjectTraceContext(ctx, propHeaders)
+	observability.InjectRequestID(ctx, propHeaders)
 	detached := context.WithoutCancel(ctx)
 	go func() {
-		auditCtx, cancel := context.WithTimeout(detached, 5*time.Second)
-		defer cancel()
-		if err := h.auditClient.WriteGroupMappingEntry(auditCtx, tenantID, entryType, actorID, groupNames, occurredAt); err != nil {
+		defer func() { <-h.auditSem }()
+		// No context deadline: http.Client.Timeout (from AUDIT_LOG_TIMEOUT,
+		// default 5s) already bounds the request.
+		if err := h.auditClient.WriteGroupMappingEntry(detached, tenantID, entryType, actorID, groupNames, occurredAt, propHeaders); err != nil {
 			h.logger.WarnContext(detached, "audit log write failed (best-effort, not retried)",
 				"entry_type", entryType, "error", err.Error())
+			if h.metrics != nil {
+				h.metrics.RecordAuditWriteFailure(entryType)
+			}
 		}
 	}()
 }

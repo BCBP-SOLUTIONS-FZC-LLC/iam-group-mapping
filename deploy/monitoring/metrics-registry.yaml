@@ -270,16 +270,6 @@ platform_metrics:
     type: gauge
     owner: platform-events
     allowed_labels: [queue]
-  platform_queue_depth:
-    status: proposed
-    type: gauge
-    owner: platform-events
-    allowed_labels: [queue]
-  platform_dlq_depth:
-    status: proposed
-    type: gauge
-    owner: platform-events
-    allowed_labels: [queue]
   platform_message_processing_duration_seconds:
     status: proposed
     type: histogram

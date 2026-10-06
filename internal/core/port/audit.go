@@ -3,6 +3,7 @@ package port
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,6 +22,8 @@ type AuditLogClient interface {
 	// audit log. entryType is one of the three registered taxonomy values.
 	// actorID is the reconciling user's id (from x-user-id). groupNames is
 	// the desired set after reconcile. occurredAt is the wall-clock commit
-	// time. A nil error means the entry was accepted (201) or replayed (200).
-	WriteGroupMappingEntry(ctx context.Context, tenantID uuid.UUID, entryType, actorID string, groupNames []string, occurredAt time.Time) error
+	// time. propHeaders carries pre-built W3C traceparent and x-request-id
+	// headers, captured synchronously before the caller's OTel span ends.
+	// A nil error means the entry was accepted (201/200) or a no-content success.
+	WriteGroupMappingEntry(ctx context.Context, tenantID uuid.UUID, entryType, actorID string, groupNames []string, occurredAt time.Time, propHeaders http.Header) error
 }

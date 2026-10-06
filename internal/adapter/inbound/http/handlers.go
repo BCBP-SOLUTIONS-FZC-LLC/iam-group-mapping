@@ -10,12 +10,19 @@ import (
 	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
 
+// auditWorkerCap is the maximum number of in-flight AL-5 goroutines.
+// When the cap is reached, the audit write is dropped (logged as a warning)
+// rather than accumulating an unbounded number of blocked goroutines during
+// an AL-5 outage.
+const auditWorkerCap = 50
+
 type handlers struct {
 	svc         port.GroupMappingService
 	tracer      observability.Tracer
 	logger      observability.SlogStyleLogger
 	metrics     *observability.Metrics
 	auditClient port.AuditLogClient
+	auditSem    chan struct{} // buffered semaphore, nil when auditClient is nil
 }
 
 // actorFrom builds the domain.Actor for a write from the gateway-verified

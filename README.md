@@ -8,7 +8,7 @@ This service answers one question: **"given these IdP group names, what departme
 
 Tenant admins configure the mapping through six `GET`/`PUT` endpoints (GM-1..GM-6). Every `PUT` is a **full-replacement reconcile**: the request body is the complete desired state for that tenant and mapping type, and the service computes the minimal insert/delete diff against what's currently stored — omitting a row deletes it. Re-submitting the same body twice is a no-op the second time.
 
-The service consumes exactly one event, `TenantMembershipsPurged`, to cascade-delete a tenant's mappings when the tenant leaves the platform, and publishes **zero** events — there is no outbox and no SNS/EventBridge producer anywhere in this codebase.
+The service consumes two events: `TenantMembershipsPurged` (cascade-deletes a tenant's mappings when the tenant leaves the platform) and `DepartmentCatalogChanged` (invalidates the `gm:departments` cache so GM-4 validates against fresh catalog data — optional, only when `CATALOG_SQS_QUEUE_URL` is set). It publishes **zero** events — there is no outbox and no SNS/EventBridge producer anywhere in this codebase.
 
 ## Why this service exists
 
@@ -43,7 +43,7 @@ Base path for tenant-admin endpoints: `/api/v1/tenants/{id}/group-mappings`. `{i
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/internal/tenants/{id}/group-resolution` | Served **only** on `INTERNAL_HTTP_PORT` (default `8081`) — `HTTP_PORT` does not serve `/internal/*`. mTLS-only, no RBAC (tenant isolation is enforced by RLS alone). Body: `{"groups": [...]}` (required, ≤ 1000 names). Returns the subset of the tenant's configured mappings whose `keycloak_group_name` matches (case-insensitively, by `domain.GroupKey`) one of the supplied names — all three tables read in one transaction on one pooled connection, always a live read, deliberately never cached (see [ARCHITECTURE.md § Cache strategy](ARCHITECTURE.md#cache-strategy)) |
+| `POST` | `/internal/tenants/{id}/group-resolution` | Served **only** on `INTERNAL_HTTP_PORT` (default `8081`) — `HTTP_PORT` does not serve `/internal/*`. mTLS-only, no RBAC (tenant isolation is enforced by RLS alone). Body: `{"groups": [...]}` (required, **≤ 1000 names** — callers MUST truncate before sending; a body with >1000 names returns `400 invalid_request`). Returns the subset of the tenant's configured mappings whose `keycloak_group_name` matches (case-insensitively, by `domain.GroupKey`) one of the supplied names — all three tables read in one transaction on one pooled connection, always a live read, deliberately never cached (see [ARCHITECTURE.md § Cache strategy](ARCHITECTURE.md#cache-strategy)). **SLO: ≤50ms p99, ≤200ms p99.9** (live Postgres read; no cache layer on this path). |
 
 ### Infra (unauthenticated)
 
@@ -59,7 +59,7 @@ Base path for tenant-admin endpoints: `/api/v1/tenants/{id}/group-mappings`. `{i
 |---|---|---|
 | `GET` | `/`, `/docs` | Landing page linking every doc surface below |
 | `GET` | `/swagger/*any` | Interactive Swagger UI (BCBP dark theme), generated from handler annotations via `make swag` — the only REST API doc surface |
-| `GET` | `/asyncapi` | Browsable AsyncAPI event catalog (same theme), grouped into Published/Consumed Messages — only Consumed has content (the one event this service consumes) |
+| `GET` | `/asyncapi` | Browsable AsyncAPI event catalog (same theme), grouped into Published/Consumed Messages — only Consumed has content (the two events this service consumes) |
 | `GET` | `/asyncapi.yaml` | Raw AsyncAPI 3.0 spec |
 
 Outside production the docs surface is always on; in production it's off by default (`DOCS_ENABLED=true` to enable) and must then be gated behind `Authorization: Bearer <DOCS_AUTH_TOKEN>` (startup refuses `DOCS_ENABLED=true` without it).
@@ -122,8 +122,9 @@ Full design — request/write/event-consumer flows, RLS + GUC injection, cache s
 
 - **PostgreSQL**, three tenant-scoped tables with `FORCE ROW LEVEL SECURITY`, fail-closed on a missing tenant GUC, safe under PgBouncer-style transaction pooling. A fourth table, `processed_events`, is a global (non-tenant-scoped) idempotency ledger with no RLS policy; its schema is owned by platform-events' inbox (`inbox.ApplySchema`, applied by `RunMigrations` before `0001_init`, which only grants on it).
 - **Valkey**, cache-aside for the tenant-admin read snapshot backing GM-1/GM-3/GM-6 (`gm:mappings:{tenant}:local`, 120s TTL — GM-I1's JIT resolution deliberately never reads or populates this) and the Catalog Service's department list (`gm:departments`, 600s TTL).
-- **AWS SQS**: consumes `TenantMembershipsPurged` from `tenant-lifecycle-groupmap-q`. Its DLQ (`tenant-lifecycle-groupmap-q-dlq`, `maxReceiveCount=5`, 14-day retention) catches messages that fail repeatedly: platform-events forwards the 5th delivery there (`events.WithDLQForwarding`), and also any body that is not a valid event envelope, which is no longer deleted and lost. The consumer also forwards permanent rejects there on first delivery, with a `DLQReason` attribute: a `data` payload that fails the embedded schema, a malformed envelope, a tenant mismatch, or a stale purge.
+- **AWS SQS**: consumes `TenantMembershipsPurged` from `tenant-lifecycle-groupmap-q`. Its DLQ (`tenant-lifecycle-groupmap-q-dlq`, `maxReceiveCount=5`, 14-day retention) catches messages that fail repeatedly: platform-events forwards the 5th delivery there (`events.WithDLQForwarding`), and also any body that is not a valid event envelope, which is no longer deleted and lost. The consumer also forwards permanent rejects there on first delivery, with a `DLQReason` attribute: a `data` payload that fails the embedded schema, a malformed envelope, a tenant mismatch, or a stale purge. Optionally also consumes `DepartmentCatalogChanged` from `catalog-groupmap-q` (when `CATALOG_SQS_QUEUE_URL` is set) to invalidate `gm:departments` on department changes — no DLQ, no inbox dedup.
 - **Catalog Service**, HTTP, for GM-4 department validation only.
+- **Audit Log Service**, HTTP (AL-5 direct-write), best-effort for GM-2/GM-4/GM-5 PUT audit entries — optional when `AUDIT_LOG_BASE_URL` is set; never blocks or rolls back a mapping write.
 
 ### Shared library dependencies
 
@@ -135,14 +136,14 @@ Real private `github.com/BCBP-SOLUTIONS-FZC-LLC` Go modules, pinned in `go.mod` 
 
 `/api/v1/tenants/:id/group-mappings/*` (GM-1..GM-6) requires a gateway-validated `x-tenant-id`/`x-user-id`/`x-tenant-roles` — there is no JWT parsing in this service, the gateway has already done it. `/internal/tenants/:id/group-resolution` (GM-I1) requires no headers and no RBAC at all — it must run on the internal service mesh (mTLS + NetworkPolicy); the network boundary is its only trust boundary.
 
-### 2. Org & Membership — the only caller, and the only event producer
+### 2. Org & Membership — the only caller and the only offboarding event producer
 
 | Direction | Call | Notes |
 |---|---|---|
 | Org & Membership (I-10) → this | `POST /internal/tenants/:id/group-resolution` (GM-I1) | JIT resolution on a SAML/OIDC group-claim login. Fails open on Org & Membership's side — a resolution-call failure defers a login's *new* group grant, it never blocks the login itself |
 | Org & Membership → events → this | `TenantMembershipsPurged` on `tenant-lifecycle-groupmap-q` | Tenant offboarding — cascades a delete across all three mapping tables. Core may publish it Glue-encoded (`dataschema` set); the consumer's registry-free `GlueDecodeCodec` strips the header before `Handle` |
 
-Org & Membership is this service's **only** caller of any kind, and its **only** event producer. There is no other inbound relationship in this codebase.
+Org & Membership is this service's **only** caller of any kind and its **only** offboarding event producer. iam-catalog-admin also produces `DepartmentCatalogChanged` events on `catalog-groupmap-q` (consumed optionally when `CATALOG_SQS_QUEUE_URL` is set), and the Audit Log service receives AL-5 writes (best-effort, when `AUDIT_LOG_BASE_URL` is set). There is no other inbound relationship in this codebase.
 
 #### GM-I1 caller contract (for the calling team)
 
@@ -419,6 +420,10 @@ make cover-func    # per-function coverage summary
 | `SQS_QUEUE_URL` | Yes | — | `tenant-lifecycle-groupmap-q` URL |
 | `AWS_REGION` | No | `AWS_DEFAULT_REGION`, else `us-east-1` | AWS region for the SQS client |
 | `AWS_ENDPOINT_URL` | No | — | SQS endpoint override, read by `config.go` — floci in local dev (`http://localhost:4568`) |
+| `CATALOG_SQS_QUEUE_URL` | No | — | SQS URL for `catalog-groupmap-q`. When set, starts the `CatalogConsumer` which invalidates `gm:departments` on `DepartmentCatalogChanged` events (GM-OMA-12). When unset, `gm:departments` relies solely on its 600s TTL |
+| `CATALOG_SQS_VISIBILITY_TIMEOUT` | No | `SQS_VISIBILITY_TIMEOUT` | VisibilityTimeout of `catalog-groupmap-q`. Defaults to `SQS_VISIBILITY_TIMEOUT` (60s) so both queues share the same default; set this only when the catalog queue is configured differently. Validated ≥1s/≤12h |
+| `AUDIT_LOG_BASE_URL` | No | — | Base URL of the Audit Log service's internal API (AL-5 direct-write). When empty, GM-2/GM-4/GM-5 audit entries are silently skipped — not a startup failure |
+| `AUDIT_LOG_TIMEOUT` | No | `5s` | Bounds each AL-5 HTTP request. Must be positive (startup fails otherwise) |
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | No | — | Dummy static creds (`test`/`test`) for floci; production uses IRSA (see `deploy/iam/`) |
 | `WRITE_CONCURRENCY` | No | `4` | Concurrent tenant-admin writes per pod (1..64). Excess writes wait without holding a DB connection, so writes can't starve GM-I1 of the pool |
 | `VALKEY_ALLOW_NO_AUTH` | No | `false` | Production requires `VALKEY_PASSWORD` + `VALKEY_TLS=true`; set true only for a cache no other workload can reach |
@@ -565,8 +570,10 @@ Reads (GM-1/GM-3/GM-6, and the tenant-offboarding consumer) have **no** synchron
 |---|---|---|---|
 | GM-2/GM-5 (dept-role / tenant-role reconcile) | none | n/a | Ordinary DB-only failure mode |
 | GM-4 (dept reconcile) | Catalog Service | **fail-closed** on a cold cache; cache + last-known-good on a warm one | `503 catalog_service_unavailable` only when both the cache is cold and the Catalog Service is unreachable |
+| GM-2/GM-4/GM-5 (audit, optional) | Audit Log Service (AL-5) | best-effort only — fires in a detached goroutine after 200 response | AL-5 outage is silently logged and counted in `iam_group_mapping_audit_write_failures_total`; never delays or rolls back a mapping write |
 | GM-I1 (JIT resolution) | — (this service is the callee) | — | This service down blocks only *new* JIT grants for federated logins; Org & Membership's own cache/fallback tier means a login itself always completes |
 | Tenant-offboarding cascade (consumer) | none | async, idempotent | A stalled consumer strands inert rows for an already-offboarded tenant — never a live authorization gap |
+| DepartmentCatalogChanged consumer (optional) | none (invalidates local cache) | async, idempotent, optional | When `CATALOG_SQS_QUEUE_URL` is unset, `gm:departments` TTL self-heals in ≤600s |
 
 ## Out of scope
 

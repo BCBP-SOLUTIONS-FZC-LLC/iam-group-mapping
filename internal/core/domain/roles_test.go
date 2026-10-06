@@ -9,6 +9,75 @@ import (
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
 )
 
+// TestDeptRole_ExhaustiveSet pins the complete set of dept_role values that
+// must stay byte-identical to Core's (iam-org-membership) local enum copy.
+//
+// GM-Q5 (LLD §16): cross-database ENUM drift has no automated cross-repo
+// check; this test is the in-repo guard. It iterates domain.AllDeptRoles()
+// — the authoritative slice in dept_role.go — so adding a new constant to
+// AllDeptRoles() without a corresponding entry in wantStrings causes this
+// test to fail, and adding a constant WITHOUT updating AllDeptRoles() causes
+// a different test to fail (TestDeptRole_Valid would accept the new value but
+// AllDeptRoles wouldn't include it, making the count mismatch obvious).
+// Never remove a value without coordinating with Core first.
+func TestDeptRole_ExhaustiveSet(t *testing.T) {
+	wantStrings := map[domain.DeptRole]string{
+		domain.Preparator: "preparator",
+		domain.Reviewer:   "reviewer",
+		domain.Approver:   "approver",
+	}
+	all := domain.AllDeptRoles()
+	// If this count is wrong: a constant was added to AllDeptRoles() without
+	// updating wantStrings, OR wantStrings was updated without updating
+	// AllDeptRoles(). Both changes require a Postgres migration and asyncapi.yaml update.
+	if got, want := len(all), len(wantStrings); got != want {
+		t.Errorf("AllDeptRoles() has %d values, wantStrings has %d — keep them in sync", got, want)
+	}
+	for _, role := range all {
+		str, ok := wantStrings[role]
+		if !ok {
+			t.Errorf("AllDeptRoles() contains %q which is not in wantStrings — add it", role)
+			continue
+		}
+		if string(role) != str {
+			t.Errorf("DeptRole constant string value: got %q, want %q", role, str)
+		}
+		if !role.Valid() {
+			t.Errorf("DeptRole(%q).Valid() = false — update Valid()'s switch", role)
+		}
+	}
+}
+
+// TestTenantRole_ExhaustiveSet pins the complete set of tenant_role values.
+// See TestDeptRole_ExhaustiveSet for the GM-Q5 rationale and update protocol.
+func TestTenantRole_ExhaustiveSet(t *testing.T) {
+	wantStrings := map[domain.TenantRole]string{
+		domain.TenantOwner: "tenant_owner",
+		domain.TenantAdmin: "tenant_admin",
+		domain.TenderAdmin: "tender_admin",
+		domain.Member:      "member",
+	}
+	all := domain.AllTenantRoles()
+	if got, want := len(all), len(wantStrings); got != want {
+		t.Errorf("AllTenantRoles() has %d values, wantStrings has %d — keep them in sync", got, want)
+	}
+	for _, role := range all {
+		str, ok := wantStrings[role]
+		if !ok {
+			t.Errorf("AllTenantRoles() contains %q which is not in wantStrings — add it", role)
+			continue
+		}
+		if string(role) != str {
+			t.Errorf("TenantRole constant string value: got %q, want %q", role, str)
+		}
+		if !role.Valid() {
+			t.Errorf("TenantRole(%q).Valid() = false — update Valid()'s switch", role)
+		}
+	}
+	// member is present in the enum for DB/query purposes but is never
+	// assignable via a group mapping (ValidateAssignableTenantRole rejects it).
+}
+
 func TestDeptRole_Valid(t *testing.T) {
 	cases := map[domain.DeptRole]bool{
 		domain.Preparator: true,

@@ -72,6 +72,8 @@ linters:
           deny:
             - pkg: github.com/jackc
               desc: "database access goes through platform-pgcommon (pgcommon.Tx/Rows/TxOptions, RunInTx, NewPool, pgcommon.Is* error helpers)"
+            - pkg: database/sql
+              desc: "database access goes through platform-pgcommon, not database/sql; use pgcommon.RunInTx / pgcommon.Tx"
         # Every event, outbox and processed-message dedup goes through
         # platform-events: consuming (events.NewSQSConsumer), decoding
         # (events.GlueDecodeCodec), dedup (inbox.Store / inbox.Handler,
@@ -82,12 +84,25 @@ linters:
           files:
             - "$all"
           deny:
+            # AWS SDK service packages — all messaging must go through platform-events.
             - pkg: github.com/aws/aws-sdk-go-v2/service/sqs
               desc: "consume through platform-events (events.NewSQSConsumer, inbox.Handler)"
             - pkg: github.com/aws/aws-sdk-go-v2/service/sns
               desc: "publish through platform-events (events.Publisher / pkg/outbox)"
             - pkg: github.com/aws/aws-sdk-go-v2/service/eventbridge
               desc: "publish through platform-events (events.Publisher / pkg/outbox)"
+            # AWS SDK root / config / credentials — no direct AWS client construction;
+            # platform-events owns all AWS config (region, endpoint, IRSA credentials).
+            - pkg: github.com/aws/aws-sdk-go-v2/aws
+              desc: "AWS client config goes through platform-events (events.SQSConfig, events.DLQConfig)"
+            - pkg: github.com/aws/aws-sdk-go-v2/config
+              desc: "AWS client config goes through platform-events (events.SQSConfig, events.DLQConfig)"
+            - pkg: github.com/aws/aws-sdk-go-v2/credentials
+              desc: "AWS credentials go through platform-events (IRSA via events.SQSConfig.Region)"
+            # AWS SDK v1 — the v2 SDK is used by platform-events; mixing v1 would
+            # bypass the version contract and could double-register metric collectors.
+            - pkg: github.com/aws/aws-sdk-go
+              desc: "use platform-events/v2; do not import the AWS v1 SDK"
         # Only the current major versions of the platform libraries: their
         # pre-/v2 paths still resolve from the module proxy, and mixing a v1
         # package in would register a second, conflicting metrics/identity
@@ -114,6 +129,8 @@ linters:
               desc: "tests access the database through platform-pgcommon (pgcommon.NewPool, pgcommon.Conn)"
             - pkg: github.com/jackc/pgerrcode
               desc: "classify errors with pgcommon.Is* / pgcommon.SQLState"
+            - pkg: database/sql
+              desc: "tests access the database through platform-pgcommon, not database/sql"
     errcheck:
       check-type-assertions: true
       check-blank: true

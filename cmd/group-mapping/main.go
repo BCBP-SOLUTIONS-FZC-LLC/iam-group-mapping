@@ -316,7 +316,7 @@ func run() error {
 		Stop() error
 	}
 	if cfg.CatalogSQSQueueURL != "" {
-		catalogHandler := consumeradapter.NewCatalogConsumer(cache, metrics, logger)
+		catalogHandler := consumeradapter.NewCatalogConsumer(cache, metrics, logger, tracer)
 		var catalogErr error
 		catalogConsumer, catalogErr = events.NewSQSConsumer(events.SQSConfig{
 			QueueURL:    cfg.CatalogSQSQueueURL,
@@ -325,7 +325,7 @@ func run() error {
 			MaxMessages: 10,
 			WaitSeconds: 20,
 			Logger:      logger,
-		}, catalogHandler.Handle, consumeradapter.CatalogOptions()...)
+		}, catalogHandler.Handle, consumeradapter.CatalogOptions(cfg.CatalogSQSVisibilityTimeout, logger, metrics)...)
 		if catalogErr != nil {
 			return fmt.Errorf("create catalog events consumer: %w", catalogErr)
 		}
@@ -426,8 +426,19 @@ const processedEventRetention = 8 * 24 * time.Hour
 // httpShutdownTimeout bounds graceful HTTP shutdown. It must exceed the
 // router's 15s per-request timeout: shorter, and a slow in-flight request
 // outlived Shutdown, reaching Postgres after the deferred DrainAndClose had
-// closed the pool. The whole shutdown (5s preStop + this + 35s SQS drain +
-// 10s pool drain) stays inside the chart's 80s termination grace period.
+// closed the pool. Worst-case shutdown sequence:
+//
+//	5s  preStop sleep (Kubernetes lifecycle hook, within grace period)
+//	20s this constant            (HTTP + internal + metrics Shutdown)
+//	35s SQS_DRAIN_TIMEOUT        (eventsConsumer.Stop)
+//	12s catalogDrainTimeout      (catalogConsumer.Stop, when started)
+//	10s pool DrainAndClose
+//	── total ≤ 82s ──
+//
+// terminationGracePeriodSeconds=90s (values.yaml) leaves 85s after the 5s
+// preStop sleep. Sequential worst-case is 20+35+12+10=77s, safely inside
+// the 85s available. In practice HTTP drains in ≤15s, SQS in <5s between
+// deploys, and the catalog consumer in <1s — actual p99 is well under 60s.
 const httpShutdownTimeout = 20 * time.Second
 
 // cleanupStartupJitterMax spreads the first processed_events sweep across

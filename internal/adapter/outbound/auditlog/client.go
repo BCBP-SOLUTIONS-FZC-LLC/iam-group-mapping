@@ -24,7 +24,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
-	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
 
 // auditLogPath is the AL-5 direct-write endpoint path.
@@ -75,7 +74,7 @@ type auditActor struct {
 
 // WriteGroupMappingEntry implements port.AuditLogClient. It POSTs one
 // audit entry to AL-5 for a successful reconcile PUT.
-func (c *Client) WriteGroupMappingEntry(ctx context.Context, tenantID uuid.UUID, entryType, actorID string, groupNames []string, occurredAt time.Time) error {
+func (c *Client) WriteGroupMappingEntry(ctx context.Context, tenantID uuid.UUID, entryType, actorID string, groupNames []string, occurredAt time.Time, propHeaders http.Header) error {
 	idempotencyKey := auditKey(tenantID, entryType, occurredAt)
 
 	meta, _ := json.Marshal(map[string]any{ //nolint:errcheck // plain map, always marshallable
@@ -108,24 +107,30 @@ func (c *Client) WriteGroupMappingEntry(ctx context.Context, tenantID uuid.UUID,
 	req.Header.Set("x-user-id", actorID)
 	req.Header.Set("x-tenant-id", tenantID.String())
 	req.Header.Set("x-tenant-roles", "iam-system")
-	// Propagate W3C traceparent so the AL-5 span joins the caller's trace,
-	// same pattern as catalogclient (no otelhttp.Transport — tracing goes
-	// through platform-gincommon per the observability-through-gincommon rule).
-	observability.InjectTraceContext(ctx, req.Header)
+	// Copy pre-built propagation headers (traceparent + x-request-id) captured
+	// synchronously by the caller before its OTel span ended. This avoids
+	// injecting from a potentially-stale context and ensures x-request-id
+	// reaches AL-5 for log correlation (same pattern as catalogclient).
+	for k, vs := range propHeaders {
+		for _, v := range vs {
+			req.Header.Add(k, v) // Add preserves multi-value headers (e.g. tracestate)
+		}
+	}
 
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return fmt.Errorf("auditlog: AL-5 request: %w", err)
 	}
 	defer func() {
-		if closeErr := resp.Body.Close(); closeErr != nil {
-			// best-effort close; the response has already been read
-			_ = closeErr
-		}
+		_, _ = io.Copy(io.Discard, resp.Body) //nolint:errcheck // drain so TCP conn can be reused
+		_ = resp.Body.Close()                 //nolint:errcheck // best-effort; body already drained above
 	}()
 
 	switch {
-	case resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated:
+	case resp.StatusCode == http.StatusOK ||
+		resp.StatusCode == http.StatusCreated ||
+		resp.StatusCode == http.StatusNoContent:
+		// 200 = replay, 201 = new entry, 204 = no-content success variant.
 		return nil
 	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 		return fmt.Errorf("auditlog: AL-5 unavailable (status %d)", resp.StatusCode)
@@ -139,10 +144,10 @@ func (c *Client) WriteGroupMappingEntry(ctx context.Context, tenantID uuid.UUID,
 }
 
 // auditKey builds the AL-5 Idempotency-Key for one reconcile event
-// (UUIDv5 over namespace + tenant + entryType + occurred_at millis).
-// occurredAt precision must be sub-second so concurrent writes to the same
-// table within the same second still get distinct keys.
+// (UUIDv5 over namespace + tenant + entryType + occurred_at nanoseconds).
+// UnixNano precision makes same-millisecond collisions from concurrent writes
+// to the same tenant+table effectively impossible.
 func auditKey(tenantID uuid.UUID, entryType string, occurredAt time.Time) uuid.UUID {
 	return uuid.NewSHA1(auditNamespace,
-		fmt.Appendf(nil, "%s:%s:%d", tenantID, entryType, occurredAt.UTC().UnixMilli()))
+		fmt.Appendf(nil, "%s:%s:%d", tenantID, entryType, occurredAt.UTC().UnixNano()))
 }

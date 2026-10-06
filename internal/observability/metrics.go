@@ -125,16 +125,18 @@ func InitForTest() {
 // message metrics are platform-events'. This type only holds instruments no
 // library has an API for.
 type Metrics struct {
-	writesTotal        *gincommon.CounterVec
-	resolutionCalls    *gincommon.CounterVec
-	offboardingCascade *gincommon.CounterVec
-	cacheHitRatio      *gincommon.GaugeVec
-	cacheRequests      *gincommon.CounterVec
-	unknownEvents      *gincommon.CounterVec
-	invalidationFails  *gincommon.CounterVec
-	dbUp               *gincommon.GaugeVec
-	deadLetters        *gincommon.CounterVec
-	requestTimeouts    *gincommon.CounterVec
+	writesTotal          *gincommon.CounterVec
+	resolutionCalls      *gincommon.CounterVec
+	offboardingCascade   *gincommon.CounterVec
+	cacheHitRatio        *gincommon.GaugeVec
+	cacheRequests        *gincommon.CounterVec
+	unknownEvents        *gincommon.CounterVec
+	invalidationFails    *gincommon.CounterVec
+	catalogInvalidations *gincommon.CounterVec
+	auditWriteFails      *gincommon.CounterVec
+	dbUp                 *gincommon.GaugeVec
+	deadLetters          *gincommon.CounterVec
+	requestTimeouts      *gincommon.CounterVec
 
 	// Two cache regions this service owns (LLD §6/§11.2): gm:departments
 	// (GM-4 write-time validity checks) and gm:mappings:{tenant}:local
@@ -232,6 +234,10 @@ func newMetrics(reg gincommon.Registerer) (*Metrics, error) {
 		"Inbound events silently acknowledged because no handler is wired for the type — sustained nonzero rate means a producer added a new type", "consumer", "event_type")
 	m.invalidationFails = counterVec("cache_invalidation_failures_total",
 		"Post-commit gm:mappings invalidations that failed after retry — admin reads for that tenant may be stale for up to the 120s TTL")
+	m.catalogInvalidations = counterVec("catalog_invalidations_total",
+		"gm:departments cache invalidations triggered by DepartmentCatalogChanged events from catalog-groupmap-q, by result", "result")
+	m.auditWriteFails = counterVec("audit_write_failures_total",
+		"AL-5 audit log writes that failed (transport error, 4xx/5xx, or goroutine cap reached), by entry_type", "entry_type")
 	m.cacheHitRatio = gaugeVec("cache_hit_ratio",
 		"Ratio of cache hits to total lookups since process start, by key (gm:departments, gm:mappings)", "key")
 	m.dbUp = gaugeVec("db_up",
@@ -242,6 +248,22 @@ func newMetrics(reg gincommon.Registerer) (*Metrics, error) {
 		"Requests answered 503 request_timeout by this service's own handlers (a deadline or statement timeout expired), by route template. platform_http_request_timeouts_total counts only timeouts no handler answered, which these handlers never leave", "route")
 	if err != nil {
 		return nil, err
+	}
+
+	// Pre-initialize catalog invalidation results at 0 so an alert on a
+	// sustained error rate sees the series from startup, not only after the
+	// first DepartmentCatalogChanged arrives.
+	m.catalogInvalidations.WithLabelValues("success")
+	m.catalogInvalidations.WithLabelValues("error")
+
+	// Pre-initialize audit write failure counter at 0 for the three entry
+	// types so GroupMappingAuditWriteFailing fires on the first failure.
+	for _, et := range []string{
+		"config.group_mapping.department_roles.changed",
+		"config.group_mapping.departments.changed",
+		"config.group_mapping.tenant_roles.changed",
+	} {
+		m.auditWriteFails.WithLabelValues(et)
 	}
 
 	// The offboarding cascade counters ARE pre-initialized at 0: purges are
@@ -405,6 +427,26 @@ func (m *Metrics) boundedEventType(eventType string) string {
 	}
 	m.unknownEventTypes[eventType] = struct{}{}
 	return eventType
+}
+
+// RecordAuditWriteFailure increments iam_group_mapping_audit_write_failures_total
+// for an AL-5 write that failed (transport error, rejection, or goroutine cap).
+func (m *Metrics) RecordAuditWriteFailure(entryType string) {
+	if m == nil {
+		return
+	}
+	incVec(m.auditWriteFails, entryType)
+}
+
+// RecordCatalogInvalidation increments
+// iam_group_mapping_catalog_invalidations_total for a gm:departments
+// invalidation triggered by a DepartmentCatalogChanged event.
+// result is "success" or "error".
+func (m *Metrics) RecordCatalogInvalidation(result string) {
+	if m == nil {
+		return
+	}
+	incVec(m.catalogInvalidations, result)
 }
 
 // RecordCacheInvalidationFailure increments

@@ -288,7 +288,11 @@ func NewRouter(
 	engine := newEngine(logger, buildVersion, docs.Environment)
 	internalEngine := newEngine(logger, buildVersion, docs.Environment)
 
-	h := &handlers{svc: svc, tracer: tracer, logger: observability.NewSlogStyleLogger(logger), metrics: metrics, auditClient: auditClient}
+	var auditSem chan struct{}
+	if auditClient != nil {
+		auditSem = make(chan struct{}, auditWorkerCap)
+	}
+	h := &handlers{svc: svc, tracer: tracer, logger: observability.NewSlogStyleLogger(logger), metrics: metrics, auditClient: auditClient, auditSem: auditSem}
 	hc := &healthHandlers{postgres: postgres, cache: cache, catalog: catalog}
 
 	public := engine.Group("/api/v1/tenants/:id/group-mappings")

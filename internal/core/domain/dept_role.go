@@ -14,6 +14,15 @@ const (
 	Approver DeptRole = "approver"
 )
 
+// AllDeptRoles returns every defined DeptRole value in declaration order.
+// This is the authoritative list — keep it in step with the const block above
+// and with Core's (iam-org-membership) local dept_role Postgres enum.
+// GM-Q5: TestDeptRole_ExhaustiveSet iterates this slice; adding a new
+// constant here without updating Valid() will cause that test to fail.
+func AllDeptRoles() []DeptRole {
+	return []DeptRole{Preparator, Reviewer, Approver}
+}
+
 // Valid reports whether r is one of the defined DeptRole values.
 func (r DeptRole) Valid() bool {
 	switch r {

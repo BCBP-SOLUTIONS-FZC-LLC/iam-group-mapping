@@ -3,6 +3,7 @@ package consumer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -43,15 +44,18 @@ type CatalogConsumer struct {
 	cache   port.Cache
 	metrics *observability.Metrics
 	logger  observability.SlogStyleLogger
+	tracer  observability.Tracer
 }
 
 // NewCatalogConsumer builds a CatalogConsumer. logger is the shared
-// gincommon-backed Logger built once in main(); metrics may be nil in tests.
-func NewCatalogConsumer(cache port.Cache, metrics *observability.Metrics, logger port.Logger) *CatalogConsumer {
+// gincommon-backed Logger built once in main(); metrics may be nil in tests;
+// tracer is gincommon's Tracer (observability.NewTracer — NoopTracer in tests).
+func NewCatalogConsumer(cache port.Cache, metrics *observability.Metrics, logger port.Logger, tracer observability.Tracer) *CatalogConsumer {
 	return &CatalogConsumer{
 		cache:   cache,
 		metrics: metrics,
 		logger:  observability.NewSlogStyleLogger(logger),
+		tracer:  tracer,
 	}
 }
 
@@ -62,6 +66,9 @@ func NewCatalogConsumer(cache port.Cache, metrics *observability.Metrics, logger
 //  2. Parse event_id as UUID; invalid → hard error (stays on queue for retry).
 //  3. Delete gm:departments from Valkey (best-effort; TTL self-heals on failure).
 func (c *CatalogConsumer) Handle(ctx context.Context, env events.Envelope[json.RawMessage]) error {
+	ctx, span := c.tracer.Start(ctx, "CatalogConsumer.Handle")
+	defer span.End()
+
 	if env.Type != eventDepartmentCatalogChanged {
 		if c.metrics != nil {
 			c.metrics.RecordUnknownEventAcknowledged(CatalogConsumerName, env.Type)
@@ -72,8 +79,11 @@ func (c *CatalogConsumer) Handle(ctx context.Context, env events.Envelope[json.R
 	}
 
 	eventID, err := uuid.Parse(env.ID)
-	if err != nil || eventID == uuid.Nil {
+	if err != nil {
 		return fmt.Errorf("catalog consumer: invalid event id %q: %w", env.ID, err)
+	}
+	if eventID == uuid.Nil {
+		return fmt.Errorf("catalog consumer: event id must not be the nil UUID %s: %w", env.ID, ErrMalformedEnvelope)
 	}
 
 	// Invalidate gm:departments so the next GM-4 write validates against the
@@ -83,24 +93,74 @@ func (c *CatalogConsumer) Handle(ctx context.Context, env events.Envelope[json.R
 	if err := c.cache.InvalidateDepartments(invalidCtx); err != nil {
 		c.logger.WarnContext(ctx, "catalog consumer: failed to invalidate gm:departments — will self-heal on TTL expiry",
 			"event_id", env.ID, "error", err.Error())
+		if c.metrics != nil {
+			c.metrics.RecordCatalogInvalidation("error")
+		}
 	} else {
 		c.logger.InfoContext(ctx, "catalog consumer: invalidated gm:departments cache on DepartmentCatalogChanged",
 			"event_id", env.ID)
+		if c.metrics != nil {
+			c.metrics.RecordCatalogInvalidation("success")
+		}
 	}
 
 	return nil
 }
 
+// catalogDLQObserveReceiveCount is the ApproximateReceiveCount above which
+// platform-events hands a delivery to the catalog dead-letter handler.
+// catalog-groupmap-q's own RedrivePolicy maxReceiveCount=5 (asyncapi.yaml)
+// redrives after the 5th delivery; at 4 the handler sees deliveries 1-4
+// and the dead-letter handler fires exactly once on delivery 5 — one short
+// of SQS's own redrive, matching the offboarding consumer's pattern.
+// Using 3 would fire the DLH on deliveries 4 AND 5 (double-count), because
+// the error return from a handler-without-DLQ-forwarding does not delete
+// the message, so SQS redelivers it.
+const catalogDLQObserveReceiveCount = 4
+
+// catalogHandlerTimeout bounds one DepartmentCatalogChanged handler call
+// (Glue decode + 2s Valkey DEL + scheduling jitter).
+const catalogHandlerTimeout = 10 * time.Second
+
+// catalogDrainTimeout bounds Stop()'s wait for in-flight catalog handler
+// calls. The handler completes in ≤catalogHandlerTimeout (10s) plus
+// scheduling jitter; 12s is enough and keeps the total shutdown sequence
+// within the chart's terminationGracePeriodSeconds budget.
+const catalogDrainTimeout = 12 * time.Second
+
 // CatalogOptions returns the consumer option set for catalog-groupmap-q.
-// The catalog consumer uses GlueDecodeCodec (iam-catalog-admin publishes
-// Glue-encoded events) but needs no DLQ forwarding or dedup — a duplicate
-// cache invalidation is harmless.
-func CatalogOptions() []events.ConsumerOption {
+// visibilityTimeout must equal the queue's own VisibilityTimeout so
+// platform-events can extend message visibility while the handler runs;
+// without it a message becomes re-visible to other pods before the handler
+// finishes. logger and metrics back the dead-letter handler.
+func CatalogOptions(visibilityTimeout time.Duration, logger port.Logger, metrics *observability.Metrics) []events.ConsumerOption {
 	return []events.ConsumerOption{
 		events.WithConcurrency(1),
-		events.WithMaxReceiveCount(3),
+		events.WithMaxReceiveCount(catalogDLQObserveReceiveCount),
+		events.WithDeadLetterHandler(catalogDeadLetterHandler(logger, metrics)),
 		events.WithConsumerCodec(events.GlueDecodeCodec{}),
-		events.WithHandlerTimeout(10 * time.Second),
-		events.WithDrainTimeout(15 * time.Second),
+		events.WithVisibilityTimeout(visibilityTimeout),
+		events.WithHandlerTimeout(catalogHandlerTimeout),
+		events.WithDrainTimeout(catalogDrainTimeout),
+	}
+}
+
+// catalogDeadLetterHandler is called on the 4th delivery of a
+// DepartmentCatalogChanged message that keeps failing. It logs the event,
+// counts it in dead_lettered_messages_total, and returns an error so
+// platform-events leaves the message for SQS's own redrive (catalog-groupmap-q
+// has no DLQPublisher wired — a redrive to catalog-groupmap-q-dlq is the
+// backstop).
+func catalogDeadLetterHandler(logger port.Logger, metrics *observability.Metrics) events.Handler {
+	log := observability.NewSlogStyleLogger(logger)
+	return func(ctx context.Context, env events.Envelope[json.RawMessage]) error {
+		if metrics != nil {
+			metrics.RecordMessageDeadLettered(CatalogQueueName, env.Type, observability.DLQReasonRetriesExhausted)
+		}
+		log.ErrorContext(ctx, "catalog-groupmap-q: message exhausted retries, leaving for SQS redrive",
+			"event_id", env.ID, "event_type", env.Type)
+		// Return an error: with no DLQPublisher, returning nil would delete
+		// the message outright. An error leaves it for SQS's own redrive.
+		return errors.New("catalogDeadLetterHandler: no DLQ forwarding, leaving for SQS redrive")
 	}
 }

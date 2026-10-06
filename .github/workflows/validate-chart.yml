@@ -18,6 +18,7 @@ name: Validate / Chart
 
 permissions:
   contents: read
+  packages: read   # required: docker login to ghcr.io for make schema-validate (platform-schemagov image)
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
@@ -72,6 +73,25 @@ jobs:
       # ubuntu-latest ships it as python3-yaml, installed here only if absent.
       - name: Ensure PyYAML
         run: python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y --no-install-recommends python3-yaml
+
+      # Authenticate to ghcr.io so docker can pull the private
+      # platform-schemagov image used by make schema-validate below.
+      - name: Log in to ghcr.io
+        uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4.4.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Validates api/asyncapi.yaml and the embedded consumed-payload schemas
+      # (internal/adapter/inbound/consumer/schemas/*.json) against the live
+      # spec via platform-schemagov. Resolves GM-Q7: this step was previously
+      # missing from CI, leaving schema drift undetected until a failed
+      # TenantMembershipsPurged decode in production.
+      - name: AsyncAPI schema validate
+        env:
+          SCHEMA_GOV_IMAGE: ghcr.io/bcbp-solutions-fzc-llc/platform-schemagov:0.4
+        run: make schema-validate
 
       - name: Lint, render, validate
         env:

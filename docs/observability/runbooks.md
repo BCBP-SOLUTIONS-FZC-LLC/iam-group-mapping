@@ -455,6 +455,69 @@ kubectl logs -n $NS -l app.kubernetes.io/name=group-mapping --prefix --max-log-r
 by TTL within 120s. If an admin reports a stale read inside that window, delete
 the key by hand: `valkey-cli DEL gm:mappings:<tenant>:local`.
 
+## GroupMappingAuditWriteFailing
+
+**Meaning:** in the last 15 minutes, at least one AL-5 audit log write failed
+(`iam_group_mapping_audit_write_failures_total`). Mapping changes are still
+succeeding — this is best-effort — but the compliance audit trail has gaps.
+
+**Likely causes:** Audit Log service unreachable, returning 5xx, or rate-limiting
+(429). Less commonly: a non-UUID `x-user-id` from the gateway (actor validation
+rejects it before the HTTP call).
+
+**Diagnosis:**
+
+```sh
+# Check recent warn logs from the audit goroutine
+kubectl logs -n $NS -l app.kubernetes.io/name=group-mapping --prefix --since=30m \
+  | grep -i "audit log write failed\|audit write"
+
+# Check the failure counter directly
+kubectl port-forward -n $NS svc/group-mapping 9090 &
+curl -s localhost:9090/metrics | grep iam_group_mapping_audit_write_failures_total
+```
+
+**Mitigation:** restore the Audit Log service. No mapping data is lost — only
+the audit trail is affected. Once AL-5 is healthy, subsequent writes will resume
+producing audit entries; there is no automatic backfill for the missed window
+(audit writes are fire-and-forget with no retry).
+
+## GroupMappingCatalogInvalidationFailing
+
+**Meaning:** more than 50% of `gm:departments` cache invalidations triggered by
+`DepartmentCatalogChanged` events from `catalog-groupmap-q` failed in the last 15
+minutes (`iam_group_mapping_catalog_invalidations_total{result="error"}`). The
+catalog consumer returns `nil` on Valkey errors (best-effort — the 600s TTL
+self-heals), so this alert is the only signal. While failures persist, GM-4
+department-mapping writes may validate against a stale department list for up to
+600 seconds after a department was retired or renamed in iam-catalog-admin.
+
+**Likely causes:** Valkey unreachable, timing out, failing over, or rejecting
+auth. Same root cause as
+[GroupMappingCacheHitRatioLow](#groupmappingcachehitratiolow) and
+[GroupMappingCacheInvalidationFailures](#groupmappingcacheinvalidationfailures).
+
+**Diagnosis:**
+
+```sh
+# Check Valkey health via the readiness probe
+curl -s localhost:8080/readyz | jq .checks.valkey
+
+# Check catalog consumer logs for invalidation errors
+kubectl logs -n $NS -l app.kubernetes.io/name=group-mapping --prefix --max-log-requests=20 --since=30m \
+  | grep -iE 'catalog consumer|gm:departments|invalidat|valkey|redis'
+
+# Check the metric directly
+kubectl port-forward -n $NS svc/group-mapping 9090 &
+curl -s localhost:9090/metrics | grep iam_group_mapping_catalog_invalidations_total
+```
+
+**Mitigation:** restore Valkey connectivity. No data repair needed: once Valkey
+recovers the next `DepartmentCatalogChanged` event will invalidate `gm:departments`,
+or the 600s TTL will expire naturally. If a department was just retired and a GM-4
+write accepted it in the stale window, the write remains committed — the Catalog
+Service will reject subsequent GM-4 writes once the cache refreshes.
+
 ## GroupMappingOffboardingCascadeFailing
 
 **Meaning:** at least one `TenantMembershipsPurged` cascade delete failed in the

@@ -17,6 +17,53 @@ Registry and the shared constructors live in platform-gincommon
 | Removed pre-standard names and their replacements | [`migration.md`](migration.md) |
 | Alert runbooks | [`runbooks.md`](runbooks.md) |
 
+## Signal routing — all three signals through platform-gincommon
+
+Every log line, every metric, and every trace span in this service goes through
+`platform-gincommon`. Nothing writes directly to `log`, `log/slog`, Zap, the
+Prometheus client, or the OTel SDK. `golangci-lint`'s `depguard` rule
+`observability-through-gincommon` (`.golangci.yml`) fails CI on any such import
+in production code (test files are exempt for isolated registries and span
+recorders).
+
+### Logs
+
+| What | How |
+|---|---|
+| **Logger built once** | `gincommonlogger.NewLogger(observability.NormalizeEnvironment(cfg.Environment))` in `main.go`; returns `*ZapLogger` (satisfies `port.Logger` exactly — zero adapters) |
+| **Injected everywhere** | Passed as `port.Logger` to all HTTP handlers, both SQS consumers, both services, `catalogclient`, pgcommon, platform-events |
+| **Slog-style call sites** | `observability.SlogStyleLogger` — wraps `port.Logger` for alternating key-value args; `*Context` variants attach `trace_id` from the active OTel span |
+| **Fallback (pre-logger paths)** | `observability.FallbackLogger()` — same gincommon logger built once via `sync.Once`; falls to `nopLogger` only if gincommon itself fails |
+| **Fatal exit** | `observability.ReportFatal()` — routes through `FallbackLogger`, falls to `fmt.Fprintf(os.Stderr)` only as a last resort |
+| **Enforcement** | `depguard` denies `log$`, `log/slog`, `go.uber.org/zap` in production code |
+
+### Metrics
+
+| What | How |
+|---|---|
+| **Registry** | `gincommon.MetricsRegisterer()` — single `prometheus.Registry` the process registers all collectors on |
+| **Identity** | `gincommon.Config{Domain, ServiceName, Environment, BuildVersion}` in `setupTelemetry` (once); `ObservabilityMiddlewares` applies it as const labels on all gincommon and service-specific collectors |
+| **Service metrics** | `gincommon.NewCounterVec` / `gincommon.NewGaugeVec` (never raw `prometheus.NewCounter*`) in `internal/observability/metrics.go` |
+| **HTTP metrics** | `platform_http_*` — `gincommon.ObservabilityMiddlewares` on both HTTP engines (public + internal) |
+| **Message metrics** | `platform_messages_*`, `platform_dlq_*`, etc. — `events.InitMetrics(events.MetricsIdentity{...}, gincommon.MetricsRegisterer(), events.WithEventTypes(...))` |
+| **DB metrics** | `platform_db_*` — `pgmetrics.InitWithIdentity(pgmetrics.Identity{...}, gincommon.MetricsRegisterer())` |
+| **Served** | `gincommon.MetricsHandler()` → `observability.MetricsHandler()` on `METRICS_PORT` |
+| **Enforcement** | `depguard` denies `github.com/prometheus` in production code |
+
+### Traces
+
+| What | How |
+|---|---|
+| **Provider installed** | `gincommon.InitTracingWithConfig(tracingConfig(cfg, logger))` in `setupTelemetry` — OTLP exporter + W3C propagator, same identity as metrics |
+| **Service tracer** | `observability.NewTracer(scope)` → `gincommon.NewTracer` — all handlers and consumers |
+| **HTTP server spans** | `gincommon.ObservabilityMiddlewares` — extracts incoming `traceparent`, starts server span, writes correlation response headers |
+| **DB query spans** | `observability.NewPgTracer(scope)` → `gincommon.NewSpanTracer` set on `pgcommon.Config.Tracer` |
+| **Outbound HTTP propagation** | `observability.InjectTraceContext(ctx, header)` → `gincommon.InjectTraceContext` — in `catalogclient` and `auditlog` client |
+| **Error recording** | `observability.RecordSpanError(ctx, err, status)` → `gincommon.RecordSpanError` |
+| **trace_id in logs** | `observability.TraceID(ctx)` → `gincommon.SpanTraceID` — attached by `SlogStyleLogger.*Context` methods |
+| **Consumer spans** | `c.tracer.Start(ctx, "OffboardingConsumer.Handle")` and `c.tracer.Start(ctx, "CatalogConsumer.Handle")` |
+| **Enforcement** | `depguard` denies `go.opentelemetry.io` in production code |
+
 ## Platform libraries
 
 The libraries own the instrumentation; the central registry owns the names,
@@ -37,7 +84,15 @@ scrape on `METRICS_PORT` serves HTTP, business, event and database metrics.
 |---|---|---|
 | 1 — platform-shared | `platform_*` | Library-emitted only |
 | 2 — domain-shared | `iam_*` | None adopted |
-| 3 — service-specific | `iam_group_mapping_*` | Ten metrics, owned by this service |
+| 3 — service-specific | `iam_group_mapping_*` | Eleven metrics, owned by this service |
+
+**Namespace selection rules (decision tree):**
+
+1. Can the metric be emitted by services across multiple domains (IAM, Workflow, Billing, Tender, etc.) with identical semantics? → `platform_*`
+2. If not, can it be emitted by multiple IAM services with identical semantics? → `iam_*`
+3. Otherwise → `iam_group_mapping_<metric>`
+
+None of this service's own metrics qualify for Tier 1 or Tier 2: group-mapping writes, GM-I1 resolution, offboarding cascade, cache invalidations and department-catalog event processing are all semantically unique to this service.
 
 Decision tree: can services in **every domain** emit it with identical
 meaning → `platform_*`. Otherwise, can **several IAM services** → `iam_*`.
@@ -131,6 +186,7 @@ gives labels and allowed values; `.claude/operations.md` explains each one.
 | `iam_group_mapping_cache_requests_total{key,result}` | counter |
 | `iam_group_mapping_cache_hit_ratio{key}` | gauge |
 | `iam_group_mapping_cache_invalidation_failures_total` | counter |
+| `iam_group_mapping_catalog_invalidations_total{result}` | counter |
 | `iam_group_mapping_unknown_event_acknowledged_total{consumer,event_type}` | counter |
 | `iam_group_mapping_db_up` | gauge |
 | `iam_group_mapping_dead_lettered_messages_total{queue,event_type,reason}` | counter |
@@ -153,6 +209,13 @@ gives labels and allowed values; `.claude/operations.md` explains each one.
   It exists because gincommon's `platform_http_request_timeouts_total` counts
   only a timeout no handler answered, and these handlers always answer.
   `GroupMappingRequestTimeouts` fires on either.
+- **`iam_group_mapping_catalog_invalidations_total{result}`**: counts every
+  `gm:departments` cache invalidation the catalog consumer triggers on
+  `DepartmentCatalogChanged` (result `success` or `error`). Pre-initialized
+  at 0 for both values. A sustained `error` rate means the catalog consumer
+  is receiving events but cannot reach Valkey — the 600s TTL self-heals, but
+  `GroupMappingCatalogInvalidationFailing` warns so the Valkey issue is not
+  silently masked. Consumers: `offboarding_consumer`, `catalog_consumer`.
 - **`iam_group_mapping_unknown_event_acknowledged_total`**: `event_type` is
   producer-controlled, so it is capped at 20 values plus `other`.
 

@@ -18,6 +18,15 @@ const (
 	Member TenantRole = "member"
 )
 
+// AllTenantRoles returns every defined TenantRole value in declaration order,
+// including Member. This is the authoritative list — keep it in step with the
+// const block above and with Core's local tenant_role Postgres enum.
+// GM-Q5: TestTenantRole_ExhaustiveSet iterates this slice; adding a new
+// constant here without updating Valid() will cause that test to fail.
+func AllTenantRoles() []TenantRole {
+	return []TenantRole{TenantOwner, TenantAdmin, TenderAdmin, Member}
+}
+
 // Valid reports whether r is one of the defined TenantRole values.
 func (r TenantRole) Valid() bool {
 	switch r {
