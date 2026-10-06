@@ -195,6 +195,20 @@ lint:
 metrics-lint:
 	bash .github/scripts/metricslint.sh
 
+# validate-metrics: namespace classification, naming conventions, required
+# gincommon constructors, prohibited high-cardinality labels, canonical names
+# in monitoring YAML. Mirrors iam-tender-acl's own gate.
+.PHONY: validate-metrics
+validate-metrics:
+	bash scripts/validate_metrics.sh
+
+# validate-events: no raw AWS SDK calls, events.NewSQSConsumer wiring,
+# codec injection, handler signatures, inbox dedup via platform-events, zero
+# outbound publishing (GM-EVT-1). Mirrors iam-tender-acl's own gate.
+.PHONY: validate-events
+validate-events:
+	bash scripts/validate_events.sh
+
 # arch-lint: enforce .go-arch-lint.yml component boundaries — the same script
 # CI runs (validate-test.yml).
 .PHONY: arch-lint
@@ -403,7 +417,7 @@ docs-serve: run
 # CI
 # -----------------------------
 
-ci: tidy fmt-check vet lint arch-lint test-ci build
+ci: tidy fmt-check vet lint arch-lint validate-metrics metrics-lint validate-events test-ci build
 
 generate:
 	$(GO) generate ./...

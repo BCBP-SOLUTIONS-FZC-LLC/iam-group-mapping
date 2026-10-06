@@ -305,6 +305,14 @@ jobs:
       - name: Smoke tests
         run: bash .github/scripts/smoke-tests.sh
 
+      # Boots the same group-mapping-ci-test image against real Postgres/
+      # Valkey/Floci (docker-compose.yml) and issues real HTTP requests —
+      # smoke-tests.sh above only proves the binary exits non-zero on missing
+      # env vars; this gate proves the shipped image actually boots and serves
+      # traffic end-to-end (boot regression, listener separation, 401/405 shapes).
+      - name: Real HTTP smoke test (boot + live requests against Postgres/Valkey)
+        run: bash .github/scripts/smoke-http-test.sh
+
   # ── the single required check: green when every job that ran passed ──────
   ci-ok:
     name: CI OK

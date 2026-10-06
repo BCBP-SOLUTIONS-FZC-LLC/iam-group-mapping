@@ -55,6 +55,15 @@ jobs:
           GONOSUMDB: github.com/BCBP-SOLUTIONS-FZC-LLC/*
         run: go mod download
 
+      # Every private module is resolved above — the plaintext token no longer
+      # needs to sit on disk for the rest of the job. `if: always()` so the
+      # credential is removed even when `go mod download` itself failed.
+      - name: Remove private module credentials
+        if: always()
+        run: |
+          rm -f ~/.git-credentials
+          git config --global --unset credential.helper || true
+
       - name: Verify modules
         run: go mod verify
 
@@ -117,6 +126,19 @@ jobs:
       # rules and dashboards (mirrors iam-org-membership).
       - name: Observability standard lint (metricslint)
         run: make metrics-lint
+
+      # Enforces the Enterprise Platform Observability Standard on metric
+      # definitions: naming conventions, gincommon constructors, prohibited
+      # high-cardinality labels, canonical names in monitoring YAML.
+      - name: Validate metrics
+        run: make validate-metrics
+
+      # Enforces that all event consumption goes through platform-events:
+      # no raw AWS SDK imports, correct wiring (events.NewSQSConsumer,
+      # WithConsumerCodec, GlueDecodeCodec), inbox dedup via platform-events,
+      # and zero outbound publishing (GM-EVT-1).
+      - name: Validate events
+        run: make validate-events
 
       - name: Vulnerability check
         run: |
