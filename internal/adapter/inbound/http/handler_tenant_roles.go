@@ -8,6 +8,14 @@ import (
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
 )
 
+func tenantRoleGroupNames(mappings []domain.GroupTenantRoleMapping) []string {
+	names := make([]string, len(mappings))
+	for i, m := range mappings {
+		names[i] = m.KeycloakGroupName
+	}
+	return names
+}
+
 // putTenantRoleMappings implements GM-5: full-replacement reconcile.
 // role_code == "member" is rejected with 400 invalid_role.
 //
@@ -55,12 +63,14 @@ func (h *handlers) putTenantRoleMappings(c *gin.Context) {
 		return
 	}
 
-	result, err := h.svc.ReplaceTenantRoleMappings(c.Request.Context(), tenantID, actorFrom(c), desired)
+	actor := actorFrom(c)
+	result, err := h.svc.ReplaceTenantRoleMappings(c.Request.Context(), tenantID, actor, desired)
 	if err != nil {
 		h.respondDomainError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, TenantRoleMappingListResponse{Mappings: toTenantRoleMappingDTOs(result)})
+	h.auditGroupMappingWrite(c.Request.Context(), tenantID, "config.group_mapping.tenant_roles.changed", actor.UserID, tenantRoleGroupNames(desired))
 }
 
 // getTenantRoleMappings implements GM-6.

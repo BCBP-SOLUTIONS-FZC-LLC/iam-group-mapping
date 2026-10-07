@@ -99,8 +99,8 @@ func TestNewMetricsOn_DuplicateRegistration(t *testing.T) {
 }
 
 func TestNewMetricsOn_PropagatesEachInstrumentError(t *testing.T) {
-	// 10 Tier 3 metrics; the Tier 1 message metrics are platform-events'.
-	const instruments = 10
+	// 12 Tier 3 metrics; the Tier 1 message metrics are platform-events'.
+	const instruments = 12
 	for failOn := 1; failOn <= instruments; failOn++ {
 		_, err := NewMetricsOn(&failNthRegisterer{failOn: failOn})
 		if err == nil {
@@ -313,6 +313,7 @@ func TestNoUnprefixedNames(t *testing.T) {
 	m.RecordCacheHit(CacheKeyMappings, false)
 	m.RecordUnknownEventAcknowledged("offboarding_consumer", "Other")
 	m.RecordCacheInvalidationFailure()
+	m.RecordCatalogInvalidation("success")
 	m.SetDBUp(true)
 	m.RecordMessageDeadLettered("q", "T", DLQReasonRetriesExhausted)
 

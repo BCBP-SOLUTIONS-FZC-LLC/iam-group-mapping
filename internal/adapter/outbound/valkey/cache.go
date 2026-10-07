@@ -152,6 +152,16 @@ func (c *Cache) InvalidateMappings(ctx context.Context, tenantID uuid.UUID) erro
 	return nil
 }
 
+// InvalidateDepartments deletes the gm:departments key so the next
+// GM-4 validation call fetches fresh data from the Catalog Service.
+// Idempotent: deleting an already-absent key is a no-op.
+func (c *Cache) InvalidateDepartments(ctx context.Context) error {
+	if err := c.client.Del(ctx, departmentsKey).Err(); err != nil {
+		return fmt.Errorf("valkey: invalidate %s: %w", departmentsKey, err)
+	}
+	return nil
+}
+
 // Ping verifies connectivity, for use by readiness probes.
 func (c *Cache) Ping(ctx context.Context) error {
 	if err := c.client.Ping(ctx).Err(); err != nil {

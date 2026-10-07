@@ -6,14 +6,14 @@ For the public contract (endpoints, request/response shapes, environment variabl
 
 ## Mental model, in one paragraph
 
-`group-mapping-jit-config` is the system of record for three small tenant-scoped tables — `group_dept_role_mappings`, `group_tenant_role_mappings`, `group_dept_mappings` — that map an IdP (Keycloak) group name to a department/role for a tenant. It exposes six tenant-admin configuration endpoints (GM-1..GM-6, full-replacement reconcile semantics on every `PUT`, cache-aside reads backed by Valkey) and one internal, mTLS-only endpoint (GM-I1, on its own listener, `INTERNAL_HTTP_PORT`) that other services call at login/token-issuance time to resolve a caller's IdP groups into department/role assignments — GM-I1 is deliberately never cached, always a live read (GM-D3). It stores no memberships and makes no authorization decisions itself — it just answers "given these group names, what departments/roles do they map to for this tenant?" It consumes exactly one event, `TenantMembershipsPurged`, to cascade-delete a tenant's mappings, and publishes zero events.
+`group-mapping-jit-config` is the system of record for three small tenant-scoped tables — `group_dept_role_mappings`, `group_tenant_role_mappings`, `group_dept_mappings` — that map an IdP (Keycloak) group name to a department/role for a tenant. It exposes six tenant-admin configuration endpoints (GM-1..GM-6, full-replacement reconcile semantics on every `PUT`, cache-aside reads backed by Valkey) and one internal, mTLS-only endpoint (GM-I1, on its own listener, `INTERNAL_HTTP_PORT`) that other services call at login/token-issuance time to resolve a caller's IdP groups into department/role assignments — GM-I1 is deliberately never cached, always a live read (GM-D3). It stores no memberships and makes no authorization decisions itself — it just answers "given these group names, what departments/roles do they map to for this tenant?" It consumes two events: `TenantMembershipsPurged` (cascade-deletes a tenant's mappings on offboarding) and `DepartmentCatalogChanged` (invalidates the `gm:departments` cache so GM-4 validates against fresh catalog data — optional when `CATALOG_SQS_QUEUE_URL` is set). It publishes zero events. GM-2/GM-4/GM-5 PUT handlers fire best-effort AL-5 audit entries to the Audit Log service (optional when `AUDIT_LOG_BASE_URL` is set), never blocking or rolling back a write.
 
 ## Layer model
 
 ```mermaid
 graph TD
     subgraph cmd["Composition Root  —  cmd/group-mapping/"]
-        main["main.go\nbuild the shared gincommon-backed logger · pgcommon.ConfigFromEnv() + pgcommon.Pool\n(migrations applied in-process via pgmigrate.Runner) + Valkey client + Catalog Service client\nrouter: Handler() on HTTP_PORT, InternalHandler() (GM-I1 only) on INTERNAL_HTTP_PORT · SQS consumer goroutine\nbackground: runProcessedEventsCleanup (startup sweep after ≤1m jitter, then hourly)\ngraceful shutdown order: HTTP + internal servers concurrently (20s) -> metrics server -> SQS Stop() -> pool DrainAndClose -> gincommon.Shutdown"]
+        main["main.go\nbuild the shared gincommon-backed logger · pgcommon.ConfigFromEnv() + pgcommon.Pool\n(migrations applied in-process via pgmigrate.Runner) + Valkey client + Catalog Service client + optional auditlog.Client\nrouter: Handler() on HTTP_PORT, InternalHandler() (GM-I1 only) on INTERNAL_HTTP_PORT\nSQS consumers: offboarding (always) + catalog (optional, CatalogOptions(CATALOG_SQS_VISIBILITY_TIMEOUT, logger, metrics))\nbackground: runProcessedEventsCleanup (startup sweep after ≤1m jitter, then hourly)\ngraceful shutdown: HTTP+internal 20s → SQS 35s → catalog 12s → pool 10s ≤ 82s (grace=90s, 8s margin)"]
         config["config.go\nenv-driven config (non-Postgres settings), errors.Join of every problem:\nmissing CATALOG_SERVICE_BASE_URL / SQS_QUEUE_URL, invalid booleans (ParseBool),\nunknown ENVIRONMENT, PG_BOUNCER_MODE=false, clashing ports, lock ≥ statement timeout,\nbad SQS_* timeouts, no MIGRATION_DATABASE_URL while migrating"]
         readiness["readiness.go\ndbReadiness — /readyz Postgres Pinger via pgcommon Pool.Health:\nsaturated pool answered within 10s = ready without a ping, real pings feed iam_group_mapping_db_up"]
         swagger_info["swagger_info.go\nSwaggo API metadata annotations"]
@@ -21,13 +21,14 @@ graph TD
 
     subgraph adapters_in["Inbound Adapters  —  internal/adapter/inbound/"]
         http_h["http/\nhandler_dept_roles · handler_dept_mappings\nhandler_tenant_roles · handler_resolution · handler_health\nrouter.go — RBAC, RLS-friendly context, docs surface\nswagger_theme.go · swagger_initializer.go · asyncapi_catalog.go\n(BCBP-themed Swagger UI + AsyncAPI event catalog)"]
-        consumer["consumer/\nOffboardingConsumer (events.Handler) · Pipeline (DLQ routing, checks)\nplatform-events inbox dedup via processed_events"]
+        consumer["consumer/\nOffboardingConsumer (events.Handler) · Pipeline (DLQ routing, checks)\nplatform-events inbox dedup via processed_events\nCatalogConsumer (optional, DepartmentCatalogChanged → cache.InvalidateDepartments)"]
     end
 
     subgraph adapters_out["Outbound Adapters  —  internal/adapter/outbound/"]
         postgres["postgres/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · GroupResolutionRepository (GM-I1, one tx)\nall tenant-scoped repos go through withTenantTx\nmigrations/ (embedded) · migrate.go (RunMigrations) · logger_adapter.go"]
         valkey["valkey/\nCache (go-redis/v9)\ngm:departments (600s) · gm:mappings:{tenant}:local (120s)"]
         catalogclient["catalogclient/\nClient — Catalog Service HTTP integration\nCache-Aside department validation (GM-4)\nforwards traceparent + x-request-id"]
+        auditlog["auditlog/\nClient — AL-5 direct-write audit entries\nbest-effort (GM-2/GM-4/GM-5 PUT), optional\nUUIDv5 Idempotency-Key, mTLS, traceparent"]
     end
 
     subgraph docs_swagger["Generated Docs  —  docs/swagger/"]
@@ -60,12 +61,14 @@ graph TD
     main        --> postgres
     main        --> valkey
     main        --> catalogclient
+    main        --> auditlog
     main        --> config
     http_h      --> service
     http_h      --> port
     http_h      --> observability
     http_h      --> swaggerdocs
     http_h      --> api
+    http_h      --> auditlog
     consumer    --> service
     consumer    --> port
     service     --> port
@@ -77,6 +80,7 @@ graph TD
     valkey      --> domain
     catalogclient --> port
     catalogclient --> domain
+    auditlog    --> port
     port        --> domain
     unit        -.->|"imports"| service
     unit        -.->|"imports"| domain

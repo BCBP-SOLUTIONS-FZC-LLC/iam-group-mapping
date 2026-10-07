@@ -1,5 +1,43 @@
 # Database Schema
 
+## Database routing — all connections, config and operations through platform-pgcommon
+
+Every database connection, configuration, transaction, error classification, pool
+lifecycle event, migration step, and metric goes exclusively through
+`platform-pgcommon/v2`. No production file imports `github.com/jackc/*` or
+`database/sql` directly. `golangci-lint` depguard rules enforce this:
+
+- `database-through-pgcommon` — bans `github.com/jackc` and `database/sql` in all
+  non-test files.
+- `database-through-pgcommon-tests` — bans `github.com/jackc/pgx/v5`, `pgxpool`,
+  `pgerrcode`, and `database/sql` in test files. Only `pgconn.PgError` and
+  `puddle.ErrClosedPool` are allowed in tests, to build driver-error fixtures for
+  `wrapConnErr` unit tests.
+- `TestDatabaseRoutingCompliance` (`internal/adapter/outbound/postgres/compliance_test.go`)
+  closes the loop at unit-test time by parsing imports in every production `.go`
+  file under `internal/` and `cmd/`.
+- `TestWithTenantTxIsOnlySanctionedPath` (same file) pins that `withTenantTx` is
+  the sole caller of `RunInTxWithRetryOpts` and `WithGUCSet`, so no repository can
+  bypass the RLS GUC injection.
+
+### Complete routing table
+
+| Operation | pgcommon API | Notes |
+|---|---|---|
+| **Pool open** | `pgcommon.ConfigFromEnv()` + `pgcommon.NewPool(ctx, cfg)` | One DSN/pool-sizing implementation; matches iam-org-membership / iam-user-profile. `NewPool` eagerly pings — migrations must run first. |
+| **Pool config** | `pgcommon.Config{GUCProvider, Logger, Tracer, PGBouncerMode, StatementTimeout, LockTimeout, ...}` | `finalizePgConfig` applies 5s/3s defaults and forces `PGBouncerMode = true`. |
+| **GUC injection (RLS)** | `pgcommon.WithGUCSet(ctx, pgdomain.GUCSet{TenantID})` | Called only inside `withTenantTx` — the ONLY sanctioned way to run tenant-scoped SQL. |
+| **Tenant-scoped transaction** | `pgcommon.RunInTxWithRetryOpts(ctx, pool, opts, retryOpts, fn)` | Called only inside `withTenantTx`. Retries deadlock/serialization failure with backoff+jitter. |
+| **Untenant transaction** | `pgcommon.RunInTx(ctx, pool, opts, fn)` | `withPool` — for `processed_events` (no RLS policy). |
+| **Statement/lock timeouts** | `pgcommon.Config.StatementTimeout` / `LockTimeout` | pgcommon applies them per-transaction via `SET LOCAL`; 5s / 3s defaults. |
+| **Error classification** | `pgcommon.IsUniqueViolation`, `IsDeadlock`, `IsSerializationFailure`, `IsQueryCanceled`, `IsLockNotAvailable`, `IsConnectionException`, `IsInsufficientResources`, `IsOperatorIntervention`, `IsSystemError`, `IsPoolClosed` | All in `wrapConnErr` — this service never inspects a raw pgx / pgconn error. |
+| **Pool shutdown** | `pgcommon.Pool.DrainAndClose(ctx)` | Bounded by 10s drain; after HTTP servers and SQS consumer have stopped. |
+| **Pool health (readiness)** | `pgcommon.Pool.Health(ctx)` | `dbReadiness` in `cmd/group-mapping/readiness.go`. |
+| **Migrations** | `pgmigrate.Runner` from `platform-pgcommon/v2/pkg/migrate` | `postgres.RunMigrations`; embedded SQL; `MIGRATION_DATABASE_URL` bypasses PgBouncer. |
+| **DB metrics** | `pgmetrics.InitWithIdentity(pgmetrics.Identity{...}, gincommon.MetricsRegisterer())` | `platform_db_*` families; must run before `NewPool`. |
+| **DB query spans** | `observability.NewPgTracer(scope)` → `gincommon.NewSpanTracer` on `pgcommon.Config.Tracer` | `db.query` spans exported via the same OTLP pipeline as HTTP spans. |
+| **Slow-query logging** | `pgcommon.Config.Logger` = `postgres.NewLoggerAdapter(logger)` | Routes through the gincommon Zap logger; same sink as all other log output. |
+
 **Database:** `group_mapping` on PostgreSQL, run in PgBouncer-style transaction-pooling mode.
 
 **Pool configuration** (`cmd/group-mapping/main.go`), matching `iam-user-profile`'s and `iam-org-membership`'s own wiring:

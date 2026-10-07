@@ -414,6 +414,45 @@ spec:
               failed in the last 15 minutes — admin reads for the affected tenants may
               be stale for up to 120s. Usually Valkey is unreachable or timing out.
             runbook_url: "{{ $rb }}#groupmappingcacheinvalidationfailures"
+        - alert: GroupMappingAuditWriteFailing
+          # AL-5 audit writes are best-effort, but a sustained failure rate
+          # means the compliance audit trail has gaps.
+          expr: |
+            sum(increase(iam_group_mapping_audit_write_failures_total{ {{- $sel -}} }[15m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+            team: platform
+          annotations:
+            summary: group-mapping audit log writes are failing
+            description: >-
+              {{ "{{ $value | humanize }}" }} AL-5 audit write failure(s) in
+              the last 15 minutes. Mapping changes are succeeding but their
+              audit trail may have gaps. Check AUDIT_LOG_BASE_URL and the
+              Audit Log service.
+            runbook_url: "{{ $rb }}#groupmappingauditwritefailing"
+        - alert: GroupMappingCatalogInvalidationFailing
+          # DepartmentCatalogChanged events are arriving but gm:departments
+          # is not being invalidated — GM-4 validations stay stale until the
+          # 600s TTL expires. The catalog consumer returns nil on error
+          # (best-effort), so this alert is the only signal.
+          expr: |
+            sum(increase(iam_group_mapping_catalog_invalidations_total{ {{- $sel -}}, result="error"}[15m]))
+            /
+            (sum(increase(iam_group_mapping_catalog_invalidations_total{ {{- $sel -}} }[15m])) > 0)
+            > 0.5
+          for: 15m
+          labels:
+            severity: warning
+            team: platform
+          annotations:
+            summary: group-mapping catalog cache invalidation failing
+            description: >-
+              More than 50% of gm:departments invalidations triggered by
+              DepartmentCatalogChanged have failed over the last 15 minutes.
+              GM-4 department-mapping writes may validate against stale data
+              for up to 600s. Likely cause: Valkey unreachable or timing out.
+            runbook_url: "{{ $rb }}#groupmappingcataloginvalidationfailing"
 
     - name: group_mapping_offboarding
       interval: 30s
@@ -564,8 +603,13 @@ spec:
           # on the source queue and SQS's own redrive is the backstop, so this is
           # a warning, not a page — but the same misconfiguration also blocks
           # first-delivery forwarding of permanent rejects.
+          # Scoped to tenant-lifecycle-groupmap-q only: the catalog consumer
+          # (catalog-groupmap-q) intentionally has no DLQ publisher and its
+          # dead-letter handler returns an error so SQS's own redrive handles it —
+          # that error increments dead_letter_error on catalog-groupmap-q, which
+          # must not fire this alert.
           expr: |
-            sum by (queue) (increase(platform_messages_failed_total{ {{- $sel -}}, reason="dead_letter_error"}[15m])) > 0
+            sum by (queue) (increase(platform_messages_failed_total{ {{- $sel -}}, reason="dead_letter_error", queue="tenant-lifecycle-groupmap-q"}[15m])) > 0
           labels:
             severity: warning
             team: platform

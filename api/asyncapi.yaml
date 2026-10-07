@@ -6,10 +6,10 @@ info:
     Event contract for the Group Mapping & JIT Config Service.
 
     This service is **receive-only** on the event bus: it consumes exactly
-    one event type, `TenantMembershipsPurged`, and publishes **zero** events.
-    There is no outbox table and no SNS/EventBridge producer in this
-    service — its entire event-driven footprint is the single consumer
-    operation defined below.
+    two event types — `TenantMembershipsPurged` and `DepartmentCatalogChanged`
+    — and publishes **zero** events. There is no outbox table and no
+    SNS/EventBridge producer in this service — its entire event-driven
+    footprint is the two consumer operations defined below.
 
     ## Consumer behavior
 
@@ -22,9 +22,15 @@ info:
          (8-day retention) to guarantee idempotent, dedup-safe processing
          if the same event is redelivered.
 
-    This consumption is the **only** event-driven behavior in the
-    service — no other inbound event types are handled, and no outbound
-    events are ever published.
+    On receipt of a `DepartmentCatalogChanged` event (from catalog-groupmap-q,
+    published by iam-catalog-admin on every department create/rename/retire),
+    the service deletes the `gm:departments` Valkey key so the next GM-4 write
+    validates against fresh Catalog Service data instead of a stale 600s TTL
+    entry. No DB write, no inbox dedup — cache invalidation is idempotent.
+
+    These are the **only** two event-driven behaviors in the service — no
+    other inbound event types are handled, and no outbound events are ever
+    published.
 
     ## Delivery semantics
 
@@ -166,9 +172,16 @@ info:
         - "Record id in processed_events (8-day retention) for idempotency/dedup"
       publishes_events: false
       note: >-
-        This is the ONLY event-driven behavior in the service. The service
-        never publishes any event, under any circumstance (no outbox, no
+        One of two event-driven behaviors in the service. The service never
+        publishes any event, under any circumstance (no outbox, no
         SNS/EventBridge producer).
+    DepartmentCatalogChanged:
+      on_receipt:
+        - "Delete gm:departments from Valkey (cache.InvalidateDepartments)"
+      publishes_events: false
+      note: >-
+        Cache invalidation only — no DB write, no inbox dedup. The 600s TTL
+        self-heals any invalidation failure. GM-GAP-001/GM-GAP-002 fix.
       retry_and_dlq: >-
         At-least-once redelivery. Permanent rejects are forwarded to the DLQ
         on first delivery; anything else after 4 attempts, the 5th delivery
@@ -189,6 +202,21 @@ tags:
   - $ref: '#/components/tags/published'
 
 servers:
+  catalogGroupmapQueue:
+    host: sqs.amazonaws.com
+    protocol: sqs
+    description: >-
+      AWS SQS queue `catalog-groupmap-q`, consumed by this service to receive
+      DepartmentCatalogChanged events from iam-catalog-admin via SNS fan-out.
+      Activated only when CATALOG_SQS_QUEUE_URL is set; the consumer is not
+      started when the env var is absent, falling back to TTL-only invalidation
+      of gm:departments.
+    bindings:
+      sqs:
+        queueUrl: "https://sqs.us-east-1.amazonaws.com/000000000000/catalog-groupmap-q"
+    security:
+      - $ref: '#/components/securitySchemes/iamRole'
+
   tenantLifecycleQueue:
     host: sqs.amazonaws.com
     protocol: sqs
@@ -212,6 +240,28 @@ servers:
       - $ref: '#/components/securitySchemes/iamRole'
 
 channels:
+  catalog-groupmap-q:
+    address: catalog-groupmap-q
+    title: Catalog department change events (group-mapping consumer)
+    description: >-
+      Inbound-only channel over which this service receives department catalog
+      change events from iam-catalog-admin (SNS fan-out). Carries
+      DepartmentCatalogChanged messages for every department create, rename or
+      retire. The consumer is optional (CATALOG_SQS_QUEUE_URL).
+    servers:
+      - $ref: "#/servers/catalogGroupmapQueue"
+    messages:
+      DepartmentCatalogChanged:
+        $ref: "#/components/messages/DepartmentCatalogChanged"
+    bindings:
+      sqs:
+        queue:
+          name: catalog-groupmap-q
+          fifoQueue: false
+        deadLetterQueue:
+          name: catalog-groupmap-q-dlq
+          maxReceiveCount: 5
+
   tenant-lifecycle-groupmap-q:
     address: tenant-lifecycle-groupmap-q
     title: Tenant lifecycle events (group-mapping consumer)
@@ -235,6 +285,33 @@ channels:
           retentionPeriodSeconds: 691200
 
 operations:
+  receiveDepartmentCatalogChanged:
+    action: receive
+    channel:
+      $ref: "#/channels/catalog-groupmap-q"
+    tags:
+      - $ref: '#/components/tags/consumed'
+    title: Receive DepartmentCatalogChanged
+    summary: >-
+      Invalidate the gm:departments cache when a department is created, renamed
+      or retired in iam-catalog-admin.
+    description: >-
+      Receives a `DepartmentCatalogChanged` event from `catalog-groupmap-q` and
+      deletes the `gm:departments` Valkey key so the next GM-4 department
+      mapping write validates against fresh Catalog Service data.
+
+      Processing order (`catalog_consumer.go`):
+        1. Unknown event type → silently ack (RecordUnknownEventAcknowledged).
+        2. Parse event_id as UUID; invalid → error (SQS redelivers).
+        3. Delete gm:departments (cache.InvalidateDepartments, 2s timeout);
+           a Valkey error is logged as a warning — the 600s TTL self-heals.
+
+      No inbox dedup (idempotent). No DLQ routing (SQS's own redrive handles
+      persistent failures). Consumer is not started when CATALOG_SQS_QUEUE_URL
+      is unset.
+    messages:
+      - $ref: "#/channels/catalog-groupmap-q/messages/DepartmentCatalogChanged"
+
   receiveTenantMembershipsPurged:
     action: receive
     channel:
@@ -333,6 +410,31 @@ components:
         The message `payload` below is `data`.
 
   messages:
+    DepartmentCatalogChanged:
+      name: DepartmentCatalogChanged
+      title: Department Catalog Changed
+      summary: A department was created, renamed or retired in iam-catalog-admin.
+      tags:
+        - $ref: '#/components/tags/consumed'
+      contentType: application/json
+      traits:
+        - $ref: '#/components/messageTraits/platformEventsEnvelope'
+      payload:
+        $ref: "#/components/schemas/DepartmentCatalogChangedPayload"
+      examples:
+        - name: DepartmentCatalogChangedRetiredExample
+          summary: A department retired — triggers gm:departments cache invalidation.
+          payload:
+            department_id: "b1c2d3e4-0001-4000-8000-000000000001"
+            code: "PROCUREMENT"
+            change_type: "retired"
+      x-consumer-schema-dependency:
+        depends-on-shape:
+          id: uuid
+          type: "DepartmentCatalogChanged (const)"
+          time: date-time
+        producer-lifecycle-status: active
+
     TenantMembershipsPurged:
       name: TenantMembershipsPurged
       title: Tenant Memberships Purged
@@ -368,17 +470,49 @@ components:
           type: "TenantMembershipsPurged (const)"
           tenant_id: uuid
           time: date-time
-        producer-lifecycle-status: unknown
-        # We don't control the producer's x-lifecycle state and have no
-        # automated visibility into it. If the producer ever deprecates
-        # TenantMembershipsPurged in favor of a replacement event (e.g.
-        # TenantMembershipsPurged.v2), this service needs a NEW consumer for that
-        # event type before the producer's retire-after deadline — see
-        # ARCHITECTURE.md § Event consumer flow. Track any such notice as
-        # a project memory / ticket the moment the producer team announces
-        # it; there is no CI check that will surface it automatically.
+        producer-lifecycle-status: active
+        # Cross-verified against iam-org-membership/api/asyncapi.yaml (COMPAT-024
+        # fix, 2026-10-05): TenantMembershipsPurged is the current, active event
+        # name — not deprecated. If the producer ever deprecates it in favour of
+        # a replacement (e.g. TenantMembershipsPurged.v2), this service needs a
+        # NEW consumer for that event type before the producer's retire-after
+        # deadline — see ARCHITECTURE.md § Event consumer flow. Track any such
+        # notice as a project memory / ticket the moment the producer team
+        # announces it; there is no CI check that will surface it automatically.
 
   schemas:
+    DepartmentCatalogChangedPayload:
+      type: object
+      description: >-
+        The envelope's `data` for DepartmentCatalogChanged, published by
+        iam-catalog-admin on every CAT-1 (create) and CAT-2 (rename/retire)
+        write. This service invalidates gm:departments on any DepartmentCatalogChanged
+        event regardless of change_type — the payload is parsed only for
+        structured logging. `make extract-schemas` embeds this as
+        internal/adapter/inbound/consumer/schemas/department_catalog_changed.json.
+        additionalProperties is true: a new optional field from the producer
+        never breaks this consumer.
+      required:
+        - department_id
+        - code
+        - change_type
+      additionalProperties: true
+      properties:
+        department_id:
+          type: string
+          format: uuid
+          description: UUID of the department that changed.
+          examples: ["b1c2d3e4-0001-4000-8000-000000000001"]
+        code:
+          type: string
+          description: Immutable department code (e.g. ENGINEERING). Not used by this consumer beyond logging.
+          examples: ["PROCUREMENT"]
+        change_type:
+          type: string
+          enum: [created, renamed, retired]
+          description: The nature of the change that triggered this event.
+          examples: ["retired"]
+
     TenantMembershipsPurgedPayload:
       type: object
       description: >-

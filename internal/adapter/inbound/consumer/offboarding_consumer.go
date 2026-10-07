@@ -43,9 +43,9 @@ import (
 
 const tenantMembershipsPurgedEventType = "TenantMembershipsPurged"
 
-// ConsumedEventTypes lists every event type this consumer handles, for
-// platform-events' events.WithEventTypes metric label set.
-var ConsumedEventTypes = []string{tenantMembershipsPurgedEventType}
+// ConsumedEventTypes lists every event type either consumer in this package
+// handles, for platform-events' events.WithEventTypes metric label set.
+var ConsumedEventTypes = []string{tenantMembershipsPurgedEventType, eventDepartmentCatalogChanged}
 
 // Permanent rejects: the same bytes fail on every redelivery, so the
 // pipeline's DLQ router (dlq.go) forwards them to the DLQ at once instead of

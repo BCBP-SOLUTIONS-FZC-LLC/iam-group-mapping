@@ -26,6 +26,7 @@ import (
 	httpadapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/http"
 
 	consumeradapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/consumer"
+	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/auditlog"
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/catalogclient"
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/postgres"
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/valkey"
@@ -207,11 +208,17 @@ func run() error {
 	groupMappingService.SetWriteConcurrency(cfg.WriteConcurrency)
 	offboardingService := service.NewOffboardingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, metrics, logger, tracer)
 
+	// AL-5 audit client — best-effort; nil when AUDIT_LOG_BASE_URL is unset.
+	var auditClient port.AuditLogClient
+	if cfg.AuditLogBaseURL != "" {
+		auditClient = auditlog.New(cfg.AuditLogBaseURL, cfg.AuditLogTimeout)
+	}
+
 	router := httpadapter.NewRouter(groupMappingService, newDBReadiness(pgPool, metrics), cache, catalogClient, logger, tracer, metrics, ginCfg.BuildVersion, httpadapter.DocsConfig{
 		Environment: cfg.Environment,
 		Enabled:     cfg.DocsEnabled,
 		AuthToken:   cfg.DocsAuthToken,
-	})
+	}, auditClient)
 	httpServer := &http.Server{
 		Addr:              ":" + cfg.HTTPPort,
 		Handler:           router.Handler(),
@@ -300,6 +307,30 @@ func run() error {
 		return fmt.Errorf("create events consumer: %w", err)
 	}
 
+	// Catalog consumer — optional: only started when CATALOG_SQS_QUEUE_URL is
+	// set. Receives DepartmentCatalogChanged from catalog-groupmap-q and
+	// invalidates gm:departments so GM-4 validates against fresh data (GM-OMA-12
+	// fix). No DLQ, no inbox dedup — invalidation is idempotent.
+	var catalogConsumer interface {
+		Start(context.Context) error
+		Stop() error
+	}
+	if cfg.CatalogSQSQueueURL != "" {
+		catalogHandler := consumeradapter.NewCatalogConsumer(cache, metrics, logger, tracer)
+		var catalogErr error
+		catalogConsumer, catalogErr = events.NewSQSConsumer(events.SQSConfig{
+			QueueURL:    cfg.CatalogSQSQueueURL,
+			Region:      cfg.AWSRegion,
+			EndpointURL: cfg.AWSEndpointURL,
+			MaxMessages: 10,
+			WaitSeconds: 20,
+			Logger:      logger,
+		}, catalogHandler.Handle, consumeradapter.CatalogOptions(cfg.CatalogSQSVisibilityTimeout, logger, metrics)...)
+		if catalogErr != nil {
+			return fmt.Errorf("create catalog events consumer: %w", catalogErr)
+		}
+	}
+
 	group, gctx := errgroup.WithContext(baseCtx)
 
 	group.Go(func() error {
@@ -333,6 +364,15 @@ func run() error {
 		return nil
 	})
 
+	if catalogConsumer != nil {
+		group.Go(func() error {
+			if err := catalogConsumer.Start(gctx); err != nil && !errors.Is(err, context.Canceled) {
+				return fmt.Errorf("catalog events consumer: %w", err)
+			}
+			return nil
+		})
+	}
+
 	group.Go(func() error {
 		runProcessedEventsCleanup(gctx, inboxStore, cfg.ProcessedEventsCleanupInterval, logger)
 		return nil
@@ -361,6 +401,11 @@ func run() error {
 		if err := eventsConsumer.Stop(); err != nil {
 			logger.Error("events consumer stop failed", map[string]any{"error": err.Error()})
 		}
+		if catalogConsumer != nil {
+			if err := catalogConsumer.Stop(); err != nil {
+				logger.Error("catalog events consumer stop failed", map[string]any{"error": err.Error()})
+			}
+		}
 		return nil
 	})
 
@@ -381,8 +426,19 @@ const processedEventRetention = 8 * 24 * time.Hour
 // httpShutdownTimeout bounds graceful HTTP shutdown. It must exceed the
 // router's 15s per-request timeout: shorter, and a slow in-flight request
 // outlived Shutdown, reaching Postgres after the deferred DrainAndClose had
-// closed the pool. The whole shutdown (5s preStop + this + 35s SQS drain +
-// 10s pool drain) stays inside the chart's 80s termination grace period.
+// closed the pool. Worst-case shutdown sequence:
+//
+//	5s  preStop sleep (Kubernetes lifecycle hook, within grace period)
+//	20s this constant            (HTTP + internal + metrics Shutdown)
+//	35s SQS_DRAIN_TIMEOUT        (eventsConsumer.Stop)
+//	12s catalogDrainTimeout      (catalogConsumer.Stop, when started)
+//	10s pool DrainAndClose
+//	── total ≤ 82s ──
+//
+// terminationGracePeriodSeconds=90s (values.yaml) leaves 85s after the 5s
+// preStop sleep. Sequential worst-case is 20+35+12+10=77s, safely inside
+// the 85s available. In practice HTTP drains in ≤15s, SQS in <5s between
+// deploys, and the catalog consumer in <1s — actual p99 is well under 60s.
 const httpShutdownTimeout = 20 * time.Second
 
 // cleanupStartupJitterMax spreads the first processed_events sweep across

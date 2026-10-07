@@ -1,12 +1,77 @@
 package http
 
 import (
+	"context"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
+
+// auditGroupMappingWrite fires a best-effort AL-5 write in a detached
+// goroutine so Audit Log latency or unavailability never delays the response.
+// A nil auditClient is a no-op (tests, or when AUDIT_LOG_BASE_URL is unset).
+func (h *handlers) auditGroupMappingWrite(ctx context.Context, tenantID uuid.UUID, entryType, actorID string, groupNames []string) {
+	if h.auditClient == nil {
+		return
+	}
+	// Validate actorID is a UUID before sending to AL-5. Non-UUID identities
+	// (e.g. service accounts like "iam-system") would be rejected by AL-5's
+	// ProtectedMiddlewares with a 4xx, permanently losing the audit entry.
+	if _, err := uuid.Parse(actorID); err != nil {
+		h.logger.WarnContext(ctx, "audit write skipped — actorID is not a UUID",
+			"entry_type", entryType, "actor_id", actorID)
+		if h.metrics != nil {
+			h.metrics.RecordAuditWriteFailure(entryType)
+		}
+		return
+	}
+
+	// Enforce a concurrency cap so a sustained AL-5 outage cannot accumulate
+	// unbounded goroutines. Audit writes are best-effort; dropping is safe.
+	select {
+	case h.auditSem <- struct{}{}:
+	default:
+		h.logger.WarnContext(ctx, "audit write dropped — AL-5 goroutine cap reached",
+			"entry_type", entryType)
+		if h.metrics != nil {
+			h.metrics.RecordAuditWriteFailure(entryType)
+		}
+		return
+	}
+
+	occurredAt := time.Now()
+	// Capture propagation headers synchronously while the handler's OTel span
+	// is still active — the goroutine may be scheduled after span.End().
+	propHeaders := make(http.Header)
+	observability.InjectTraceContext(ctx, propHeaders)
+	observability.InjectRequestID(ctx, propHeaders)
+	detached := context.WithoutCancel(ctx)
+	go func() {
+		defer func() { <-h.auditSem }()
+		// No context deadline: http.Client.Timeout (from AUDIT_LOG_TIMEOUT,
+		// default 5s) already bounds the request.
+		if err := h.auditClient.WriteGroupMappingEntry(detached, tenantID, entryType, actorID, groupNames, occurredAt, propHeaders); err != nil {
+			h.logger.WarnContext(detached, "audit log write failed (best-effort, not retried)",
+				"entry_type", entryType, "error", err.Error())
+			if h.metrics != nil {
+				h.metrics.RecordAuditWriteFailure(entryType)
+			}
+		}
+	}()
+}
+
+func deptRoleGroupNames(mappings []domain.GroupDeptRoleMapping) []string {
+	names := make([]string, len(mappings))
+	for i, m := range mappings {
+		names[i] = m.KeycloakGroupName
+	}
+	return names
+}
 
 // getDeptRoleMappings implements GM-1.
 //
@@ -83,10 +148,12 @@ func (h *handlers) putDeptRoleMappings(c *gin.Context) {
 		return
 	}
 
-	result, err := h.svc.ReplaceDeptRoleMappings(c.Request.Context(), tenantID, actorFrom(c), desired)
+	actor := actorFrom(c)
+	result, err := h.svc.ReplaceDeptRoleMappings(c.Request.Context(), tenantID, actor, desired)
 	if err != nil {
 		h.respondDomainError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, DeptRoleMappingListResponse{Mappings: toDeptRoleMappingDTOs(result)})
+	h.auditGroupMappingWrite(c.Request.Context(), tenantID, "config.group_mapping.department_roles.changed", actor.UserID, deptRoleGroupNames(desired))
 }

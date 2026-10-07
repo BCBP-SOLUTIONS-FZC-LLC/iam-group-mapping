@@ -46,6 +46,7 @@ components:
       - internal/adapter/outbound/postgres
       - internal/adapter/outbound/valkey
       - internal/adapter/outbound/catalogclient
+      - internal/adapter/outbound/auditlog
 
   # Generated Swagger docs — output of `make swag` (swaggo/swag). Declared
   # as a component so arch-lint doesn't fail on the blank import in

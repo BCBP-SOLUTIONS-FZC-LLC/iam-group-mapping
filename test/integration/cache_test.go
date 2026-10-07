@@ -132,6 +132,43 @@ func TestCache_InvalidateMappings_ConnectionError(t *testing.T) {
 	}
 }
 
+func TestCache_InvalidateDepartments_ConnectionError(t *testing.T) {
+	if err := brokenCache().InvalidateDepartments(context.Background()); err == nil {
+		t.Fatal("expected a connection error")
+	}
+}
+
+func TestCache_InvalidateDepartments_DeletesKey(t *testing.T) {
+	ctx := context.Background()
+	cache := valkey.NewCache(redisC)
+
+	// Seed a departments entry.
+	if err := cache.SetDepartments(ctx, []domain.DepartmentValidity{{Code: "eng"}}); err != nil {
+		t.Fatalf("seed gm:departments: %v", err)
+	}
+	// Confirm it is present.
+	if _, ok, err := cache.GetDepartments(ctx); err != nil || !ok {
+		t.Fatalf("expected departments to be cached after Set: ok=%v err=%v", ok, err)
+	}
+
+	// Invalidate.
+	if err := cache.InvalidateDepartments(ctx); err != nil {
+		t.Fatalf("InvalidateDepartments: %v", err)
+	}
+
+	// Key must now be absent.
+	if _, ok, err := cache.GetDepartments(ctx); err != nil || ok {
+		t.Fatalf("expected cache miss after InvalidateDepartments: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestCache_InvalidateDepartments_IdempotentOnMissingKey(t *testing.T) {
+	// DEL on an absent key must not return an error.
+	if err := valkey.NewCache(redisC).InvalidateDepartments(context.Background()); err != nil {
+		t.Fatalf("InvalidateDepartments on missing key returned error: %v", err)
+	}
+}
+
 func TestCache_Ping_ConnectionError(t *testing.T) {
 	if err := brokenCache().Ping(context.Background()); err == nil {
 		t.Fatal("expected a connection error")

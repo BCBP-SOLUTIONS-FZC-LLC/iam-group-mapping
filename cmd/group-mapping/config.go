@@ -69,6 +69,30 @@ type config struct {
 	AWSRegion      string
 	AWSEndpointURL string
 
+	// CatalogSQSQueueURL (CATALOG_SQS_QUEUE_URL) is the SQS URL for
+	// catalog-groupmap-q, the queue that receives DepartmentCatalogChanged
+	// events from iam-catalog-admin. When empty the catalog consumer is not
+	// started and gm:departments is invalidated only by its 600s TTL (same as
+	// before the GM-OMA-12 fix). Optional: the queue may not be provisioned
+	// yet in all environments.
+	CatalogSQSQueueURL string
+
+	// CatalogSQSVisibilityTimeout (CATALOG_SQS_VISIBILITY_TIMEOUT) is the
+	// VisibilityTimeout of catalog-groupmap-q. Platform-events uses it to
+	// extend a message's visibility while the catalog handler is running so
+	// the message is not redelivered to another pod. When unset (zero),
+	// defaults to SQSVisibilityTimeout (the offboarding queue's value, 60s)
+	// — both queues share the same default, but operators can tune them
+	// independently if the queues are configured differently.
+	CatalogSQSVisibilityTimeout time.Duration
+
+	// AuditLogBaseURL (AUDIT_LOG_BASE_URL) is the base URL of the iam-audit-log
+	// service's internal API (AL-5). When empty, audit writes are skipped
+	// (best-effort: an empty URL is not a startup failure).
+	AuditLogBaseURL string
+	// AuditLogTimeout (AUDIT_LOG_TIMEOUT, default 5s) bounds each AL-5 request.
+	AuditLogTimeout time.Duration
+
 	Environment string
 
 	DocsEnabled   bool
@@ -134,6 +158,8 @@ func loadConfig() (config, error) {
 		SQSQueueURL:                    os.Getenv("SQS_QUEUE_URL"),
 		AWSRegion:                      getEnv("AWS_REGION", getEnv("AWS_DEFAULT_REGION", "us-east-1")),
 		AWSEndpointURL:                 os.Getenv("AWS_ENDPOINT_URL"),
+		CatalogSQSQueueURL:             os.Getenv("CATALOG_SQS_QUEUE_URL"),
+		AuditLogBaseURL:                os.Getenv("AUDIT_LOG_BASE_URL"),
 		Environment:                    getEnv("ENVIRONMENT", "production"),
 		DocsAuthToken:                  os.Getenv("DOCS_AUTH_TOKEN"),
 		ProcessedEventsCleanupInterval: time.Hour,
@@ -174,6 +200,11 @@ func loadConfig() (config, error) {
 	if cfg.ValkeyAllowNoAuth, err = getEnvBool("VALKEY_ALLOW_NO_AUTH", false); err != nil {
 		errs = append(errs, err)
 	}
+	if cfg.AuditLogTimeout, err = getEnvDuration("AUDIT_LOG_TIMEOUT", 5*time.Second); err != nil {
+		errs = append(errs, err)
+	} else if cfg.AuditLogTimeout <= 0 {
+		errs = append(errs, fmt.Errorf("AUDIT_LOG_TIMEOUT must be positive, got %s", cfg.AuditLogTimeout))
+	}
 	if cfg.StalePurgeOverrideEventIDs, err = getEnvUUIDs("STALE_PURGE_OVERRIDE_EVENT_IDS"); err != nil {
 		errs = append(errs, err)
 	}
@@ -187,6 +218,21 @@ func loadConfig() (config, error) {
 		errs = append(errs, err)
 	} else if cfg.SQSVisibilityTimeout < time.Second || cfg.SQSVisibilityTimeout > maxSQSVisibilityTimeout {
 		errs = append(errs, fmt.Errorf("SQS_VISIBILITY_TIMEOUT must be between 1s and %s, got %s", maxSQSVisibilityTimeout, cfg.SQSVisibilityTimeout))
+	}
+	// CATALOG_SQS_VISIBILITY_TIMEOUT defaults to SQS_VISIBILITY_TIMEOUT when
+	// unset — both queues share 60s by default, but can be tuned independently.
+	// Fall back to defaultSQSVisibilityTimeout (not cfg.SQSVisibilityTimeout)
+	// when the offboarding-queue timeout itself failed validation, so a single
+	// SQS_VISIBILITY_TIMEOUT=bad typo does not produce a second spurious error
+	// for an env var the operator never set.
+	catalogVTDefault := cfg.SQSVisibilityTimeout
+	if catalogVTDefault <= 0 {
+		catalogVTDefault = defaultSQSVisibilityTimeout
+	}
+	if cfg.CatalogSQSVisibilityTimeout, err = getEnvDuration("CATALOG_SQS_VISIBILITY_TIMEOUT", catalogVTDefault); err != nil {
+		errs = append(errs, err)
+	} else if cfg.CatalogSQSVisibilityTimeout < time.Second || cfg.CatalogSQSVisibilityTimeout > maxSQSVisibilityTimeout {
+		errs = append(errs, fmt.Errorf("CATALOG_SQS_VISIBILITY_TIMEOUT must be between 1s and %s, got %s", maxSQSVisibilityTimeout, cfg.CatalogSQSVisibilityTimeout))
 	}
 	if cfg.SQSHandlerTimeout, err = getEnvDuration("SQS_HANDLER_TIMEOUT", defaultSQSHandlerTimeout); err != nil {
 		errs = append(errs, err)
@@ -222,9 +268,28 @@ func loadConfig() (config, error) {
 	if !cfg.MigrateOnly {
 		if cfg.CatalogServiceBaseURL == "" {
 			errs = append(errs, errors.New("CATALOG_SERVICE_BASE_URL is required"))
+		} else if !strings.HasPrefix(cfg.CatalogServiceBaseURL, "https://") &&
+			!strings.HasPrefix(cfg.CatalogServiceBaseURL, "http://") {
+			errs = append(errs, errors.New("CATALOG_SERVICE_BASE_URL must start with https:// or http://"))
 		}
 		if cfg.SQSQueueURL == "" {
 			errs = append(errs, errors.New("SQS_QUEUE_URL is required"))
+		}
+		// CATALOG_SQS_QUEUE_URL is optional (consumer not started when unset),
+		// but when provided it must be a plausible SQS URL — a malformed value
+		// passes NewSQSConsumer() and surfaces only at the first poll, crashing
+		// the process after full initialisation.
+		if cfg.CatalogSQSQueueURL != "" &&
+			!strings.HasPrefix(cfg.CatalogSQSQueueURL, "https://") &&
+			!strings.HasPrefix(cfg.CatalogSQSQueueURL, "http://") {
+			errs = append(errs, errors.New("CATALOG_SQS_QUEUE_URL must start with https:// or http://"))
+		}
+		// AUDIT_LOG_BASE_URL is optional (audit writes skipped when unset),
+		// but when provided it must be a plausible URL.
+		if cfg.AuditLogBaseURL != "" &&
+			!strings.HasPrefix(cfg.AuditLogBaseURL, "https://") &&
+			!strings.HasPrefix(cfg.AuditLogBaseURL, "http://") {
+			errs = append(errs, errors.New("AUDIT_LOG_BASE_URL must start with https:// or http://"))
 		}
 	}
 

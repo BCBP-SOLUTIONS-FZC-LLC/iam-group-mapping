@@ -1,3 +1,42 @@
+# Event routing — all consumption, DLQ publishing, dedup, and metrics through platform-events
+
+Every SQS receive, DLQ forward, Glue decode, inbox-dedup write, and event metric
+goes exclusively through `platform-events/v2`. No production or test file imports
+the AWS SDK (`github.com/aws/aws-sdk-go-v2/service/sqs`, `/sns`, `/eventbridge`,
+`/aws`, `/config`, or the v1 SDK) directly. `golangci-lint` depguard rule
+`events-through-platform-events` (`.golangci.yml`) enforces this across all
+files. `TestEventsRoutingCompliance` in `compliance_test.go` closes the loop
+at unit-test time.
+
+### Complete routing table
+
+| Operation | platform-events API | Where |
+|---|---|---|
+| **SQS consumer (offboarding)** | `events.NewSQSConsumer(events.SQSConfig{...}, handler, options...)` | `cmd/group-mapping/main.go` |
+| **SQS consumer (catalog)** | `events.NewSQSConsumer(events.SQSConfig{...}, handler, options...)` | `cmd/group-mapping/main.go` (conditional on `CATALOG_SQS_QUEUE_URL`) |
+| **DLQ publisher** | `events.NewSQSDLQPublisher(events.DLQConfig{...})` | `cmd/group-mapping/main.go` |
+| **Consumer options** | `events.WithConcurrency`, `WithMaxReceiveCount`, `WithDeadLetterHandler`, `WithConsumerCodec`, `WithDLQForwarding`, `WithVisibilityTimeout`, `WithHandlerTimeout`, `WithDrainTimeout`, `WithQueueDepthMetrics` | `options.go`, `catalog_consumer.go` |
+| **Glue decode** | `events.GlueDecodeCodec{}` via `events.WithConsumerCodec` | Both consumer options (offboarding + catalog) — strips the 18-byte Glue header before `Handle` sees the envelope |
+| **Handler type** | `events.Handler` = `func(ctx, events.Envelope[json.RawMessage]) error` | Every consumer `Handle` method and all pipeline wrappers |
+| **Envelope type** | `events.Envelope[json.RawMessage]` | Sole envelope type in all `Handle` signatures |
+| **DLQ forwarding interface** | `events.DLQPublisher.SendToDLQ` / `ResolveDLQ` | `dlq.go` |
+| **Source message recovery** | `events.SourceMessageFromContext(ctx)` | `dlq.go:forward` — retrieves original raw SQS body + attributes |
+| **DLQ error types** | `events.ErrDLQNotConfigured`, `ErrDLQInvalidRedrivePolicy`, `ErrDLQInvalidMessage`, `ErrRetryable` | `dlq.go:checkDLQ` / `forward` |
+| **DLQ message attributes** | `events.DLQAttrEventType` | `dlq.go:forward` (fallback envelope forwarding) |
+| **Inbox dedup store** | `inbox.NewStore(pgPool, consumerName)` | `cmd/group-mapping/main.go` (offboarding consumer only) |
+| **Inbox dedup wrapper** | `inbox.Handler(ledger, c.Handle)` via `WithDedup` | `offboarding_consumer.go` — catalog consumer intentionally omits it (invalidation is idempotent) |
+| **processed_events schema** | `inbox.ApplySchema` | `internal/adapter/outbound/postgres/migrate.go:RunMigrations` — applied before 0001_init |
+| **Event metrics** | `events.InitMetrics(events.MetricsIdentity{...}, gincommon.MetricsRegisterer(), events.WithEventTypes(ConsumedEventTypes...))` | `cmd/group-mapping/telemetry.go:initMetrics` |
+| **Pre-registered event types** | `consumer.ConsumedEventTypes` = `[TenantMembershipsPurged, DepartmentCatalogChanged]` | `offboarding_consumer.go` — `TestConsumedEventTypesRegistered` pins this |
+
+**This service publishes zero events.** No outbox, no SNS producer, no `events.Publisher`.
+
+**Invariants pinned by tests** (`compliance_test.go`):
+- `TestEventsRoutingCompliance` — no AWS SDK imports in any production file
+- `TestConsumedEventTypesRegistered` — every handled event type is in `ConsumedEventTypes`
+- `TestInboxDedupOnlyInOffboardingConsumer` — `inbox.Handler`/`WithDedup` called exactly 3 times (1 declaration + 1 body + 1 call site), all in the offboarding consumer
+- `TestGlueDecodeCodecOnBothConsumers` — `events.GlueDecodeCodec{}` used exactly twice (offboarding options + catalog options)
+
 # API Contract
 
 **All routes under `/api/v1`** for tenant-admin endpoints; one internal route lives at `/internal/...`. They are served by **two listeners** (`router.go`'s `*Router`): `HTTP_PORT` (`Handler()`) serves the tenant-admin API, `/healthz`, `/readyz` and the docs surface — and **not** `/internal/*`; `INTERNAL_HTTP_PORT` (default 8081, `InternalHandler()`) serves GM-I1 and nothing else. The split exists because the tenant-admin API trusts gateway-set identity headers: on one shared port, any caller allowed to reach GM-I1 could also reach `/api/v1` and forge `x-tenant-roles: tenant_owner`. With two ports, NetworkPolicy (L4) grants internal callers the internal port only and the gateway the public port only.
@@ -8,7 +47,7 @@
 - **Infra routes** (`/healthz`, `/readyz`, docs surface on `HTTP_PORT`; `/metrics` on `METRICS_PORT`) — unauthenticated (docs surface has its own optional bearer gate, see below).
 
 **Authorization per route:**
-- **Public:** every GM-1..GM-6 route requires `requireRoles("tenant_admin", "tenant_owner")` — anything else is `403 forbidden`. GM-5 additionally applies the ownership rule: only a `tenant_owner` may add, change, or remove a `tenant_owner` mapping — a `tenant_admin` may manage `tenant_admin`/`tender_admin` mappings but must leave every `tenant_owner` mapping exactly as it is (`403 role_assignment_forbidden` otherwise), since each PUT is a full replacement. Each write emits an audit log line (`"group mappings replaced"`, `audit=true`, tenant, user, mapping type, inserted/updated/deleted counts — no group names).
+- **Public:** every GM-1..GM-6 route requires `requireRoles("tenant_admin", "tenant_owner")` — anything else is `403 forbidden`. GM-5 additionally applies the ownership rule: only a `tenant_owner` may add, change, or remove a `tenant_owner` mapping — a `tenant_admin` may manage `tenant_admin`/`tender_admin` mappings but must leave every `tenant_owner` mapping exactly as it is (`403 role_assignment_forbidden` otherwise), since each PUT is a full replacement. Each write emits an audit log line (`"group mappings replaced"`, `audit=true`, tenant, user, mapping type, inserted/updated/deleted counts — no group names). Additionally, GM-2/GM-4/GM-5 fire a best-effort AL-5 audit entry (via `port.AuditLogClient`, `internal/adapter/outbound/auditlog/`) in a detached goroutine after the HTTP 200 is sent. Guards: (1) non-UUID `actorID` is rejected with a warn log before the goroutine starts; (2) a cap-50 `auditSem` semaphore drops on overflow (logged); (3) W3C `traceparent` + `x-request-id` are captured synchronously in `propHeaders` before the goroutine starts so they survive span.End(). `WriteGroupMappingEntry` accepts `propHeaders http.Header`, drains the response body before close, treats 200/201/204 as success, and uses `UnixNano` for the UUIDv5 Idempotency-Key. Optional: no-op when `AUDIT_LOG_BASE_URL` is unset.
 - **`requireOwnTenant()` (GM-D9 security fix):** rejects `403 forbidden` unless the gateway-verified `rc.TenantID` equals the `:id` path parameter. Without this, a `tenant_admin` of tenant A could read/overwrite tenant B's mappings simply by naming tenant B's UUID in the URL — RLS alone doesn't stop this because RLS trusts whatever tenant id the *application* binds to the GUC. This check runs before that binding happens.
 - **Internal (GM-I1):** no RBAC in-process; mTLS-only network path.
 
@@ -78,7 +117,7 @@ Plus HTTP-layer statuses not modeled as `domain.Error`: `unauthorized` (401, mis
 
 | Key | Value | TTL | Populated by | Invalidated by |
 |-----|-------|-----|---------------|-----------------|
-| `gm:departments` | Catalog Service department list (`[{id,code,name,is_active}]`) | 600 s | `catalogclient.Client.refresh()` on a miss (`singleflight`-collapsed; 8 MiB body cap), or when a cached list rejects an ID (one refetch) | **Never explicitly** — relies purely on TTL expiry; there is no delete/invalidate call for this key anywhere in the codebase |
+| `gm:departments` | Catalog Service department list (`[{id,code,name,is_active}]`) | 600 s | `catalogclient.Client.refresh()` on a miss (`singleflight`-collapsed; 8 MiB body cap), or when a cached list rejects an ID (one refetch) | By `CatalogConsumer.Handle` on `DepartmentCatalogChanged` (`cache.InvalidateDepartments`, when `CATALOG_SQS_QUEUE_URL` is set — GM-OMA-12 fix); a Valkey error is logged as a warning and the 600s TTL self-heals; otherwise relies purely on TTL expiry |
 | `gm:mappings:{tenant}:local` | `{dept_mappings, dept_role_mappings, tenant_role_mappings}` snapshot for the tenant | 120 s | `GroupMappingService.mappingsSnapshot` on a miss (`loadFullSnapshot` → `SetMappings`) | `invalidateMappingsCache` after every successful GM-2/GM-4/GM-5 write, and after the `TenantMembershipsPurged` cascade — writes a 15s `__invalidated__` fence rather than `DEL`; best-effort (failure is logged, not fatal; short TTL self-heals). The write path's invalidation runs detached from request cancellation (`context.WithoutCancel`, 1s per attempt, one retry) and counts a final failure in `iam_group_mapping_cache_invalidation_failures_total` |
 
 **GM-1/GM-3/GM-6 read this cache. GM-I1 deliberately never does.** `ResolveGroups` (GM-I1) calls `port.GroupResolver.ResolveGroups` (`postgres.GroupResolutionRepository` — the three SQL-filtered lookups, `group_key = ANY($2)`, in one transaction) and never touches `cache.GetMappings`/`SetMappings`. This is documented explicitly in `internal/core/port/cache.go`'s port comment (LLD §6.2, invariant GM-D3): the JIT resolution path must always reflect the current DB state, since it drives login-time authorization decisions elsewhere.
@@ -96,11 +135,19 @@ GET gm:mappings:{tenant}:local
 
 # Events
 
+## Consuming — `DepartmentCatalogChanged` (optional, catalog-groupmap-q)
+
+- **Queue:** `catalog-groupmap-q` (SQS, SNS fan-out from iam-catalog-admin), configured via `CATALOG_SQS_QUEUE_URL`. Optional — when unset, `gm:departments` relies solely on its 600s TTL for invalidation.
+- **Wiring** (`cmd/group-mapping/main.go`): `catalogHandler := consumeradapter.NewCatalogConsumer(cache, metrics, logger, tracer)` then `events.NewSQSConsumer(..., catalogHandler.Handle, consumeradapter.CatalogOptions(cfg.CatalogSQSVisibilityTimeout, logger, metrics)...)`. `CatalogOptions(visibilityTimeout, logger, metrics)` = `WithConcurrency(1)`, `WithMaxReceiveCount(catalogDLQObserveReceiveCount=4)`, `WithDeadLetterHandler(catalogDeadLetterHandler)`, `WithConsumerCodec(events.GlueDecodeCodec{})`, `WithVisibilityTimeout(visibilityTimeout)`, `WithHandlerTimeout(10s)`, `WithDrainTimeout(12s)`. No `WithDLQForwarding`, no inbox dedup. `catalogDeadLetterHandler`: logs, counts `dead_lettered_messages_total{reason="retries_exhausted"}`, returns error (leaves for SQS redrive — `catalog-groupmap-q-dlq` is the backstop).
+- **Handler** (`catalog_consumer.go`): Unknown event types are silently acked (logged + `RecordUnknownEventAcknowledged`). Invalid `env.ID` UUID → error (SQS redelivers). Valid `DepartmentCatalogChanged` → `cache.InvalidateDepartments(ctx, 2s timeout)` — best-effort; a Valkey error is logged as a warning and the 600s TTL self-heals. Returns nil on success or Valkey error (both acked). Counter: `iam_group_mapping_catalog_invalidations_total{result}`, pre-initialized at 0 for `success`/`error`.
+- **No inbox dedup:** deleting `gm:departments` twice is idempotent — the DB round-trip adds no safety and only wastes latency.
+- **No schema validation:** the payload is only used for structured logging; the invalidation triggers on any `DepartmentCatalogChanged` regardless of payload content.
+
 ## Publishing — none
 
 **This service publishes zero events.** There is no outbox table, no SNS/EventBridge producer, no event-publisher port anywhere in this codebase. `api/asyncapi.yaml`'s top-level description states this explicitly, and it is restated in `main.go`'s and `offboarding_consumer.go`'s package docs. The AsyncAPI spec's `published` tag exists purely for structural symmetry with sibling IAM services and carries zero messages today. **Do not add a publisher without updating the AsyncAPI spec's `published` tag and this doc.**
 
-## Consuming — one event: `TenantMembershipsPurged`
+## Consuming — two events: `TenantMembershipsPurged` and `DepartmentCatalogChanged`
 
 - **Queue:** `tenant-lifecycle-groupmap-q` (SQS), configured via `SQS_QUEUE_URL`. **DLQ:** `tenant-lifecycle-groupmap-q-dlq`, `maxReceiveCount=5`, 14-day retention (1209600 s); the source queue keeps messages 8 days (691200 s), visibility timeout 60s.
 - **Wiring** (`cmd/group-mapping/main.go`): `handler, err := offboardingConsumer.Pipeline(ctx, PipelineConfig{Ledger: inboxStore, Validator: NewSchemaValidator(), DLQ: events.NewSQSDLQPublisher(...), QueueURL})` (an error fails startup: "build consumer pipeline"), then `events.NewSQSConsumer(events.SQSConfig{QueueURL, Region, MaxMessages:10, WaitSeconds:20}, handler, consumeradapter.Options(Settings{Concurrency (CONSUMER_CONCURRENCY, 4), VisibilityTimeout (SQS_VISIBILITY_TIMEOUT, 60s), HandlerTimeout (SQS_HANDLER_TIMEOUT, 30s), DrainTimeout (SQS_DRAIN_TIMEOUT, 35s), DLQ}, logger, metrics)...)`. From the outside in, `Pipeline` (`pipeline.go`) runs: DLQ routing (`dlq.go`: a permanent reject is forwarded to the RedrivePolicy DLQ on first delivery and acked), then `rejectMalformed` + `validateConsumed` (embedded schemas), then the inbox dedup, then `Handle`. It records no Tier 1 metrics — `platform_messages_*`, `platform_retry_total`, `platform_dlq_messages_total` and `platform_duplicate_messages_total` are platform-events' own, recorded around the handler. `Options` (`internal/adapter/inbound/consumer/options.go`) = `WithConcurrency`, `WithMaxReceiveCount(4)`, `WithDeadLetterHandler(DeadLetterHandler(logger, metrics, forwarding))`, `WithConsumerCodec(events.GlueDecodeCodec{})`, `WithVisibilityTimeout`/`WithHandlerTimeout`/`WithDrainTimeout`, and `events.WithDLQForwarding(dlq)`. With forwarding, platform-events forwards (raw body + attributes) a body that is not a valid envelope (`DLQReason` "malformed message body: ..."; logged as "sqs: message body is not a valid event envelope" with `body_bytes`/`body_sha256` only — bodies are never logged, read them from the DLQ) and the 5th delivery after `DeadLetterHandler` succeeds ("receive count N exceeded consumer max receive count 4"), deleting the source only once the forward succeeds; SQS redrive remains the backstop. **`GlueDecodeCodec`** strips the Glue header iam-org-membership adds when its registry is configured — platform-events decodes `data` *before* `Handle` whenever `dataschema` is set, so without it every such message failed decode into the DLQ; it needs no Glue client or permission. The dead-letter handler logs and counts `iam_group_mapping_dead_lettered_messages_total{reason="retries_exhausted"}`; with forwarding it returns nil so platform-events forwards the message to the DLQ (`platform_dlq_messages_total{reason="max_receive_count"}`), and without it (tests) it returns an error, leaving the move to SQS's redrive. It fires on the **5th and last** delivery: platform-events calls it only when the receive count *exceeds* `WithMaxReceiveCount`, and SQS never makes a 6th delivery, so the old value `5` meant it never fired at all (proven by `test/integration/consumer_floci_test.go`). `SQS_VISIBILITY_TIMEOUT` must equal the queue's own `VisibilityTimeout` (60s); platform-events extends visibility while a message is still processing. `events.InitMetrics(events.MetricsIdentity{Domain, Service, Environment}, gincommon.MetricsRegisterer(), events.WithEventTypes(consumer.ConsumedEventTypes...))` is called alongside `pgmetrics.InitWithIdentity(...)` (same identity, same registerer) to register `platform-events`' own consume-side Prometheus collectors onto the same registerer `ObservabilityMiddlewares` already initialized, so one `/metrics` scrape serves HTTP + business + events + pg collectors together.

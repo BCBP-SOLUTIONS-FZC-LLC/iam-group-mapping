@@ -63,6 +63,15 @@ jobs:
           GONOSUMDB: github.com/BCBP-SOLUTIONS-FZC-LLC/*
         run: go mod download
 
+      # Every private module is resolved above — the plaintext token no longer
+      # needs to sit on disk for the rest of the job. `if: always()` so the
+      # credential is removed even when `go mod download` itself failed.
+      - name: Remove private module credentials
+        if: always()
+        run: |
+          rm -f ~/.git-credentials
+          git config --global --unset credential.helper || true
+
       - name: Verify modules
         run: go mod verify
 

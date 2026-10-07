@@ -25,7 +25,7 @@ func TestRouterRepeatsTheTelemetryIdentity(t *testing.T) {
 	}()
 	router := httpadapter.NewRouter(stubService{}, stubPinger{}, stubPinger{}, stubPinger{}, nil,
 		nooptrace.NewTracerProvider().Tracer("test"), nil, ginCfg.BuildVersion,
-		httpadapter.DocsConfig{Environment: contractEnvironment})
+		httpadapter.DocsConfig{Environment: contractEnvironment}, nil)
 	if router.Handler() == nil || router.InternalHandler() == nil {
 		t.Fatal("router not built")
 	}

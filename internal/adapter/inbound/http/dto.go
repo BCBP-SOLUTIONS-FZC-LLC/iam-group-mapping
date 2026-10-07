@@ -109,6 +109,9 @@ type TenantRoleMappingListResponse struct {
 }
 
 // GroupResolutionRequest is the GM-I1 request body.
+// groups is capped at 1000: callers with more Keycloak groups MUST truncate
+// before sending — a body with >1000 names returns 400 invalid_request.
+// SLO: ≤50ms p99, ≤200ms p99.9 (live Postgres read, no cache on this path).
 type GroupResolutionRequest struct {
 	Groups []string `json:"groups" binding:"required,max=1000"`
 }

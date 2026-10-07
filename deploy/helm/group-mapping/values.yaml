@@ -337,15 +337,17 @@ migration:
 # in 1.32), because the distroless image has no sleep binary to exec.
 preStopSleepSeconds: 5
 
-# Worst-case graceful shutdown budget (cmd/group-mapping/main.go): the 5s
-# preStop sleep above, then the 20s shared http/internal/metrics
-# Shutdown context (httpShutdownTimeout), then up to 35s for the SQS
-# consumer's in-flight-message drain, then a 10s Postgres pool
-# DrainAndClose — ~70s worst case (plus a best-effort OTel flush). 80s
-# leaves a margin so Kubernetes never SIGKILLs mid-drain. With the mesh
-# enabled it must also EXCEED mesh.proxy.terminationDrainDuration (75s) —
-# the chart fails the render otherwise.
-terminationGracePeriodSeconds: 80
+# Worst-case graceful shutdown budget (cmd/group-mapping/main.go):
+#   5s  preStop sleep
+#   20s httpShutdownTimeout (HTTP + internal + metrics Shutdown)
+#   35s SQS_DRAIN_TIMEOUT (offboarding consumer Stop)
+#   12s catalogDrainTimeout (catalog consumer Stop, when started)
+#   10s Postgres pool DrainAndClose
+#   ── 82s worst case (plus a best-effort OTel flush) ──
+# 90s gives an 8s margin so Kubernetes never SIGKILLs mid-drain, and
+# exceeds mesh.proxy.terminationDrainDuration (75s) — the chart fails
+# to render if this is ≤ that value.
+terminationGracePeriodSeconds: 90
 
 # podDisruptionBudget — at most one pod voluntarily evicted at a time (node
 # drains, cluster upgrades). maxUnavailable scales with the HPA: at the

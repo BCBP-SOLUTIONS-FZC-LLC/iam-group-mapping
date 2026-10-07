@@ -101,7 +101,7 @@ metrics:
     tier: service
     type: counter
     labels: [consumer, event_type]
-    label_values: {consumer: [offboarding_consumer]}
+    label_values: {consumer: [offboarding_consumer, catalog_consumer]}
     status: active
     description: Events acked with no wired handler. event_type is capped at 20 values plus "other".
   - name: iam_group_mapping_db_up
@@ -123,6 +123,29 @@ metrics:
       gincommon's platform_http_request_timeouts_total counts only timeouts
       no handler answered, which these handlers never leave;
       GroupMappingRequestTimeouts reads both.
+  - name: iam_group_mapping_audit_write_failures_total
+    tier: service
+    type: counter
+    labels: [entry_type]
+    status: active
+    source: internal/adapter/inbound/http/handler_dept_roles.go (auditGroupMappingWrite)
+    description: >-
+      AL-5 audit log writes that failed, by entry_type. Includes transport
+      errors, 4xx/5xx rejections, and goroutine-cap drops. A sustained non-zero
+      rate means the compliance audit trail has gaps; GroupMappingAuditWriteFailing
+      alerts on it.
+  - name: iam_group_mapping_catalog_invalidations_total
+    tier: service
+    type: counter
+    labels: [result]
+    label_values: {result: [success, error]}
+    status: active
+    source: internal/adapter/inbound/consumer/catalog_consumer.go (CatalogConsumer.Handle)
+    description: >-
+      gm:departments cache invalidations triggered by DepartmentCatalogChanged
+      events from catalog-groupmap-q, by result. Pre-initialized at 0 so
+      GroupMappingCatalogInvalidationFailing fires on the first sustained
+      error without needing a prior success sample.
   - name: iam_group_mapping_dead_lettered_messages_total
     tier: service
     type: counter

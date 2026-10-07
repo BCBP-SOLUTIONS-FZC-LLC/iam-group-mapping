@@ -14,6 +14,70 @@ This service has never been deployed and no version has ever been tagged —
 everything to date lives here under `[Unreleased]`.
 
 ### Added
+- **Catalog consumer** (`DepartmentCatalogChanged`, `catalog-groupmap-q`):
+  optional second SQS consumer (started only when `CATALOG_SQS_QUEUE_URL` is
+  set) that invalidates `gm:departments` on every department create/rename/retire,
+  so GM-4 validates against fresh Catalog Service data instead of a stale ≤600s
+  entry (GM-OMA-12 fix). `CatalogOptions(visibilityTimeout, logger, metrics)`:
+  `WithMaxReceiveCount(4)`, `WithDeadLetterHandler(catalogDeadLetterHandler)`,
+  `WithVisibilityTimeout`, `GlueDecodeCodec`, `HandlerTimeout(10s)`,
+  `DrainTimeout(12s)`. `NewCatalogConsumer` opens an OTel span per message.
+  New env vars: `CATALOG_SQS_QUEUE_URL` (optional), `CATALOG_SQS_VISIBILITY_TIMEOUT`
+  (defaults to `SQS_VISIBILITY_TIMEOUT`).
+- **AL-5 audit integration**: GM-2, GM-4, and GM-5 PUT handlers fire a
+  best-effort audit entry to the Audit Log service after the HTTP 200 is sent.
+  `port.AuditLogClient.WriteGroupMappingEntry` (new port), implemented by
+  `internal/adapter/outbound/auditlog.Client` (POST `/api/v1/internal/audit-entries`,
+  UUIDv5 Idempotency-Key, mTLS, body drain, UnixNano key). Guards: cap-50
+  goroutine semaphore (`auditWorkerCap`), UUID guard on `actorID`, synchronous
+  `propHeaders` capture (W3C `traceparent` + `x-request-id`) before span.End().
+  New env vars: `AUDIT_LOG_BASE_URL` (optional), `AUDIT_LOG_TIMEOUT` (default 5s).
+- `cache.InvalidateDepartments` (new `port.Cache` method + `valkey.Cache` impl):
+  deletes `gm:departments` key; called by `CatalogConsumer` on
+  `DepartmentCatalogChanged`. Idempotent.
+- `AllDeptRoles() []DeptRole` and `AllTenantRoles() []TenantRole` in domain:
+  authoritative slices that `Valid()`'s switch and the exhaustive enum tests
+  both key on — adding a new constant without updating the slice fails the test
+  (GM-Q5 in-repo drift guard).
+- Two new Tier 3 metrics: `iam_group_mapping_catalog_invalidations_total{result}`
+  (pre-initialized at 0 for `success`/`error`) and
+  `iam_group_mapping_audit_write_failures_total{entry_type}` (pre-initialized at
+  0 for each of the three registered AL-5 entry types).
+- Two new alerts (warning-only): `GroupMappingAuditWriteFailing` (sustained AL-5
+  write failures for 5 min) and `GroupMappingCatalogInvalidationFailing` (>50%
+  Valkey error rate for 15 min). Runbooks in `docs/observability/runbooks.md`.
+- URL prefix validation (`https://` or `http://`) for `CATALOG_SERVICE_BASE_URL`,
+  `CATALOG_SQS_QUEUE_URL`, and `AUDIT_LOG_BASE_URL` at startup.
+- `make schema-validate` wired into `validate-chart.yml` CI with `packages: read`
+  and `docker/login-action` — resolves GM-Q7: AsyncAPI schema drift now caught
+  in CI, not just locally.
+- Integration tests for `cache.InvalidateDepartments` (connection error,
+  round-trip, idempotent on missing key).
+- Config rejection tests for `CATALOG_SQS_VISIBILITY_TIMEOUT` (malformed,
+  below 1s, above 12h) and URL prefix validations.
+- Compliance tests (`internal/adapter/inbound/consumer/compliance_test.go`):
+  `TestEventsRoutingCompliance`, `TestConsumedEventTypesRegistered`,
+  `TestInboxDedupOnlyInOffboardingConsumer`, `TestGlueDecodeCodecOnBothConsumers`.
+
+### Changed
+- `terminationGracePeriodSeconds` raised **80 → 90** in the Helm chart, giving
+  an 8s margin above the 82s worst-case shutdown sequence (5s preStop + 20s
+  HTTP + 35s SQS drain + 12s catalog drain + 10s pool DrainAndClose).
+- `GroupMappingDLQForwardFailing` alert scoped to `queue="tenant-lifecycle-groupmap-q"`
+  only — the catalog consumer's `catalogDeadLetterHandler` intentionally returns
+  an error (SQS-redrive backstop), which must not fire this alert.
+- `AsyncAPI producer-lifecycle-status` for `TenantMembershipsPurged` corrected
+  from `unknown` → `active` (COMPAT-024, cross-verified against
+  `iam-org-membership/api/asyncapi.yaml`).
+- `TestDeptRole_ExhaustiveSet` and `TestTenantRole_ExhaustiveSet` now iterate
+  `AllDeptRoles()`/`AllTenantRoles()` instead of a hardcoded map count —
+  genuinely exhaustive: adding a constant to the slice without updating the test
+  map fails the count check.
+- `CatalogSQSVisibilityTimeout` defaults to `SQS_VISIBILITY_TIMEOUT` but falls
+  back to `defaultSQSVisibilityTimeout` (60s) if the offboarding timeout failed
+  validation, avoiding a spurious second error for an unset variable.
+
+### Added
 - Queue backlog metrics from platform-events (`events.WithQueueDepthMetrics`,
   `SQS_QUEUE_DEPTH_INTERVAL`, default 60s; `0s` disables):
   `platform_queue_depth{queue}` and `platform_dlq_depth{queue}`. They are on
