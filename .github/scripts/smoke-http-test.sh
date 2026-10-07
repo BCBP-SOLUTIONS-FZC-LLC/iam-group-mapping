@@ -116,16 +116,11 @@ TENANT="00000000-0000-0000-0000-000000000001"
 
 # Liveness / readiness
 check "/healthz returns 200"                200 "${BASE}/healthz"
-check "/readyz returns 200 or 503"          "200|503" "${BASE}/readyz" 2>/dev/null \
-  || check "/readyz" 200 "${BASE}/readyz" \
-  || check "/readyz (503=Postgres not ready)" 503 "${BASE}/readyz"
-
-# Actually verify with proper status check
 readyz_code=$(curl -s -o /dev/null -w "%{http_code}" "${BASE}/readyz")
 if [ "${readyz_code}" = "200" ] || [ "${readyz_code}" = "503" ]; then
-  echo "  PASS [${readyz_code}]: /readyz"
+  echo "  PASS [${readyz_code}]: /readyz returns 200 or 503"
 else
-  echo "  FAIL [${readyz_code} not in {200,503}]: /readyz" >&2
+  echo "  FAIL [${readyz_code} not in {200,503}]: /readyz returns 200 or 503" >&2
   ERRORS=$((ERRORS + 1))
 fi
 
@@ -148,9 +143,15 @@ check "DELETE on GM-1 → 405"               405 \
   -H "X-Tenant-Id: ${TENANT}" -H "X-User-Id: ${TENANT}" -H "X-Tenant-Roles: tenant_admin"
 
 # Internal GM-I1 — Content-Type required
-check "GM-I1 POST without body → 400/401"  "400|401" \
+gmi1_code=$(curl -s -o /dev/null -w "%{http_code}" \
   -X POST "${INTERNAL}/internal/tenants/${TENANT}/group-resolution" \
-  -H "Content-Type: application/json"
+  -H "Content-Type: application/json")
+if [ "${gmi1_code}" = "400" ] || [ "${gmi1_code}" = "401" ]; then
+  echo "  PASS [${gmi1_code}]: GM-I1 POST without body → 400/401"
+else
+  echo "  FAIL [${gmi1_code} not in {400,401}]: GM-I1 POST without body → 400/401" >&2
+  ERRORS=$((ERRORS + 1))
+fi
 
 # Internal port must not serve the public API
 check "Public API on internal port → 404"  404 \
