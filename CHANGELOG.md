@@ -526,6 +526,15 @@ everything to date lives here under `[Unreleased]`.
   `deploy/monitoring/app-alerts.yml`.
 
 ### Fixed
+- **CAT-GAP-008**: `CatalogClient` no longer sends `uuid.Nil` as `x-tenant-id`
+  on CAT-I1 calls. A new `callerTenantIDToContext` middleware (alongside the
+  existing `requestIDToContext`) copies the gateway-verified caller tenant ID
+  from the gin `RequestContext` into the Go `context.Context`;
+  `setInternalHeaders` reads it via `observability.CallerTenantIDFromContext`
+  and falls back to `uuid.Nil` only when no request context is present (readyz
+  Ping, unit tests). Removes the fragile dependency on `platform-gincommon`
+  accepting `uuid.Nil` indefinitely. Same fix as DLG-CAT-GAP-002 in
+  `iam-delegation`.
 - Traces now carry the service's observability identity. `setupTelemetry`
   calls `gincommon.InitTracingWithConfig` with the metrics' service,
   version, domain and normalized environment, plus the service logger.
