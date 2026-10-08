@@ -5,6 +5,29 @@ import (
 	"net/http"
 )
 
+type callerTenantIDKey struct{}
+
+// WithCallerTenantID returns ctx carrying the caller's tenant ID (as a
+// string, matching gincommon's RequestContext.TenantID). gincommon keeps
+// the tenant ID on the *gin.Context only, so the HTTP adapter copies it
+// here for code that sees just a context.Context (catalogclient). An empty
+// id returns ctx unchanged.
+func WithCallerTenantID(ctx context.Context, id string) context.Context {
+	if id == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, callerTenantIDKey{}, id)
+}
+
+// CallerTenantIDFromContext returns the tenant ID WithCallerTenantID stored,
+// or "" when no tenant ID was bound.
+func CallerTenantIDFromContext(ctx context.Context) string {
+	if id, ok := ctx.Value(callerTenantIDKey{}).(string); ok {
+		return id
+	}
+	return ""
+}
+
 // HeaderRequestID is the correlation header platform-gincommon reads and
 // forwards (RequestIDMiddleware, PropagateHeaders).
 const HeaderRequestID = "x-request-id"

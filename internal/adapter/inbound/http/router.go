@@ -255,6 +255,7 @@ func newEngine(logger port.Logger, buildVersion, environment string) *gin.Engine
 		RequestTimeout: requestTimeout,
 	})...)
 	engine.Use(requestIDToContext)
+	engine.Use(callerTenantIDToContext)
 	return engine
 }
 
@@ -264,6 +265,20 @@ func newEngine(logger port.Logger, buildVersion, environment string) *gin.Engine
 func requestIDToContext(c *gin.Context) {
 	if id := gincommon.RequestIDFromContext(c); id != "" {
 		c.Request = c.Request.WithContext(observability.WithRequestID(c.Request.Context(), id))
+	}
+	c.Next()
+}
+
+// callerTenantIDToContext copies the caller's tenant ID from gincommon's
+// RequestContext into the request's context.Context, so catalogclient can
+// forward the real x-tenant-id instead of the uuid.Nil placeholder
+// (CAT-GAP-008 fix). Catalog Service's IdentityBridgeMiddleware requires a
+// well-formed UUID in x-tenant-id on every route; CAT-I1 is a cross-tenant
+// endpoint so it never uses the value in business logic, but sending the
+// real caller tenant removes the fragile dependency on uuid.Nil being accepted.
+func callerTenantIDToContext(c *gin.Context) {
+	if rc, ok := gincommon.RequestContext(c); ok && rc.TenantID != "" {
+		c.Request = c.Request.WithContext(observability.WithCallerTenantID(c.Request.Context(), rc.TenantID))
 	}
 	c.Next()
 }

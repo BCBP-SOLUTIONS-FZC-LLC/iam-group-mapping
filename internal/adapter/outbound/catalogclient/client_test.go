@@ -514,6 +514,29 @@ func TestPing_FailedFetchClearsFreshness(t *testing.T) {
 	}
 }
 
+// TestValidateDepartments_ForwardsCallerTenantID verifies the CAT-GAP-008
+// fix: when the HTTP adapter's callerTenantIDToContext middleware has stored
+// the caller's real tenant ID in the context, it is forwarded as x-tenant-id
+// instead of the uuid.Nil placeholder.
+func TestValidateDepartments_ForwardsCallerTenantID(t *testing.T) {
+	tenantID := uuid.New()
+	got := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- r.Header.Get("x-tenant-id")
+		_ = json.NewEncoder(w).Encode(departmentsBody())
+	}))
+	defer srv.Close()
+
+	client := catalogclient.NewClient(srv.URL, srv.Client(), &cacheAdapter{}, testMetrics(t), newLogger(), nooptrace.NewTracerProvider().Tracer("test"))
+	ctx := observability.WithCallerTenantID(context.Background(), tenantID.String())
+	if _, err := client.ValidateDepartments(ctx, []uuid.UUID{uuid.New()}); err != nil {
+		t.Fatal(err)
+	}
+	if id := <-got; id != tenantID.String() {
+		t.Fatalf("x-tenant-id = %q, want %s", id, tenantID)
+	}
+}
+
 // The caller's x-request-id (bridged into the context by the HTTP adapter)
 // is forwarded, like gincommon.PropagateHeaders does, so Catalog's logs
 // correlate with this service's.

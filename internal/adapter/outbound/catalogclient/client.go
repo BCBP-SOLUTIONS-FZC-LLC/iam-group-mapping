@@ -89,14 +89,21 @@ const internalDepartmentsPath = "/api/v1/internal/departments"
 // setInternalHeaders authenticates as the reserved iam-system principal,
 // which CAT-I1's RequireSystemRole middleware checks for — the mesh-only
 // boundary is authorization + NetworkPolicy, not the URL shape. Catalog
-// Service's IdentityBridgeMiddleware requires lowercase x-user-id/
-// x-tenant-roles headers and a well-formed UUID in x-tenant-id — that
-// service has no tenant concept, but its identity-bridge middleware still
-// requires a well-formed UUID in x-tenant-id; uuid.Nil is the placeholder
-// value, ignored server-side.
-func setInternalHeaders(req *http.Request) {
+// Service's IdentityBridgeMiddleware requires a well-formed UUID in
+// x-tenant-id on every route; CAT-I1 is a global (cross-tenant) endpoint
+// so it never uses the value in business logic, but the header is
+// mandatory. The caller's own tenant ID is forwarded when present in ctx
+// (stored by the HTTP adapter's callerTenantIDToContext middleware,
+// CAT-GAP-008 fix); uuid.Nil is the fallback for paths without a request
+// context (e.g. Ping from readyz before any tenant request has been handled,
+// or test contexts that bypass the middleware stack).
+func setInternalHeaders(ctx context.Context, req *http.Request) {
+	tenantID := uuid.Nil
+	if tid, err := uuid.Parse(observability.CallerTenantIDFromContext(ctx)); err == nil {
+		tenantID = tid
+	}
 	req.Header.Set("x-user-id", "iam-system")
-	req.Header.Set("x-tenant-id", uuid.Nil.String())
+	req.Header.Set("x-tenant-id", tenantID.String())
 	req.Header.Set("x-tenant-roles", "iam-system")
 }
 
@@ -134,7 +141,7 @@ func (c *Client) fetchDepartments(ctx context.Context) ([]domain.DepartmentValid
 	if err != nil {
 		return nil, fmt.Errorf("catalogclient: build request: %w", err)
 	}
-	setInternalHeaders(req)
+	setInternalHeaders(ctx, req)
 	injectTraceContext(ctx, req)
 
 	resp, err := c.httpClient.Do(req)
