@@ -162,7 +162,7 @@ Both should match a `v[0-9]*.[0-9]*.[0-9]*-*` tag trigger and produce a signed, 
 
 | iam-group-mapping | Go (`go.mod`) | Shared platform libraries | `platform-schemagov` (`schema-gov` CLI) |
 |---|---|---|---|
-| Unreleased (`main`) | `1.26.6` | `platform-gincommon` v1.5.0, `platform-events/v2` v2.0.0, `platform-pgcommon/v2` v2.0.0 (golangci `depguard` rule `platform-libraries-current-major` bans the pre-`/v2` import paths) | Not a dependency — this service publishes zero events, so there is nothing for `schema-gov` to govern here (contrast a producing sibling service, which pins an image tag for it) |
+| Unreleased (`main`) | `1.26.9` | `platform-gincommon` v1.5.0, `platform-events/v2` v2.0.0, `platform-pgcommon/v2` v2.0.0 (golangci `depguard` rule `platform-libraries-current-major` bans the pre-`/v2` import paths) | Not a dependency — this service publishes zero events, so there is nothing for `schema-gov` to govern here (contrast a producing sibling service, which pins an image tag for it) |
 
 None of those libraries is re-exported — a consumer of this *service* never needs them as a direct dependency of *this* module. Callers depend on the HTTP/event contract, not on any Go package here. This service has no Keycloak Admin API dependency (see the note above the Guarantees section) — Keycloak server version is entirely Realm Provisioner's and Keycloak ops' concern, invisible to this compatibility matrix.
 

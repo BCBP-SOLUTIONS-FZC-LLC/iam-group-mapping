@@ -1374,7 +1374,7 @@ Seven GitHub Actions workflows, mirroring every sibling IAM service's convention
 - **`changelog-check.yml`** — fails any PR touching `internal/**`/`api/**`/`deploy/**`/`cmd/**` that doesn't also modify `CHANGELOG.md`.
 - **`release.yml`** — on a `v*.*.*` tag: validate → cross-compile release binaries → multi-arch Docker build+push with SLSA provenance + SBOM → Cosign sign+verify → a **deploy-gate** job (`helm upgrade --install --wait --atomic`, then a 120 s Prometheus 5xx-rate health check with automatic `helm rollback` above 1%) → GitHub Release publication.
 
-**Container image:** multi-stage `Dockerfile`, `golang:1.26.6-bookworm` builder (digest-pinned) using a transient `go_private_token` build secret to resolve the private `BCBP-SOLUTIONS-FZC-LLC` module graph, final stage `gcr.io/distroless/static-debian12:nonroot` (digest-pinned, no shell, `nonroot` uid/gid 65532) — `CGO_ENABLED=0`, `-trimpath`. `make pin-base-images` maintains the pinned digests; CI rejects any un-pinned `FROM`.
+**Container image:** multi-stage `Dockerfile`, `golang:1.26.9-bookworm` builder (digest-pinned) using a transient `go_private_token` build secret to resolve the private `BCBP-SOLUTIONS-FZC-LLC` module graph, final stage `gcr.io/distroless/static-debian12:nonroot` (digest-pinned, no shell, `nonroot` uid/gid 65532) — `CGO_ENABLED=0`, `-trimpath`. `make pin-base-images` maintains the pinned digests; CI rejects any un-pinned `FROM`.
 
 ### 13.6 DR and backup posture
 
