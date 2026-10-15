@@ -128,6 +128,7 @@ func TestMetricsContract_ScrapeMatchesInventory(t *testing.T) {
 	metrics.RecordRequestTimeout("/api/v1/tenants/:id/group-mappings/departments")
 	metrics.InitDeadLetterSeries(consumeradapter.QueueName, "TenantMembershipsPurged")
 	metrics.RecordMessageDeadLettered(consumeradapter.QueueName, "TenantMembershipsPurged", observability.DLQReasonRetriesExhausted)
+	metrics.RecordCatalogRequest(0.042, true)
 	engine.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/probe", http.NoBody))
 
 	// METRICS_SCRAPE_OUT=<file> saves this scrape in the exposition format,

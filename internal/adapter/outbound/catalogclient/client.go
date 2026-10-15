@@ -133,13 +133,16 @@ type internalDepartmentsResponse struct {
 	AsOf        string          `json:"as_of"`
 }
 
-func (c *Client) fetchDepartments(ctx context.Context) ([]domain.DepartmentValidity, error) {
+func (c *Client) fetchDepartments(ctx context.Context) (_ []domain.DepartmentValidity, err error) {
 	ctx, span := c.tracer.Start(ctx, "CatalogClient.fetchDepartments")
 	defer span.End()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+internalDepartmentsPath, http.NoBody)
-	if err != nil {
-		return nil, fmt.Errorf("catalogclient: build request: %w", err)
+	start := time.Now()
+	defer func() { c.metrics.RecordCatalogRequest(time.Since(start).Seconds(), err == nil) }()
+
+	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+internalDepartmentsPath, http.NoBody)
+	if reqErr != nil {
+		return nil, fmt.Errorf("catalogclient: build request: %w", reqErr)
 	}
 	setInternalHeaders(ctx, req)
 	injectTraceContext(ctx, req)
@@ -155,7 +158,7 @@ func (c *Client) fetchDepartments(ctx context.Context) ([]domain.DepartmentValid
 	}
 
 	var out internalDepartmentsResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(&out); err != nil {
+	if err = json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(&out); err != nil {
 		return nil, fmt.Errorf("catalogclient: decode response: %w", err)
 	}
 

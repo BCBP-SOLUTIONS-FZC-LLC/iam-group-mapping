@@ -125,18 +125,19 @@ func InitForTest() {
 // message metrics are platform-events'. This type only holds instruments no
 // library has an API for.
 type Metrics struct {
-	writesTotal          *gincommon.CounterVec
-	resolutionCalls      *gincommon.CounterVec
-	offboardingCascade   *gincommon.CounterVec
-	cacheHitRatio        *gincommon.GaugeVec
-	cacheRequests        *gincommon.CounterVec
-	unknownEvents        *gincommon.CounterVec
-	invalidationFails    *gincommon.CounterVec
-	catalogInvalidations *gincommon.CounterVec
-	auditWriteFails      *gincommon.CounterVec
-	dbUp                 *gincommon.GaugeVec
-	deadLetters          *gincommon.CounterVec
-	requestTimeouts      *gincommon.CounterVec
+	writesTotal           *gincommon.CounterVec
+	resolutionCalls       *gincommon.CounterVec
+	offboardingCascade    *gincommon.CounterVec
+	cacheHitRatio         *gincommon.GaugeVec
+	cacheRequests         *gincommon.CounterVec
+	unknownEvents         *gincommon.CounterVec
+	invalidationFails     *gincommon.CounterVec
+	catalogInvalidations  *gincommon.CounterVec
+	auditWriteFails       *gincommon.CounterVec
+	dbUp                  *gincommon.GaugeVec
+	deadLetters           *gincommon.CounterVec
+	requestTimeouts       *gincommon.CounterVec
+	catalogRequestSeconds *gincommon.HistogramVec
 
 	// Two cache regions this service owns (LLD §6/§11.2): gm:departments
 	// (GM-4 write-time validity checks) and gm:mappings:{tenant}:local
@@ -221,6 +222,14 @@ func newMetrics(reg gincommon.Registerer) (*Metrics, error) {
 		g, err = gincommon.NewGaugeVec(reg, metricPrefix+name, help, labels...)
 		return g
 	}
+	histogramVec := func(name, help string, buckets []float64, labels ...string) *gincommon.HistogramVec {
+		if err != nil {
+			return nil
+		}
+		var h *gincommon.HistogramVec
+		h, err = gincommon.NewHistogramVec(reg, metricPrefix+name, help, buckets, labels...)
+		return h
+	}
 
 	m.writesTotal = counterVec("writes_total",
 		"Total reconcile writes, by mapping type and result", "mapping_type", "result")
@@ -246,6 +255,13 @@ func newMetrics(reg gincommon.Registerer) (*Metrics, error) {
 		"Messages on their way to the DLQ, by queue, event_type and this service's reason: retries_exhausted (the 5th and last delivery, which platform-events then forwards; platform_dlq_messages_total{reason=max_receive_count}) or a permanent reject the consumer forwarded at once (malformed_envelope, payload_mismatch, stale_purge, schema_violation; platform_dlq_messages_total{reason=explicit})", "queue", "event_type", "reason")
 	m.requestTimeouts = counterVec("request_timeouts_total",
 		"Requests answered 503 request_timeout by this service's own handlers (a deadline or statement timeout expired), by route template. platform_http_request_timeouts_total counts only timeouts no handler answered, which these handlers never leave", "route")
+	// catalog_request_seconds records per-call latency for CAT-I1
+	// fetchDepartments (GM-GAP-005). Labels are limited to outcome
+	// (success/error) to keep cardinality bounded.
+	m.catalogRequestSeconds = histogramVec("catalog_request_seconds",
+		"CAT-I1 /api/v1/internal/departments HTTP call duration (fetchDepartments), by outcome",
+		[]float64{.01, .025, .05, .1, .25, .5, 1},
+		"outcome")
 	if err != nil {
 		return nil, err
 	}
@@ -502,6 +518,20 @@ func setVec(g *gincommon.GaugeVec, v float64, labelValues ...string) {
 	if g != nil {
 		g.WithLabelValues(labelValues...).Set(v)
 	}
+}
+
+// RecordCatalogRequest observes one CAT-I1 fetchDepartments HTTP call in
+// iam_group_mapping_catalog_request_seconds{outcome}. outcome is "success"
+// or "error". Implements port.MetricsRecorder.
+func (m *Metrics) RecordCatalogRequest(durationSecs float64, success bool) {
+	if m == nil || m.catalogRequestSeconds == nil {
+		return
+	}
+	outcome := "error"
+	if success {
+		outcome = "success"
+	}
+	m.catalogRequestSeconds.WithLabelValues(outcome).Observe(durationSecs)
 }
 
 // MetricsHandler serves gincommon's registry (gincommon.MetricsRegisterer):

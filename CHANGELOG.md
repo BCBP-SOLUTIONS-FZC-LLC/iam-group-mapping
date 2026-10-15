@@ -13,6 +13,54 @@ matching `## [X.Y.Z]` section before a version tag can be released.
 This service has never been deployed and no version has ever been tagged —
 everything to date lives here under `[Unreleased]`.
 
+### Fixed
+- **AL-5 audit contract (CRITICAL — GM-AL-GAP-001):** `auditlog.Client.auditRequest`
+  was missing the `action` and `source_event_type` JSON fields required by
+  `iam-audit-log`'s `BuildDirectWriteEntry`. Every AL-5 call from this service
+  previously returned 400 `ErrInvalidRequest`, silently losing all mapping audit
+  entries for GM-2/GM-4/GM-5. Fixed: `Action: "update"` and
+  `SourceEventType: "GroupMappingChanged"` are now populated in
+  `WriteGroupMappingEntry`; `client_test.go` asserts both fields are present in
+  the HTTP body.
+
+### Added
+- **CAT-I1 response contract test (GM-GAP-004):**
+  `internal/adapter/outbound/catalogclient/client_contract_test.go`
+  (`TestCATI1ResponseContract`) uses `reflect.TypeFor` to pin all six JSON tags
+  on `internalDepartmentsResponse` (`departments`, `as_of`) and `departmentDTO`
+  (`id`, `code`, `name`, `is_active`). A rename that diverges from the Catalog
+  Service LLD §7.1 shape now fails at test time, not at runtime.
+- **CAT-I1 latency metric (GM-GAP-005):** `iam_group_mapping_catalog_request_seconds{outcome}`
+  (histogram, buckets 10ms–1s) records per-call latency for `fetchDepartments`.
+  `port.MetricsRecorder` gained `RecordCatalogRequest(durationSecs float64, success bool)`;
+  `observability.Metrics` implements it via `gincommon.NewHistogramVec`; a
+  named-return defer in `fetchDepartments` records `outcome=success|error` on
+  every code path. `metrics-inventory.yaml` updated. Contract test drives it.
+- **`WithRetryBackoff` ready (GM-OM-GAP-001 / GM-AL-GAP-002):** platform-events/v2
+  upgraded to v2.1.0, which adds `WithRetryBackoff(base, max)` for exponential
+  back-off on SQS redelivery. The option is not yet wired (off-by-default and
+  functionally equivalent for now), but upgrading keeps the service aligned with
+  `iam-org-membership` and `iam-audit-log`.
+
+### Changed
+- **platform-events/v2 v2.0.0 → v2.1.0** (GM-OM-GAP-001 / GM-AL-GAP-002 /
+  GM-GAP-003): adds `WithRetryBackoff`; `platform_dependency_request_seconds`
+  is now emitted for SQS `change_message_visibility` calls too. `go.sum` updated.
+- **platform-pgcommon/v2 v2.0.0 → v2.0.1** (GM-AL-GAP-003): patch release;
+  no API changes. `go.sum` updated.
+- **prometheus/client_golang v1.24.1 → v1.25.0** (patch): upstream bug-fix
+  release; no API changes consumed by this service.
+- **go.opentelemetry.io/otel/trace v1.46.0 → v1.47.0** (minor): co-upgraded
+  `otel` and `otel/metric` to v1.47.0; no API changes consumed by this service.
+- **golang.org/x/sync v0.23.0 → v0.24.0** and **golang.org/x/text v0.42.0 →
+  v0.43.0** (patch): transitive security / correctness fixes; no API changes.
+
+### Security
+- **govulncheck (GO-2026-5932):** `golang.org/x/crypto/openpgp` is unmaintained
+  and unsafe. This package is required by an indirect dependency but is never
+  called by any production code path in this service — govulncheck reports
+  0 code-level vulnerabilities. `Fixed in: N/A`; no action needed today.
+
 ### Added
 - **Catalog consumer** (`DepartmentCatalogChanged`, `catalog-groupmap-q`):
   optional second SQS consumer (started only when `CATALOG_SQS_QUEUE_URL` is

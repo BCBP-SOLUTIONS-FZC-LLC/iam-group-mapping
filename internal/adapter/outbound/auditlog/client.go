@@ -58,13 +58,18 @@ func New(baseURL string, timeout time.Duration) *Client {
 }
 
 // auditRequest is the AL-5 request body shape (Audit LLD §7.6.1, §5.4).
+// action and source_event_type are required non-empty strings validated by
+// BuildDirectWriteEntry in iam-audit-log (entry.go:90-95); omitting either
+// returns 400 which the client treats as ErrAuditEntryRejected (permanent).
 type auditRequest struct {
-	TenantID      string          `json:"tenant_id"`
-	EntryType     string          `json:"entry_type"`
-	Actor         auditActor      `json:"actor"`
-	SourceService string          `json:"source_service"`
-	OccurredAt    time.Time       `json:"occurred_at"`
-	Metadata      json.RawMessage `json:"metadata,omitempty"`
+	TenantID        string          `json:"tenant_id"`
+	EntryType       string          `json:"entry_type"`
+	Action          string          `json:"action"`
+	SourceEventType string          `json:"source_event_type"`
+	Actor           auditActor      `json:"actor"`
+	SourceService   string          `json:"source_service"`
+	OccurredAt      time.Time       `json:"occurred_at"`
+	Metadata        json.RawMessage `json:"metadata,omitempty"`
 }
 
 type auditActor struct {
@@ -83,12 +88,14 @@ func (c *Client) WriteGroupMappingEntry(ctx context.Context, tenantID uuid.UUID,
 	})
 
 	entry := auditRequest{
-		TenantID:      tenantID.String(),
-		EntryType:     entryType,
-		Actor:         auditActor{Type: "user", ID: actorID},
-		SourceService: sourceService,
-		OccurredAt:    occurredAt.UTC(),
-		Metadata:      json.RawMessage(meta),
+		TenantID:        tenantID.String(),
+		EntryType:       entryType,
+		Action:          "update",
+		SourceEventType: "GroupMappingChanged",
+		Actor:           auditActor{Type: "user", ID: actorID},
+		SourceService:   sourceService,
+		OccurredAt:      occurredAt.UTC(),
+		Metadata:        json.RawMessage(meta),
 	}
 
 	body, err := json.Marshal(entry)
