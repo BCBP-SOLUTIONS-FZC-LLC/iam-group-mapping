@@ -81,14 +81,18 @@ at unit-test time.
 
 **Request hardening:** `maxBodySize()` caps POST/PUT/PATCH bodies at 1 MiB. `requireJSONContentType()` rejects a non-`application/json` body on GM-2/GM-4/GM-5/GM-I1 with **415**. `engine.HandleMethodNotAllowed = true` returns **405** (not 404) for a wrong verb on a known path. gincommon's `Config.RequestTimeout` (15s, inside `ObservabilityMiddlewares`) covers the whole request including DB/cache/catalog round-trips; `http.Server.ReadTimeout` (10s) bounds the body read itself, which that context cannot interrupt.
 
-**Error envelope shape:** wire type is `gincommon.ErrorResponse`:
+**Error envelope shape:** RFC 9457 Problem Details — `Content-Type: application/problem+json`. All HTTP error responses use this format (old `gincommon.ErrorResponse` is gone):
 
 ```json
 {
-  "error":      "department_not_in_catalog",
+  "type":       "https://errors.bcbp.io/group-mapping/department_not_in_catalog",
+  "title":      "Department not in catalog",
   "status":     422,
-  "trace_id":   "…",
-  "request_id": "…"
+  "detail":     "…",
+  "traceId":    "…",
+  "errorCode":  "department_not_in_catalog",
+  "tenantId":   "…",
+  "timestamp":  "…"
 }
 ```
 
@@ -107,7 +111,7 @@ Domain error codes and their HTTP mapping (`internal/core/domain/errors.go` → 
 | `internal_server_error` | 500 | Any error with no recognized domain code — the cause is logged at error level (with `trace_id`) and recorded on the request span, never returned |
 | `client_closed_request` | 499 | The client canceled the request (`context.Canceled`, checked before the domain code — a canceled query can surface wrapped as `db_unavailable`). Logged at debug only, no error span, kept out of the 5xx SLOs; counted `result="canceled"` on `writes_total`/`resolution_calls_total` |
 
-Plus HTTP-layer statuses not modeled as `domain.Error`: `unauthorized` (401, missing/invalid `RequestContext`), `forbidden` (403, role or `requireOwnTenant` mismatch), `unsupported_media_type` (415), `not_found` (404, unknown route) and `method_not_allowed` (405, wrong verb) — all in the standard `gincommon.ErrorResponse` envelope. The docs-auth bearer-token failure uses a bespoke, non-`gincommon` shape: `{"code":"unauthorized","message":"docs require Authorization: Bearer <DOCS_AUTH_TOKEN>"}`.
+Plus HTTP-layer statuses not modeled as `domain.Error`: `unauthorized` (401, missing/invalid `RequestContext`), `forbidden` (403, role or `requireOwnTenant` mismatch), `unsupported_media_type` (415), `not_found` (404, unknown route) and `method_not_allowed` (405, wrong verb) — all use the standard RFC 9457 `application/problem+json` envelope via `gincommon.AbortWithProblem`. The docs-auth bearer-token failure uses a bespoke, non-problem-details shape: `{"code":"unauthorized","message":"docs require Authorization: Bearer <DOCS_AUTH_TOKEN>"}`.
 
 **No optimistic locking / concurrency headers on writes.** `record_version` is returned in every response but is a pure audit column bumped by the `touch_row()` DB trigger — no endpoint accepts an `expected_version` or does a `WHERE record_version = $n` compare. Concurrent PUTs to the same tenant+table serialize via a transaction-scoped per-tenant advisory lock (`pg_advisory_xact_lock`), not via version headers; a waiter that exceeds `PG_LOCK_TIMEOUT` gets `409 mapping_conflict`. See `flows-and-concurrency.md`.
 

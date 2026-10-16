@@ -12,7 +12,7 @@ import (
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
 
-	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
+	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
 
 	// Blank import for its init()-time swag.Register call, which is what
@@ -228,9 +228,9 @@ func newEngine(logger port.Logger, buildVersion, environment string) *gin.Engine
 	// Return 405 Method Not Allowed (not 404) when a request's method
 	// doesn't match any route registered for that path.
 	engine.HandleMethodNotAllowed = true
-	// Unknown routes and wrong methods answer with the same
-	// gincommon.ErrorResponse envelope as every other error, not Gin's
-	// plain-text defaults, so clients parse one error shape everywhere.
+	// Unknown routes and wrong methods answer with the same RFC 9457
+	// problem+json envelope as every other error, not Gin's plain-text
+	// defaults, so clients parse one error shape everywhere.
 	engine.NoRoute(func(c *gin.Context) { respondError(c, http.StatusNotFound, "not_found") })
 	engine.NoMethod(func(c *gin.Context) { respondError(c, http.StatusMethodNotAllowed, "method_not_allowed") })
 	engine.Use(apiSecurityHeaders)
@@ -357,10 +357,7 @@ func NewRouter(
 				// Constant-time: a plain != leaks the token's matching
 				// prefix length through response timing.
 				if subtle.ConstantTimeCompare([]byte(c.GetHeader("Authorization")), []byte("Bearer "+docs.AuthToken)) != 1 {
-					c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-						"code":    "unauthorized",
-						"message": "docs require Authorization: Bearer <DOCS_AUTH_TOKEN>",
-					})
+					respondError(c, http.StatusUnauthorized, "unauthorized")
 					return
 				}
 				c.Next()

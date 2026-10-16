@@ -67,8 +67,8 @@ func TestPutDeptRoleMappings_ConflictIs409AndLogsCause(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
 		t.Fatalf("unmarshal error response: %v", err)
 	}
-	if errResp.Error != domain.ErrCodeConflict {
-		t.Fatalf("expected %s, got %q", domain.ErrCodeConflict, errResp.Error)
+	if errResp.Detail != domain.ErrCodeConflict {
+		t.Fatalf("expected %s, got %q", domain.ErrCodeConflict, errResp.Detail)
 	}
 	line, ok := logger.find("request rejected: concurrent write")
 	if !ok {
@@ -99,7 +99,7 @@ func TestPutDeptRoleMappings_EmptyBodyIsInvalidRequestNot415(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
 		t.Fatalf("unmarshal error response: %v", err)
 	}
-	if errResp.Error != domain.ErrCodeInvalidRequest {
-		t.Fatalf("expected %s, got %q", domain.ErrCodeInvalidRequest, errResp.Error)
+	if errResp.Detail != domain.ErrCodeInvalidRequest {
+		t.Fatalf("expected %s, got %q", domain.ErrCodeInvalidRequest, errResp.Detail)
 	}
 }

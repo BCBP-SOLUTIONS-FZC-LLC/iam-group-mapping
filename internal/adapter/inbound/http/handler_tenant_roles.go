@@ -28,13 +28,13 @@ func tenantRoleGroupNames(mappings []domain.GroupTenantRoleMapping) []string {
 // @Param        id    path      string                         true  "Tenant ID (UUID)"
 // @Param        body  body      TenantRoleMappingListRequest  true  "Complete desired set of tenant-role mappings"
 // @Success      200  {object}  TenantRoleMappingListResponse
-// @Failure      400  {object}  gincommon.ErrorResponse  "invalid_role (role_code=member) or invalid_request"
-// @Failure      401  {object}  gincommon.ErrorResponse
-// @Failure      403  {object}  gincommon.ErrorResponse  "forbidden (caller lacks tenant_admin/tenant_owner, or another tenant) or role_assignment_forbidden (a non-owner added, changed, or removed a tenant_owner mapping)"
-// @Failure      415  {object}  gincommon.ErrorResponse  "unsupported_media_type — Content-Type must be application/json"
-// @Failure      500  {object}  gincommon.ErrorResponse
-// @Failure      503  {object}  gincommon.ErrorResponse  "db_unavailable — Postgres connectivity/resource failure"
-// @Failure      409  {object}  gincommon.ErrorResponse  "mapping_conflict — a concurrent write to this tenant's mappings is in progress; retry"
+// @Failure      400  {object}  ProblemResponse  "invalid_role (role_code=member) or invalid_request"
+// @Failure      401  {object}  ProblemResponse
+// @Failure      403  {object}  ProblemResponse  "forbidden (caller lacks tenant_admin/tenant_owner, or another tenant) or role_assignment_forbidden (a non-owner added, changed, or removed a tenant_owner mapping)"
+// @Failure      415  {object}  ProblemResponse  "unsupported_media_type — Content-Type must be application/json"
+// @Failure      500  {object}  ProblemResponse
+// @Failure      503  {object}  ProblemResponse  "db_unavailable — Postgres connectivity/resource failure"
+// @Failure      409  {object}  ProblemResponse  "mapping_conflict — a concurrent write to this tenant's mappings is in progress; retry"
 // @Router       /api/v1/tenants/{id}/group-mappings/tenant-roles [put]
 func (h *handlers) putTenantRoleMappings(c *gin.Context) {
 	tenantID, ok := parseTenantID(c)
@@ -82,11 +82,11 @@ func (h *handlers) putTenantRoleMappings(c *gin.Context) {
 // @Produce      json
 // @Param        id  path      string  true  "Tenant ID (UUID)"
 // @Success      200  {object}  TenantRoleMappingListResponse
-// @Failure      400  {object}  gincommon.ErrorResponse
-// @Failure      401  {object}  gincommon.ErrorResponse
-// @Failure      403  {object}  gincommon.ErrorResponse
-// @Failure      500  {object}  gincommon.ErrorResponse
-// @Failure      503  {object}  gincommon.ErrorResponse  "db_unavailable — Postgres connectivity/resource failure"
+// @Failure      400  {object}  ProblemResponse
+// @Failure      401  {object}  ProblemResponse
+// @Failure      403  {object}  ProblemResponse
+// @Failure      500  {object}  ProblemResponse
+// @Failure      503  {object}  ProblemResponse  "db_unavailable — Postgres connectivity/resource failure"
 // @Router       /api/v1/tenants/{id}/group-mappings/tenant-roles [get]
 func (h *handlers) getTenantRoleMappings(c *gin.Context) {
 	tenantID, ok := parseTenantID(c)

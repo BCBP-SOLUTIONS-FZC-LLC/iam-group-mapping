@@ -10,7 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
+	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 )
 
 // Structured logging field names, used consistently across every layer so

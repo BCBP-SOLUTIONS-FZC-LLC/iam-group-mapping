@@ -19,7 +19,7 @@ import (
 
 // authErrorBody is the standard error envelope shape.
 type authErrorBody struct {
-	Error string `json:"error"`
+	Detail string `json:"detail"`
 }
 
 func decodeAuthError(t *testing.T, rec *httptest.ResponseRecorder) authErrorBody {
@@ -70,9 +70,9 @@ func TestAuthentication_ErrorCode_MatchesGincommon(t *testing.T) {
 		t.Fatalf("expected 401, got %d", rec.Code)
 	}
 	e := decodeAuthError(t, rec)
-	const wantCode = "missing or invalid authentication headers"
-	if e.Error != wantCode {
-		t.Errorf("expected error=%q (gincommon), got %q", wantCode, e.Error)
+	const wantCode = "Missing or invalid authentication headers."
+	if e.Detail != wantCode {
+		t.Errorf("expected error=%q (gincommon), got %q", wantCode, e.Detail)
 	}
 }
 
@@ -127,8 +127,8 @@ func TestAuthorization_ForbiddenErrorCode(t *testing.T) {
 		t.Fatalf("expected 403, got %d", rec.Code)
 	}
 	e := decodeAuthError(t, rec)
-	if e.Error != "forbidden" {
-		t.Errorf("expected error='forbidden', got %q", e.Error)
+	if e.Detail != "forbidden" {
+		t.Errorf("expected error='forbidden', got %q", e.Detail)
 	}
 }
 

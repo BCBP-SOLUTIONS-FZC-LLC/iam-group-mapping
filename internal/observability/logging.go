@@ -6,7 +6,7 @@ import (
 	"os"
 	"sync"
 
-	gincommonlogger "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/logger"
+	gincommonlogger "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/logger"
 
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
 )

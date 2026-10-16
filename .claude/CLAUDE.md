@@ -74,7 +74,7 @@ go test ./test/rls/... -tags=rls -run TestRLS_NoGUCLeakageAcrossPooledConnection
 
 Clean Architecture / ports & adapters — dependencies point inward; enforced in CI by `go-arch-lint` (`.go-arch-lint.yml`). Layers: `domain` (no internal imports) → `port` (depends on domain) → `service` (depends on domain, port, observability) → `adapter/inbound` and `adapter/outbound` (depend on port, domain, observability). Nothing in `core/` may import `adapter/`.
 
-Three shared platform libraries (all v2): `platform-gincommon` (HTTP middleware, metrics, tracing, logger), `platform-pgcommon/v2` (pool, RLS GUC, migrations), `platform-events/v2` (SQS consumer, inbox dedup, DLQ forwarding). golangci `depguard` rules enforce: no raw AWS SDK, no `github.com/jackc/*`, no direct OTel/Prometheus/Zap imports in production code.
+Three shared platform libraries (all v2): `platform-gincommon/v2` v2.0.0 (HTTP middleware, metrics, tracing, logger), `platform-pgcommon/v2` v2.0.2 (pool, RLS GUC, migrations), `platform-events/v2` (SQS consumer, inbox dedup, DLQ forwarding). golangci `depguard` rules enforce: no raw AWS SDK, no `github.com/jackc/*`, no direct OTel/Prometheus/Zap imports in production code.
 
 → See [architecture-detail.md](architecture-detail.md) for the full directory tree, library API details, and dependency rules.
 

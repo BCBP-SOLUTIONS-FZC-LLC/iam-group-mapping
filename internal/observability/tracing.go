@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 
-	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
+	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 )
 
 // Tracing is platform-gincommon's: gincommon.InitTracingWithConfig

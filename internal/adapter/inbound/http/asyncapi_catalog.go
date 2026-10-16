@@ -13,6 +13,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"gopkg.in/yaml.v3"
 
+	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/problem"
 	"github.com/bcbp/group-mapping-jit-config/api"
 )
 
@@ -159,7 +161,7 @@ type asyncAPICatalogHandler struct {
 func (h *asyncAPICatalogHandler) handle(c *gin.Context) {
 	spec, err := loadAsyncSpec()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"code": "internal_error", "message": "AsyncAPI catalog unavailable"})
+		gincommon.AbortWithProblem(c, problem.NewInternalError(err))
 		return
 	}
 

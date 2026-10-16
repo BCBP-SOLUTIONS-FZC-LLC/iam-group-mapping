@@ -82,11 +82,11 @@ func deptRoleGroupNames(mappings []domain.GroupDeptRoleMapping) []string {
 // @Produce      json
 // @Param        id  path      string  true  "Tenant ID (UUID)"
 // @Success      200  {object}  DeptRoleMappingListResponse
-// @Failure      400  {object}  gincommon.ErrorResponse
-// @Failure      401  {object}  gincommon.ErrorResponse
-// @Failure      403  {object}  gincommon.ErrorResponse
-// @Failure      500  {object}  gincommon.ErrorResponse
-// @Failure      503  {object}  gincommon.ErrorResponse  "db_unavailable — Postgres connectivity/resource failure"
+// @Failure      400  {object}  ProblemResponse
+// @Failure      401  {object}  ProblemResponse
+// @Failure      403  {object}  ProblemResponse
+// @Failure      500  {object}  ProblemResponse
+// @Failure      503  {object}  ProblemResponse  "db_unavailable — Postgres connectivity/resource failure"
 // @Router       /api/v1/tenants/{id}/group-mappings/department-roles [get]
 func (h *handlers) getDeptRoleMappings(c *gin.Context) {
 	tenantID, ok := parseTenantID(c)
@@ -113,13 +113,13 @@ func (h *handlers) getDeptRoleMappings(c *gin.Context) {
 // @Param        id    path      string                       true  "Tenant ID (UUID)"
 // @Param        body  body      DeptRoleMappingListRequest  true  "Complete desired set of department-role mappings"
 // @Success      200  {object}  DeptRoleMappingListResponse
-// @Failure      400  {object}  gincommon.ErrorResponse
-// @Failure      401  {object}  gincommon.ErrorResponse
-// @Failure      403  {object}  gincommon.ErrorResponse
-// @Failure      415  {object}  gincommon.ErrorResponse  "unsupported_media_type — Content-Type must be application/json"
-// @Failure      500  {object}  gincommon.ErrorResponse
-// @Failure      503  {object}  gincommon.ErrorResponse  "db_unavailable — Postgres connectivity/resource failure"
-// @Failure      409  {object}  gincommon.ErrorResponse  "mapping_conflict — a concurrent write to this tenant's mappings is in progress; retry"
+// @Failure      400  {object}  ProblemResponse
+// @Failure      401  {object}  ProblemResponse
+// @Failure      403  {object}  ProblemResponse
+// @Failure      415  {object}  ProblemResponse  "unsupported_media_type — Content-Type must be application/json"
+// @Failure      500  {object}  ProblemResponse
+// @Failure      503  {object}  ProblemResponse  "db_unavailable — Postgres connectivity/resource failure"
+// @Failure      409  {object}  ProblemResponse  "mapping_conflict — a concurrent write to this tenant's mappings is in progress; retry"
 // @Router       /api/v1/tenants/{id}/group-mappings/department-roles [put]
 func (h *handlers) putDeptRoleMappings(c *gin.Context) {
 	tenantID, ok := parseTenantID(c)

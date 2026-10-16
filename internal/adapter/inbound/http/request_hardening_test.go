@@ -194,10 +194,10 @@ func TestUnknownRouteAndMethod_UseErrorEnvelope(t *testing.T) {
 	} {
 		rec := doUnauthenticatedRequest(handler, tc.method, tc.path)
 		var body struct {
-			Error  string `json:"error"`
+			Detail string `json:"detail"`
 			Status int    `json:"status"`
 		}
-		if rec.Code != tc.status || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.Error != tc.code {
+		if rec.Code != tc.status || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.Detail != tc.code {
 			t.Fatalf("%s %s: expected %d %q envelope, got %d: %s", tc.method, tc.path, tc.status, tc.code, rec.Code, rec.Body.String())
 		}
 		if rec.Header().Get("X-Content-Type-Options") != "nosniff" {

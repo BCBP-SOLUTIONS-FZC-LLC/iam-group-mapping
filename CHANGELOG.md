@@ -24,6 +24,8 @@ everything to date lives here under `[Unreleased]`.
   the HTTP body.
 
 ### Added
+- **`platform_unclassified_errors_total{transport}` metric:** New Tier 1 metric introduced by platform-gincommon v2.0.0, tracking unclassified errors by transport. Added to `deploy/monitoring/metrics-inventory.yaml` and regenerated `docs/observability/metric-registry.md`.
+- **`ProblemResponse` swagger scaffold:** Added a `ProblemResponse` struct to `dto.go` (documentation-only, never instantiated at runtime) so swaggo can resolve the RFC 9457 response shape for all `@Failure` annotations. Swagger artifacts regenerated.
 - **CAT-I1 response contract test (GM-GAP-004):**
   `internal/adapter/outbound/catalogclient/client_contract_test.go`
   (`TestCATI1ResponseContract`) uses `reflect.TypeFor` to pin all six JSON tags
@@ -43,6 +45,9 @@ everything to date lives here under `[Unreleased]`.
   `iam-org-membership` and `iam-audit-log`.
 
 ### Changed
+- **RFC 9457 Problem Details adoption:** All HTTP error responses now use `Content-Type: application/problem+json` with the RFC 9457 shape (`type`, `title`, `status`, `detail`, `traceId`, `errorCode`, `tenantId`, `timestamp`). The legacy `gincommon.ErrorResponse` struct (`{"error","status","trace_id","request_id"}`) is removed. Error responses are now owned and serialized entirely by `platform-gincommon/v2`. Domain error codes are preserved in the `detail` field; 500 internal errors correctly hide their cause. `asyncapi_catalog.go` and the docs auth handler migrated to `gincommon.AbortWithProblem`.
+- **platform-gincommon upgraded to v2.0.0:** Module path changed from `github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon` to `github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2`. Import paths updated across all 10 production and test files that imported `pkg/gincommon` or `pkg/logger`.
+- **platform-pgcommon/v2 upgraded v2.0.1 → v2.0.2:** Patch update; no API changes required.
 - **platform-events/v2 v2.0.0 → v2.1.0** (GM-OM-GAP-001 / GM-AL-GAP-002 /
   GM-GAP-003): adds `WithRetryBackoff`; `platform_dependency_request_seconds`
   is now emitted for SQS `change_message_visibility` calls too. `go.sum` updated.
