@@ -21,7 +21,7 @@ ALLOW_PROPOSED_OWNERS="platform-gincommon,platform-events,platform-pgcommon"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-go build -o "$work/metricslint" github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/cmd/metricslint
+go build -o "$work/metricslint" github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/cmd/metricslint
 
 METRICS_SCRAPE_OUT="$work/scrape.txt" \
   go test ./cmd/group-mapping/ -count=1 -run '^TestMetricsContract_ScrapeMatchesInventory$' >/dev/null
