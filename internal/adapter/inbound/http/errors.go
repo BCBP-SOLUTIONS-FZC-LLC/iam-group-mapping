@@ -7,7 +7,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
+	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/problem"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
 	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
@@ -16,20 +17,40 @@ import (
 // request its client canceled.
 const statusClientClosedRequest = 499
 
-// respondError writes the standard gincommon.ErrorResponse envelope,
-// populating trace_id and request_id from the values gincommon's own
-// TracingMiddleware/RequestIDMiddleware (bundled in ObservabilityMiddlewares,
-// see router.go) stored on this request. Real gincommon exposes
-// ErrorResponse as a wire-format type only — no standalone writer function
-// — so this repo owns the writer, the way iam-user-profile's own
-// newErrorResponse does.
+// errClientClosedType is the problem type for non-standard 499 responses.
+var errClientClosedType = problem.MustType("iam-group-mapping", "client-closed-request", "Client Closed Request", statusClientClosedRequest, "CLIENT_CLOSED_REQUEST")
+
+// respondError writes an RFC 9457 problem response for the given domain code.
 func respondError(c *gin.Context, status int, code string) {
-	c.AbortWithStatusJSON(status, gincommon.ErrorResponse{
-		Error:     code,
-		Status:    status,
-		TraceID:   gincommon.TraceIDFromContext(c),
-		RequestID: gincommon.RequestIDFromContext(c),
-	})
+	gincommon.AbortWithProblem(c, domainProblem(status, code))
+}
+
+// domainProblem maps an HTTP status and domain error code to a *problem.Error.
+func domainProblem(status int, code string) *problem.Error {
+	switch status {
+	case http.StatusBadRequest:
+		return problem.NewBadRequestError(code)
+	case http.StatusUnauthorized:
+		return problem.NewUnauthorizedError(code)
+	case http.StatusForbidden:
+		return problem.NewForbiddenError(code)
+	case http.StatusNotFound:
+		return problem.NewNotFoundError(code)
+	case http.StatusMethodNotAllowed:
+		return problem.NewError(problem.TypeMethodNotAllowed, code)
+	case http.StatusUnsupportedMediaType:
+		return problem.NewError(problem.TypeUnsupportedMediaType, code)
+	case http.StatusConflict:
+		return problem.NewConflictError(code)
+	case http.StatusUnprocessableEntity:
+		return problem.NewBusinessRuleError(code)
+	case http.StatusServiceUnavailable:
+		return problem.NewServiceUnavailableError(code)
+	case statusClientClosedRequest:
+		return problem.NewError(errClientClosedType, code)
+	default:
+		return problem.NewInternalError(errors.New(code))
+	}
 }
 
 // respondDomainError translates a domain.Error's code into the correct
@@ -64,9 +85,8 @@ func (h *handlers) respondDomainError(c *gin.Context, err error) {
 	}
 	if !ok {
 		observability.RecordSpanError(ctx, err, "internal_server_error")
-		_ = c.Error(err) //nolint:errcheck // c.Error returns its argument; attached for gin's error chain
 		h.logger.ErrorContext(ctx, "request failed with an unclassified error", "route", c.FullPath(), "error", err.Error())
-		respondError(c, http.StatusInternalServerError, domain.ErrCodeInternal)
+		gincommon.AbortWithProblem(c, problem.NewInternalError(err))
 		return
 	}
 

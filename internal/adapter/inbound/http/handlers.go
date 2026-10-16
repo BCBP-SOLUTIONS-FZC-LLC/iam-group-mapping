@@ -4,7 +4,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
-	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
+	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
 	"github.com/bcbp/group-mapping-jit-config/internal/observability"

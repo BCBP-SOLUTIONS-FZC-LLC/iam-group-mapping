@@ -24,12 +24,12 @@ func testContext() (*gin.Context, *httptest.ResponseRecorder) {
 func errorCode(t *testing.T, rec *httptest.ResponseRecorder) string {
 	t.Helper()
 	var body struct {
-		Error string `json:"error"`
+		Detail string `json:"detail"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("unmarshal %q: %v", rec.Body.String(), err)
 	}
-	return body.Error
+	return body.Detail
 }
 
 func TestResolveServiceName(t *testing.T) {
@@ -116,9 +116,9 @@ func TestAsyncAPICatalog_SpecUnavailable(t *testing.T) {
 		t.Fatalf("got %d, want 500", rec.Code)
 	}
 	var body struct {
-		Code string `json:"code"`
+		ErrorCode string `json:"errorCode"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Code != "internal_error" {
-		t.Fatalf("got %q (%v), want code internal_error", rec.Body.String(), err)
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.ErrorCode != "INTERNAL_ERROR" {
+		t.Fatalf("got %q (%v), want errorCode INTERNAL_ERROR", rec.Body.String(), err)
 	}
 }

@@ -3,7 +3,7 @@
 // (GM-1..GM-6), the internal JIT resolution API (GM-I1), and the
 // liveness/readiness health checks. It depends only on
 // internal/core/port and internal/core/domain, plus platform-gincommon for
-// request-context extraction, RBAC, and the error envelope.
+// request-context extraction, RBAC, and RFC 9457 Problem Details responses.
 package http
 
 import (
@@ -276,4 +276,21 @@ func fromTenantRoleMappingInput(in TenantRoleMappingInput) (domain.GroupTenantRo
 		return domain.GroupTenantRoleMapping{}, err
 	}
 	return m, nil
+}
+
+// ProblemResponse is a swagger documentation scaffold for the RFC 9457
+// Problem Details body produced by platform-gincommon on every error path.
+// It is never instantiated at runtime — platform-gincommon owns the actual
+// serialization. Swaggo cannot follow the type alias in pkg/problem because
+// the concrete struct lives in an internal package of the platform module.
+type ProblemResponse struct {
+	Type      string `json:"type"                       example:"https://errors.company.com/platform/bad-request"`
+	Title     string `json:"title"                      example:"Bad Request"`
+	Status    int    `json:"status"                     example:"400"`
+	Detail    string `json:"detail,omitempty"           example:"invalid_request"`
+	Instance  string `json:"instance,omitempty"         example:"/api/v1/tenants/…/group-mappings/department-roles"`
+	TraceID   string `json:"traceId,omitempty"          example:"4bf92f3577b34da6a3ce929d0e0e4736"`
+	ErrorCode string `json:"errorCode,omitempty"        example:"BAD_REQUEST"`
+	TenantID  string `json:"tenantId,omitempty"         example:"018e1e9f-8a0e-7c7d-8f5b-3b2e6f1d9a0c"`
+	Timestamp string `json:"timestamp,omitempty"        example:"2026-10-16T12:00:00Z"`
 }

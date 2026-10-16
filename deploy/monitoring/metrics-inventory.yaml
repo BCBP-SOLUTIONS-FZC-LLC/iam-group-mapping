@@ -146,6 +146,17 @@ metrics:
       events from catalog-groupmap-q, by result. Pre-initialized at 0 so
       GroupMappingCatalogInvalidationFailing fires on the first sustained
       error without needing a prior success sample.
+  - name: iam_group_mapping_catalog_request_seconds
+    tier: service
+    type: histogram
+    labels: [outcome]
+    label_values: {outcome: [success, error]}
+    status: active
+    source: internal/adapter/outbound/catalogclient/client.go (fetchDepartments)
+    description: >-
+      Per-call latency for CAT-I1 GET /api/v1/internal/departments, by
+      outcome (success, error). Feeds the p99 latency alert for the
+      Catalog Service dependency (GM-GAP-005).
   - name: iam_group_mapping_dead_lettered_messages_total
     tier: service
     type: counter
@@ -183,6 +194,7 @@ metrics:
   - {name: platform_http_request_timeouts_total, tier: library, owner: platform-gincommon, type: counter, labels: [method, route], status: library, registry_status: proposed}
   - {name: platform_http_panics_total, tier: library, owner: platform-gincommon, type: counter, labels: [method, route], status: library, registry_status: proposed}
   - {name: platform_http_rate_limited_requests_total, tier: library, owner: platform-gincommon, type: counter, labels: [method, route], status: library, registry_status: proposed}
+  - {name: platform_unclassified_errors_total, tier: library, owner: platform-gincommon, type: counter, labels: [transport], status: library, registry_status: proposed}
   # platform-events (SQS consumer, inbox, DLQ publisher)
   - {name: platform_messages_received_total, tier: library, owner: platform-events, type: counter, labels: [queue], status: library, registry_status: canonical}
   - {name: platform_messages_processed_total, tier: library, owner: platform-events, type: counter, labels: [queue, event_type], status: library, registry_status: canonical}

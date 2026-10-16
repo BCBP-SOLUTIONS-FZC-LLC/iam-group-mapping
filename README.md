@@ -78,12 +78,18 @@ Domain errors carry a stable `code` (`invalid_role`, `invalid_request`, `departm
 
 ```json
 {
-  "error": "department_not_in_catalog",
+  "type": "about:blank",
+  "title": "Unprocessable Entity",
   "status": 422,
-  "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
-  "request_id": "req_01hz..."
+  "detail": "department_not_in_catalog",
+  "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "errorCode": "department_not_in_catalog",
+  "tenantId": "018f4c3e-a1b2-7000-9d3e-4f8c1a2b3d4e",
+  "timestamp": "2026-10-16T12:00:00Z"
 }
 ```
+
+All error responses use `Content-Type: application/problem+json` (RFC 9457). The `errorCode` field carries the stable domain error code; `traceId` and `tenantId` aid correlation.
 
 ### Notable validation rules
 
@@ -128,7 +134,7 @@ Full design — request/write/event-consumer flows, RLS + GUC injection, cache s
 
 ### Shared library dependencies
 
-Real private `github.com/BCBP-SOLUTIONS-FZC-LLC` Go modules, pinned in `go.mod` with no `replace` directives: `platform-gincommon` v1.5.0 (tenant identity/RBAC, the full HTTP observability bundle — panic recovery, request-id, OTel tracing, Prometheus `platform_http_*` metrics, structured request logging, the 15s request timeout (`Config.RequestTimeout`) — via `gincommon.ObservabilityMiddlewares`, tracing SDK bootstrap via `gincommon.InitTracingWithConfig`, the shared metrics registerer and collector constructors, and the shared Zap-backed logger via `pkg/logger.NewLogger`, threaded through every layer of this service), `platform-pgcommon/v2` v2.0.0 (`ConfigFromEnv`/`NewPool` for DSN assembly and pool config, `RunInTx`/`RunInTxWithRetryOpts`/`WithGUCSet` — the only way any tenant-scoped query binds `app.tenant_id`, wrapped by `internal/adapter/outbound/postgres.withTenantTx` — per-query OTel spans via `Config.Tracer`, `platform_db_*` metrics via `pgmetrics.InitWithIdentity`, slow-query logging via `Config.Logger`, and `pkg/migrate.Runner` for this service's own embedded schema migration), `platform-events/v2` v2.0.0 (SQS consumer framework and DLQ forwarding — `pkg/events`, `WithDLQForwarding` for malformed bodies and last deliveries, the `DLQPublisher` that forwards permanent rejects, the `pkg/inbox` dedup ledger behind `processed_events`, plus `events.InitMetrics` for its own consume-side Prometheus metrics; no outbox usage — this service publishes zero events). `go mod download` needs read access to that private org (see the Dockerfile's `go_private_token` build secret; Dependabot is currently disabled, `.github/dependabot.yml.disabled`).
+Real private `github.com/BCBP-SOLUTIONS-FZC-LLC` Go modules, pinned in `go.mod` with no `replace` directives: `platform-gincommon/v2` v2.0.0 (tenant identity/RBAC, the full HTTP observability bundle — panic recovery, request-id, OTel tracing, Prometheus `platform_http_*` metrics, structured request logging, the 15s request timeout (`Config.RequestTimeout`) — via `gincommon.ObservabilityMiddlewares`, tracing SDK bootstrap via `gincommon.InitTracingWithConfig`, the shared metrics registerer and collector constructors, and the shared Zap-backed logger via `pkg/logger.NewLogger`, threaded through every layer of this service, and RFC 9457 Problem Details error responses (`application/problem+json`)), `platform-pgcommon/v2` v2.0.2 (`ConfigFromEnv`/`NewPool` for DSN assembly and pool config, `RunInTx`/`RunInTxWithRetryOpts`/`WithGUCSet` — the only way any tenant-scoped query binds `app.tenant_id`, wrapped by `internal/adapter/outbound/postgres.withTenantTx` — per-query OTel spans via `Config.Tracer`, `platform_db_*` metrics via `pgmetrics.InitWithIdentity`, slow-query logging via `Config.Logger`, and `pkg/migrate.Runner` for this service's own embedded schema migration), `platform-events/v2` v2.1.0 (SQS consumer framework and DLQ forwarding — `pkg/events`, `WithDLQForwarding` for malformed bodies and last deliveries, the `DLQPublisher` that forwards permanent rejects, the `pkg/inbox` dedup ledger behind `processed_events`, `WithRetryBackoff` for exponential back-off on redelivery, plus `events.InitMetrics` for its own consume-side Prometheus metrics; no outbox usage — this service publishes zero events). `go mod download` needs read access to that private org (see the Dockerfile's `go_private_token` build secret; Dependabot is currently disabled, `.github/dependabot.yml.disabled`).
 
 ## Integrating with other services
 
@@ -193,7 +199,7 @@ Catalog Service): `cluster.local/ns/<ns>/sa/group-mapping-jit-config`.
 
 ### 4. Handling errors
 
-Every non-2xx response is the flat envelope shown above. See `docs/lld/iam-lld-group-mapping-jit-config-service.md` §17 for the complete error taxonomy.
+Every non-2xx response is an RFC 9457 Problem Details object (`Content-Type: application/problem+json`) as shown above. See `docs/lld/iam-lld-group-mapping-jit-config-service.md` §17 for the complete error taxonomy.
 
 ### 5. Rate limits
 
@@ -471,7 +477,7 @@ Metrics follow the Enterprise Platform Observability Standard. [`docs/observabil
 - **Tier 1 (`platform_*`):** none emitted by the service itself; every `platform_*` family on `/metrics` comes from a shared library (below). platform-events records `platform_messages_received_total{queue}`, `platform_messages_processed_total{queue,event_type}`, `platform_messages_failed_total{queue,event_type,reason}`, `platform_retry_total{operation,event_type}` and `platform_dlq_messages_total{operation,event_type,reason}` (`reason` `malformed`, `decode_error`, `max_receive_count`, `explicit` — this service's own forwards — or `max_attempts`) around the offboarding consumer.
 - **Tier 2 (`iam_*`):** none adopted.
 - **Tier 3 (`iam_group_mapping_`-prefixed, `internal/observability/metrics.go`), ten metrics:** `writes_total{mapping_type,result}`, `resolution_calls_total{result}`, `tenant_offboarding_cascade_total{result}`, `unknown_event_acknowledged_total{consumer,event_type}`, `dead_lettered_messages_total{queue,event_type,reason}` (the 5th and last delivery, `reason="retries_exhausted"`, and each permanent reject forwarded to the DLQ under its own reason: `schema_violation`, `malformed_envelope`, `payload_mismatch`, `stale_purge`), `cache_requests_total{key,result}`, `cache_invalidation_failures_total` (a post-commit invalidation that failed after its retry), and `request_timeouts_total{route}` (requests the handlers answered `503 request_timeout`, pre-initialized per route; gincommon's `platform_http_request_timeouts_total` counts only timeouts no handler answered, so `GroupMappingRequestTimeouts` fires on either). Plus the gauges `cache_hit_ratio{key}` (`gm:departments`/`gm:mappings`; not pre-initialized, so idle pods report no ratio) and `db_up` (the `/readyz` Postgres check, 1/0). `writes_total`/`resolution_calls_total` count a client-canceled request as `result="canceled"`, not `error`.
-- **Library-owned metrics:** `platform_http_*` and `platform_build_info` (`platform-gincommon`); `platform_messages_*`, `platform_retry_total`, `platform_dlq_messages_total`, `platform_duplicate_messages_total{queue,event_type}` (from its inbox dedup), `platform_message_processing_duration_seconds`, `platform_dependency_request_seconds`, `platform_queue_depth` / `platform_dlq_depth` (`{queue}`, the source queue's name; sampled every `SQS_QUEUE_DEPTH_INTERVAL` by `WithQueueDepthMetrics`, registry-proposed so graphed only) and `platform_library_info` (`platform-events`); `platform_db_*`, labelled `pool` (`platform-pgcommon`). `platform_outbox_*` is registered but never incremented, since this service publishes zero events.
+- **Library-owned metrics:** `platform_http_*`, `platform_build_info`, and `platform_unclassified_errors_total{transport}` (`platform-gincommon/v2`); `platform_messages_*`, `platform_retry_total`, `platform_dlq_messages_total`, `platform_duplicate_messages_total{queue,event_type}` (from its inbox dedup), `platform_message_processing_duration_seconds`, `platform_dependency_request_seconds`, `platform_queue_depth` / `platform_dlq_depth` (`{queue}`, the source queue's name; sampled every `SQS_QUEUE_DEPTH_INTERVAL` by `WithQueueDepthMetrics`, registry-proposed so graphed only) and `platform_library_info` (`platform-events`); `platform_db_*`, labelled `pool` (`platform-pgcommon`). `platform_outbox_*` is registered but never incremented, since this service publishes zero events.
 - **No legacy names:** the pre-standard `group_mapping_*` names, `group_mapping:*` recording rules and `group_mapping_requests_per_second` adapter rule were removed with no compatibility period, since nothing had been deployed. [`docs/observability/migration.md`](docs/observability/migration.md) maps every pre-standard name to its replacement.
 
 Every alert's `runbook_url` points at [`docs/observability/runbooks.md`](docs/observability/runbooks.md)`#<anchor>`. [`docs/runbooks.md`](docs/runbooks.md) keeps only operational procedures: deploy and rollback, startup refused, a stale `TenantMembershipsPurged` refused, accepted risks, backup and restore.

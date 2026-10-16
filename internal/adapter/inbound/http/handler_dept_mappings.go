@@ -33,11 +33,11 @@ func deptMappingGroupNames(mappings []domain.GroupDeptMapping) []string {
 // @Produce      json
 // @Param        id  path      string  true  "Tenant ID (UUID)"
 // @Success      200  {object}  DeptMappingListResponse
-// @Failure      400  {object}  gincommon.ErrorResponse
-// @Failure      401  {object}  gincommon.ErrorResponse
-// @Failure      403  {object}  gincommon.ErrorResponse
-// @Failure      500  {object}  gincommon.ErrorResponse
-// @Failure      503  {object}  gincommon.ErrorResponse  "db_unavailable — Postgres connectivity/resource failure"
+// @Failure      400  {object}  ProblemResponse
+// @Failure      401  {object}  ProblemResponse
+// @Failure      403  {object}  ProblemResponse
+// @Failure      500  {object}  ProblemResponse
+// @Failure      503  {object}  ProblemResponse  "db_unavailable — Postgres connectivity/resource failure"
 // @Router       /api/v1/tenants/{id}/group-mappings/departments [get]
 func (h *handlers) getDeptMappings(c *gin.Context) {
 	tenantID, ok := parseTenantID(c)
@@ -65,14 +65,14 @@ func (h *handlers) getDeptMappings(c *gin.Context) {
 // @Param        id    path      string                   true  "Tenant ID (UUID)"
 // @Param        body  body      DeptMappingListRequest  true  "Complete desired set of department mappings"
 // @Success      200  {object}  DeptMappingListResponse
-// @Failure      400  {object}  gincommon.ErrorResponse
-// @Failure      401  {object}  gincommon.ErrorResponse
-// @Failure      403  {object}  gincommon.ErrorResponse
-// @Failure      415  {object}  gincommon.ErrorResponse  "unsupported_media_type — Content-Type must be application/json"
-// @Failure      422  {object}  gincommon.ErrorResponse  "department_not_in_catalog — the department does not exist or is inactive"
-// @Failure      503  {object}  gincommon.ErrorResponse  "catalog_service_unavailable or db_unavailable"
-// @Failure      500  {object}  gincommon.ErrorResponse
-// @Failure      409  {object}  gincommon.ErrorResponse  "mapping_conflict — a concurrent write to this tenant's mappings is in progress; retry"
+// @Failure      400  {object}  ProblemResponse
+// @Failure      401  {object}  ProblemResponse
+// @Failure      403  {object}  ProblemResponse
+// @Failure      415  {object}  ProblemResponse  "unsupported_media_type — Content-Type must be application/json"
+// @Failure      422  {object}  ProblemResponse  "department_not_in_catalog — the department does not exist or is inactive"
+// @Failure      503  {object}  ProblemResponse  "catalog_service_unavailable or db_unavailable"
+// @Failure      500  {object}  ProblemResponse
+// @Failure      409  {object}  ProblemResponse  "mapping_conflict — a concurrent write to this tenant's mappings is in progress; retry"
 // @Router       /api/v1/tenants/{id}/group-mappings/departments [put]
 func (h *handlers) putDeptMappings(c *gin.Context) {
 	tenantID, ok := parseTenantID(c)

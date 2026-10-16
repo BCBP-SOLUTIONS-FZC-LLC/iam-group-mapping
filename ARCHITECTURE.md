@@ -46,7 +46,7 @@ graph TD
     end
 
     subgraph observability_grp["Cross-cutting  —  internal/observability/"]
-        observability["observability/\nMetrics — the ten iam_group_mapping_* collectors (gincommon constructors)\nlogging / tracing facades over platform-gincommon\nlog field-name constants (trace_id, request_id, tenant_id, user_id)"]
+        observability["observability/\nMetrics — the thirteen iam_group_mapping_* collectors (gincommon constructors)\nlogging / tracing facades over platform-gincommon\nlog field-name constants (trace_id, request_id, tenant_id, user_id)"]
     end
 
     subgraph tests["Tests  —  test/"]
@@ -181,7 +181,7 @@ sequenceDiagram
     Note over H: path param :id parsed as tenant UUID (uuid.Parse)<br/>request body bound + domain-level Validate() called
 
     alt validation fails
-        H -->> Client: 400/422 {code, message}
+        H -->> Client: 400/422 RFC 9457 Problem Details (application/problem+json)
     else validation passes
         H ->>+ SVC: GetDeptRoleMappings / ReplaceDeptMappings / ResolveGroups / ...
         SVC ->>+ DB: postgres.withTenantTx(ctx, pool, tenantID, fn) — pgcommon.WithGUCSet + RunInTxWithRetryOpts
@@ -275,7 +275,7 @@ The natural key per table, enforced case-insensitively by the unique `uq_*_group
 
 ## Event consumer flow
 
-This service is **receive-only** on the event bus: it consumes exactly one event type and publishes zero. There is no outbox table, no SNS/EventBridge producer, and no Glue schema registration anywhere in this codebase. The one Glue-aware piece is inbound: Core publishes `TenantMembershipsPurged` through its Glue codec when its registry is configured, and platform-events decodes `data` before `Handle` whenever `dataschema` is set, so the consumer carries a registry-free `GlueDecodeCodec` (platform-events `pkg/events/glue.go`) that strips the 18-byte header. The consumer's options live in `internal/adapter/inbound/consumer/options.go` (`Options(Settings{Concurrency, VisibilityTimeout, HandlerTimeout, DrainTimeout, DLQ}, logger, metrics)`): `WithConcurrency`, `WithMaxReceiveCount(4)` + `DeadLetterHandler`, so the dead-letter handler runs on the 5th and last delivery, `events.WithDLQForwarding(dlq)` and `WithConsumerCodec(events.GlueDecodeCodec{})`. With forwarding, platform-events itself forwards the original message (raw body and attributes) to the DLQ in two cases, deleting the source only once the forward succeeds: a body that is not a valid envelope (`DLQReason` `malformed message body: ...` — it is no longer deleted and lost), and that 5th delivery once `DeadLetterHandler` has logged it, counted `iam_group_mapping_dead_lettered_messages_total{reason="retries_exhausted"}` and returned nil. SQS's own redrive remains the backstop if a forward fails. `SQS_VISIBILITY_TIMEOUT` (60s, the queue's own; visibility is extended while a message is processed), `SQS_HANDLER_TIMEOUT` (30s) and `SQS_DRAIN_TIMEOUT` (35s) set the consumer's timeouts.
+This service is **receive-only** on the event bus: it consumes exactly two event types (`TenantMembershipsPurged` and `DepartmentCatalogChanged`) and publishes zero. There is no outbox table, no SNS/EventBridge producer, and no Glue schema registration anywhere in this codebase. The one Glue-aware piece is inbound: Core publishes `TenantMembershipsPurged` through its Glue codec when its registry is configured, and platform-events decodes `data` before `Handle` whenever `dataschema` is set, so both consumers carry a registry-free `GlueDecodeCodec` (platform-events `pkg/events/glue.go`) that strips the 18-byte header. The consumer's options live in `internal/adapter/inbound/consumer/options.go` (`Options(Settings{Concurrency, VisibilityTimeout, HandlerTimeout, DrainTimeout, DLQ}, logger, metrics)`): `WithConcurrency`, `WithMaxReceiveCount(4)` + `DeadLetterHandler`, so the dead-letter handler runs on the 5th and last delivery, `events.WithDLQForwarding(dlq)` and `WithConsumerCodec(events.GlueDecodeCodec{})`. With forwarding, platform-events itself forwards the original message (raw body and attributes) to the DLQ in two cases, deleting the source only once the forward succeeds: a body that is not a valid envelope (`DLQReason` `malformed message body: ...` — it is no longer deleted and lost), and that 5th delivery once `DeadLetterHandler` has logged it, counted `iam_group_mapping_dead_lettered_messages_total{reason="retries_exhausted"}` and returned nil. SQS's own redrive remains the backstop if a forward fails. `SQS_VISIBILITY_TIMEOUT` (60s, the queue's own; visibility is extended while a message is processed), `SQS_HANDLER_TIMEOUT` (30s) and `SQS_DRAIN_TIMEOUT` (35s) set the consumer's timeouts.
 
 The handler is `OffboardingConsumer.Pipeline(ctx, PipelineConfig{Ledger, Validator, DLQ, QueueURL})` (`pipeline.go`). From the outside in, its layers are:
 
@@ -302,7 +302,7 @@ sequenceDiagram
     participant DLQ as tenant-lifecycle-groupmap-q-dlq
     participant DLQP as platform-events DLQPublisher
 
-    Note over SQS,DLQ: This service is receive-only on the event bus.<br/>It consumes exactly one event type and publishes zero — no outbox, no SNS producer.<br/>platform-events records platform_messages_* / platform_retry_total / platform_dlq_messages_total around the handler.
+    Note over SQS,DLQ: This service is receive-only on the event bus.<br/>It consumes exactly two event types (TenantMembershipsPurged + DepartmentCatalogChanged) and publishes zero — no outbox, no SNS producer.<br/>platform-events records platform_messages_* / platform_retry_total / platform_dlq_messages_total around the handler.
 
     SQS ->>+ PE: TenantMembershipsPurged{id, type, tenant_id, time, data}
     alt body is not a valid envelope
@@ -515,7 +515,7 @@ All three mapping tables have both `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LE
 ```mermaid
 graph LR
     subgraph request["Per-request middleware chain (router.go)"]
-        obs_mw["gincommon.ObservabilityMiddlewares\n· panic recovery — defer recover(), log panic + stack, 500 JSON\n· request-id — read/generate X-Request-Id\n· OTel HTTP server span — extracts incoming traceparent\n· correlation response headers — X-Trace-Id / X-Request-Id\n· platform_http_* Prometheus metrics\n· structured http_request log\n· request timeout (Config.RequestTimeout, 15s)"]
+        obs_mw["gincommon.ObservabilityMiddlewares\n· panic recovery — defer recover(), log panic + stack, 500 application/problem+json\n· request-id — read/generate X-Request-Id\n· OTel HTTP server span — extracts incoming traceparent\n· correlation response headers — X-Trace-Id / X-Request-Id\n· platform_http_* Prometheus metrics\n· structured http_request log\n· request timeout (Config.RequestTimeout, 15s)"]
         reqctx["gincommon.ProtectedMiddlewares (GM-1..GM-6 only)\n· parse X-Tenant-Id / X-User-Id / X-Tenant-Roles\n· store RequestContext in Gin context"]
     end
 
@@ -567,7 +567,7 @@ graph LR
 
 > Source: [`docs/architecture/mermaid/observability-stack.mmd`](docs/architecture/mermaid/observability-stack.mmd)
 
-Metrics follow the Enterprise Platform Observability Standard; [`docs/observability/README.md`](docs/observability/README.md) explains how, and [`deploy/monitoring/metrics-inventory.yaml`](deploy/monitoring/metrics-inventory.yaml) is the contract. Tier 1 (`platform_*`) comes only from the libraries: `platform_http_*` and `platform_build_info` (platform-gincommon v1.5.0), `platform_messages_*`, `platform_retry_total`, `platform_dlq_messages_total`, `platform_duplicate_messages_total`, and the queue/DLQ backlog gauges `platform_queue_depth`/`platform_dlq_depth` (platform-events v2.0.0, `WithQueueDepthMetrics` every `SQS_QUEUE_DEPTH_INTERVAL`; registry-proposed, so they are graphed on the dashboards but the backlog alerts keep reading CloudWatch until ratification), and `platform_db_*`, labelled `pool` (platform-pgcommon v2.0.0). Tier 2 (`iam_*`) has none adopted. Tier 3 is the ten `iam_group_mapping_*` collectors in `internal/observability/metrics.go`, built with gincommon's constructors on `gincommon.MetricsRegisterer()`, which `events.InitMetrics` and `pgmetrics.InitWithIdentity` also register on, so one scrape of `METRICS_PORT` serves all of them.
+Metrics follow the Enterprise Platform Observability Standard; [`docs/observability/README.md`](docs/observability/README.md) explains how, and [`deploy/monitoring/metrics-inventory.yaml`](deploy/monitoring/metrics-inventory.yaml) is the contract. Tier 1 (`platform_*`) comes only from the libraries: `platform_http_*`, `platform_build_info`, and `platform_unclassified_errors_total{transport}` (platform-gincommon v2.0.0), `platform_messages_*`, `platform_retry_total`, `platform_dlq_messages_total`, `platform_duplicate_messages_total`, and the queue/DLQ backlog gauges `platform_queue_depth`/`platform_dlq_depth` (platform-events v2.1.0, `WithQueueDepthMetrics` every `SQS_QUEUE_DEPTH_INTERVAL`; registry-proposed, so they are graphed on the dashboards but the backlog alerts keep reading CloudWatch until ratification), and `platform_db_*`, labelled `pool` (platform-pgcommon v2.0.2). Tier 2 (`iam_*`) has none adopted. Tier 3 is the thirteen `iam_group_mapping_*` collectors in `internal/observability/metrics.go` (twelve counters/gauges + one histogram: `iam_group_mapping_catalog_request_seconds{outcome}`), built with gincommon's constructors on `gincommon.MetricsRegisterer()`, which `events.InitMetrics` and `pgmetrics.InitWithIdentity` also register on, so one scrape of `METRICS_PORT` serves all of them.
 
 Every series carries `domain="iam"`, `service` (`APP_NAME`, else `group-mapping`) and `environment` (`ENVIRONMENT` normalized to `dev`/`test`/`staging`/`prod` by `observability.MetricsEnvironment`), injected once in `cmd/group-mapping/telemetry.go` and passed as the same identity to both libraries. `version` is only on `platform_build_info`, by design: join on it to break a query down by build. The `go_*`/`process_*`/`promhttp_*` runtime families carry none and are exempt. `cmd/group-mapping/metrics_contract_test.go` checks the real `/metrics` wiring against the inventory, and `.github/scripts/check-metrics-standard.py` (`make metrics-check`, `validate-chart.sh`) checks the inventory against the registry mirror and every rule, dashboard and HPA reference against the inventory. [`docs/observability/metric-registry.md`](docs/observability/metric-registry.md) is generated from these files by `make metrics-inventory`; CI fails when it is stale.
 

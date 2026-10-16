@@ -162,7 +162,7 @@ func TestErrorEnvelope_AllFourFieldsPresent(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
 		t.Fatalf("unmarshal error body: %v", err)
 	}
-	for _, field := range []string{"error", "status", "trace_id", "request_id"} {
+	for _, field := range []string{"type", "status", "traceId", "detail"} {
 		if _, ok := raw[field]; !ok {
 			t.Errorf("required field %q missing from error response: %s", field, rec.Body.String())
 		}
@@ -192,8 +192,8 @@ func TestResponseContentType_JSON_OnError(t *testing.T) {
 	tid := uuid.New()
 	rec := doRequest(t, handler, http.MethodGet, "/api/v1/tenants/not-a-uuid/group-mappings/department-roles", nil, tid, "tenant_admin")
 	ct := rec.Header().Get("Content-Type")
-	if !strings.Contains(ct, "application/json") {
-		t.Errorf("expected Content-Type: application/json on error response, got %q", ct)
+	if !strings.Contains(ct, "application/problem+json") {
+		t.Errorf("expected Content-Type: application/problem+json on error response, got %q", ct)
 	}
 }
 

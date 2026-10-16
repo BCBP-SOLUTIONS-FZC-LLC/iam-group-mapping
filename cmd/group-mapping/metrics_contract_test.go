@@ -13,7 +13,7 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	"gopkg.in/yaml.v3"
 
-	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
+	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	consumeradapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/consumer"
 	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
@@ -128,6 +128,7 @@ func TestMetricsContract_ScrapeMatchesInventory(t *testing.T) {
 	metrics.RecordRequestTimeout("/api/v1/tenants/:id/group-mappings/departments")
 	metrics.InitDeadLetterSeries(consumeradapter.QueueName, "TenantMembershipsPurged")
 	metrics.RecordMessageDeadLettered(consumeradapter.QueueName, "TenantMembershipsPurged", observability.DLQReasonRetriesExhausted)
+	metrics.RecordCatalogRequest(0.042, true)
 	engine.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/probe", http.NoBody))
 
 	// METRICS_SCRAPE_OUT=<file> saves this scrape in the exposition format,

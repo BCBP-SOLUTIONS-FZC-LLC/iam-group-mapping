@@ -44,31 +44,31 @@
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "401": {
                         "description": "Unauthorized",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "403": {
                         "description": "Forbidden",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "503": {
                         "description": "db_unavailable — Postgres connectivity/resource failure",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     }
                 },
@@ -118,43 +118,43 @@
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "401": {
                         "description": "Unauthorized",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "403": {
                         "description": "Forbidden",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "409": {
                         "description": "mapping_conflict — a concurrent write to this tenant's mappings is in progress; retry",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "415": {
                         "description": "unsupported_media_type — Content-Type must be application/json",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "503": {
                         "description": "db_unavailable — Postgres connectivity/resource failure",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     }
                 },
@@ -194,31 +194,31 @@
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "401": {
                         "description": "Unauthorized",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "403": {
                         "description": "Forbidden",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "503": {
                         "description": "db_unavailable — Postgres connectivity/resource failure",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     }
                 },
@@ -268,49 +268,49 @@
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "401": {
                         "description": "Unauthorized",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "403": {
                         "description": "Forbidden",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "409": {
                         "description": "mapping_conflict — a concurrent write to this tenant's mappings is in progress; retry",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "415": {
                         "description": "unsupported_media_type — Content-Type must be application/json",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "422": {
                         "description": "department_not_in_catalog — the department does not exist or is inactive",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "503": {
                         "description": "catalog_service_unavailable or db_unavailable",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     }
                 },
@@ -350,31 +350,31 @@
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "401": {
                         "description": "Unauthorized",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "403": {
                         "description": "Forbidden",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "503": {
                         "description": "db_unavailable — Postgres connectivity/resource failure",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     }
                 },
@@ -424,43 +424,43 @@
                     "400": {
                         "description": "invalid_role (role_code=member) or invalid_request",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "401": {
                         "description": "Unauthorized",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "403": {
                         "description": "forbidden (caller lacks tenant_admin/tenant_owner, or another tenant) or role_assignment_forbidden (a non-owner added, changed, or removed a tenant_owner mapping)",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "409": {
                         "description": "mapping_conflict — a concurrent write to this tenant's mappings is in progress; retry",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "415": {
                         "description": "unsupported_media_type — Content-Type must be application/json",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "503": {
                         "description": "db_unavailable — Postgres connectivity/resource failure",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     }
                 },
@@ -535,25 +535,25 @@
                     "400": {
                         "description": "Bad Request",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "415": {
                         "description": "unsupported_media_type — Content-Type must be application/json",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "500": {
                         "description": "Internal Server Error",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "503": {
                         "description": "db_unavailable — Postgres connectivity/resource failure",
                         "schema": {
-                            "$ref": "#/definitions/gincommon.ErrorResponse"
+                            "$ref": "#/definitions/http.ProblemResponse"
                         }
                     }
                 }
@@ -589,23 +589,6 @@
         }
     },
     "definitions": {
-        "gincommon.ErrorResponse": {
-            "type": "object",
-            "properties": {
-                "error": {
-                    "type": "string"
-                },
-                "request_id": {
-                    "type": "string"
-                },
-                "status": {
-                    "type": "integer"
-                },
-                "trace_id": {
-                    "type": "string"
-                }
-            }
-        },
         "http.DeptMappingDTO": {
             "type": "object",
             "properties": {
@@ -775,6 +758,47 @@
                     "items": {
                         "$ref": "#/definitions/http.TenantRoleMappingDTO"
                     }
+                }
+            }
+        },
+        "http.ProblemResponse": {
+            "type": "object",
+            "properties": {
+                "detail": {
+                    "type": "string",
+                    "example": "invalid_request"
+                },
+                "errorCode": {
+                    "type": "string",
+                    "example": "BAD_REQUEST"
+                },
+                "instance": {
+                    "type": "string",
+                    "example": "/api/v1/tenants/…/group-mappings/department-roles"
+                },
+                "status": {
+                    "type": "integer",
+                    "example": 400
+                },
+                "tenantId": {
+                    "type": "string",
+                    "example": "018e1e9f-8a0e-7c7d-8f5b-3b2e6f1d9a0c"
+                },
+                "timestamp": {
+                    "type": "string",
+                    "example": "2026-10-16T12:00:00Z"
+                },
+                "title": {
+                    "type": "string",
+                    "example": "Bad Request"
+                },
+                "traceId": {
+                    "type": "string",
+                    "example": "4bf92f3577b34da6a3ce929d0e0e4736"
+                },
+                "type": {
+                    "type": "string",
+                    "example": "https://errors.company.com/platform/bad-request"
                 }
             }
         },

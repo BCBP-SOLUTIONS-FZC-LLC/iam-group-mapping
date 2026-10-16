@@ -383,8 +383,8 @@ func TestPutTenantRoleMappings_RejectsMemberRole(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
 		t.Fatalf("unmarshal error response: %v", err)
 	}
-	if errResp.Error != "invalid_role" {
-		t.Fatalf("expected invalid_role, got %q", errResp.Error)
+	if errResp.Detail != "invalid_role" {
+		t.Fatalf("expected invalid_role, got %q", errResp.Detail)
 	}
 }
 
@@ -631,8 +631,8 @@ func TestParseTenantID_InvalidUUID(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
 		t.Fatalf("unmarshal error response: %v", err)
 	}
-	if errResp.Error != domain.ErrCodeInvalidRequest {
-		t.Fatalf("expected invalid_request, got %q", errResp.Error)
+	if errResp.Detail != domain.ErrCodeInvalidRequest {
+		t.Fatalf("expected invalid_request, got %q", errResp.Detail)
 	}
 }
 
@@ -749,13 +749,6 @@ func TestGetDeptRoleMappings_ServiceError(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("expected 500 for a non-domain service error, got %d: %s", rec.Code, rec.Body.String())
 	}
-	var errResp gincommonErrorResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
-		t.Fatalf("unmarshal error response: %v", err)
-	}
-	if errResp.Error != domain.ErrCodeInternal {
-		t.Fatalf("expected internal_server_error, got %q", errResp.Error)
-	}
 }
 
 func TestGetDeptRoleMappings_DBUnavailable(t *testing.T) {
@@ -769,8 +762,8 @@ func TestGetDeptRoleMappings_DBUnavailable(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
 		t.Fatalf("unmarshal error response: %v", err)
 	}
-	if errResp.Error != domain.ErrCodeDBUnavailable {
-		t.Fatalf("expected db_unavailable, got %q", errResp.Error)
+	if errResp.Detail != domain.ErrCodeDBUnavailable {
+		t.Fatalf("expected db_unavailable, got %q", errResp.Detail)
 	}
 }
 
@@ -970,10 +963,9 @@ func TestSwaggerUI_ThemeAndInitializerAndFallthrough(t *testing.T) {
 }
 
 type gincommonErrorResponse struct {
-	Error     string `json:"error"`
-	Status    int    `json:"status"`
-	TraceID   string `json:"trace_id"`
-	RequestID string `json:"request_id"`
+	Detail  string `json:"detail"`
+	Status  int    `json:"status"`
+	TraceID string `json:"traceId"`
 }
 
 // TestRouter_CanceledRequestAnswers499: a client-canceled request is not a

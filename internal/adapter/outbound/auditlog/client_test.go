@@ -199,6 +199,12 @@ func TestWriteGroupMappingEntry_RequestBody(t *testing.T) {
 	if parsed["entry_type"] != "config.group_mapping.departments.changed" {
 		t.Errorf("entry_type = %v", parsed["entry_type"])
 	}
+	if parsed["action"] != "update" {
+		t.Errorf("action = %v, want \"update\"", parsed["action"])
+	}
+	if parsed["source_event_type"] != "GroupMappingChanged" {
+		t.Errorf("source_event_type = %v, want \"GroupMappingChanged\"", parsed["source_event_type"])
+	}
 	actor, _ := parsed["actor"].(map[string]any)
 	if actor["id"] != actorID {
 		t.Errorf("actor.id = %v, want %v", actor["id"], actorID)

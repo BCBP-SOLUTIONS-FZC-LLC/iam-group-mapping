@@ -11,11 +11,15 @@ const (
 )
 
 // MetricsRecorder is the outbound port for recording cache hit/miss
-// outcomes, implemented by internal/observability.Metrics. It exists so
-// that outbound adapters (e.g. catalogclient, which records its own
-// gm:departments cache-aside outcomes) can report metrics without
-// depending on the observability package directly, which the architecture
-// reserves for the service and inbound-adapter layers.
+// outcomes and catalog HTTP call latency, implemented by
+// internal/observability.Metrics. It exists so that outbound adapters
+// (e.g. catalogclient) can report metrics without depending on the
+// observability package directly, which the architecture reserves for the
+// service and inbound-adapter layers.
 type MetricsRecorder interface {
 	RecordCacheHit(key string, hit bool)
+	// RecordCatalogRequest records one CAT-I1 fetchDepartments call duration
+	// (in seconds) and whether it succeeded. Feeds
+	// iam_group_mapping_catalog_request_seconds{outcome}.
+	RecordCatalogRequest(durationSecs float64, success bool)
 }

@@ -19,10 +19,10 @@ import (
 // @Param        id    path      string                    true  "Tenant ID (UUID)"
 // @Param        body  body      GroupResolutionRequest  true  "IdP group names from the caller's token/claims"
 // @Success      200  {object}  GroupResolutionResponse
-// @Failure      400  {object}  gincommon.ErrorResponse
-// @Failure      415  {object}  gincommon.ErrorResponse  "unsupported_media_type — Content-Type must be application/json"
-// @Failure      500  {object}  gincommon.ErrorResponse
-// @Failure      503  {object}  gincommon.ErrorResponse  "db_unavailable — Postgres connectivity/resource failure"
+// @Failure      400  {object}  ProblemResponse
+// @Failure      415  {object}  ProblemResponse  "unsupported_media_type — Content-Type must be application/json"
+// @Failure      500  {object}  ProblemResponse
+// @Failure      503  {object}  ProblemResponse  "db_unavailable — Postgres connectivity/resource failure"
 // @Router       /internal/tenants/{id}/group-resolution [post]
 func (h *handlers) resolveGroups(c *gin.Context) {
 	tenantID, ok := parseTenantID(c)

@@ -11,7 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 
-	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/pkg/gincommon"
+	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 )
 
 // TestMain initializes gincommon's metrics identity: gincommon.NewCounterVec
@@ -99,8 +99,9 @@ func TestNewMetricsOn_DuplicateRegistration(t *testing.T) {
 }
 
 func TestNewMetricsOn_PropagatesEachInstrumentError(t *testing.T) {
-	// 12 Tier 3 metrics; the Tier 1 message metrics are platform-events'.
-	const instruments = 12
+	// 13 Tier 3 metrics (12 counters/gauges + 1 histogram); the Tier 1
+	// message metrics are platform-events'.
+	const instruments = 13
 	for failOn := 1; failOn <= instruments; failOn++ {
 		_, err := NewMetricsOn(&failNthRegisterer{failOn: failOn})
 		if err == nil {
@@ -314,6 +315,7 @@ func TestNoUnprefixedNames(t *testing.T) {
 	m.RecordUnknownEventAcknowledged("offboarding_consumer", "Other")
 	m.RecordCacheInvalidationFailure()
 	m.RecordCatalogInvalidation("success")
+	m.RecordCatalogRequest(0.05, true)
 	m.SetDBUp(true)
 	m.RecordMessageDeadLettered("q", "T", DLQReasonRetriesExhausted)
 
@@ -366,4 +368,43 @@ func TestNormalizeEnvironment(t *testing.T) {
 			t.Errorf("NormalizeEnvironment(%q) = %q, want %q", in, got, want)
 		}
 	}
+}
+
+func TestRecordCatalogRequest_ObservesHistogram(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m, err := NewMetricsOn(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.RecordCatalogRequest(0.042, true)
+	m.RecordCatalogRequest(0.500, false)
+
+	mfs, gatherErr := reg.Gather()
+	if gatherErr != nil {
+		t.Fatal(gatherErr)
+	}
+	counts := map[string]uint64{}
+	for _, mf := range mfs {
+		if mf.GetName() != "iam_group_mapping_catalog_request_seconds" {
+			continue
+		}
+		for _, series := range mf.GetMetric() {
+			for _, l := range series.GetLabel() {
+				if l.GetName() == "outcome" {
+					counts[l.GetValue()] = series.GetHistogram().GetSampleCount()
+				}
+			}
+		}
+	}
+	if counts["success"] != 1 {
+		t.Errorf("success sample count = %d, want 1", counts["success"])
+	}
+	if counts["error"] != 1 {
+		t.Errorf("error sample count = %d, want 1", counts["error"])
+	}
+}
+
+func TestRecordCatalogRequest_NilSafe(_ *testing.T) {
+	var m *Metrics
+	m.RecordCatalogRequest(0.1, true) // must not panic
 }
