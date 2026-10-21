@@ -24,12 +24,12 @@ func testContext() (*gin.Context, *httptest.ResponseRecorder) {
 func errorCode(t *testing.T, rec *httptest.ResponseRecorder) string {
 	t.Helper()
 	var body struct {
-		Detail string `json:"detail"`
+		ErrorCode string `json:"errorCode"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("unmarshal %q: %v", rec.Body.String(), err)
 	}
-	return body.Detail
+	return body.ErrorCode
 }
 
 func TestResolveServiceName(t *testing.T) {
@@ -53,8 +53,8 @@ func TestIdentityGuards_NoRequestContextIsUnauthorized(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c, rec := testContext()
 			guard(c)
-			if rec.Code != http.StatusUnauthorized || errorCode(t, rec) != "unauthorized" {
-				t.Fatalf("got %d %s, want 401 unauthorized", rec.Code, rec.Body.String())
+			if rec.Code != http.StatusUnauthorized || errorCode(t, rec) != "UNAUTHORIZED" {
+				t.Fatalf("got %d %s, want 401 UNAUTHORIZED", rec.Code, rec.Body.String())
 			}
 			if !c.IsAborted() {
 				t.Fatal("the chain must be aborted")

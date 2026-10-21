@@ -167,15 +167,15 @@ func TestGroupResolution_MissingOrOversizedGroups_Rejected(t *testing.T) {
 }
 
 // TestPUT_RoleAssignmentForbidden_Is403 verifies the ownership rule's error
-// reaches the caller as 403 role_assignment_forbidden.
+// reaches the caller as 403 ROLE_ASSIGNMENT_FORBIDDEN.
 func TestPUT_RoleAssignmentForbidden_Is403(t *testing.T) {
 	t.Parallel()
 	handler := newTestRouter(t, &fakeService{err: domain.ErrRoleAssignmentForbidden})
 	tid := uuid.New()
 	rec := putRaw(t, handler, pathForTenant(tid, "tenant-roles"), "application/json",
 		mustJSON(t, map[string]any{"mappings": []map[string]any{{"keycloak_group_name": "g", "role_code": "tenant_owner"}}}), tid, "tenant_admin")
-	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "role_assignment_forbidden") {
-		t.Fatalf("expected 403 role_assignment_forbidden, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"errorCode":"ROLE_ASSIGNMENT_FORBIDDEN"`) {
+		t.Fatalf("expected 403 ROLE_ASSIGNMENT_FORBIDDEN, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -189,15 +189,15 @@ func TestUnknownRouteAndMethod_UseErrorEnvelope(t *testing.T) {
 		method, path, code string
 		status             int
 	}{
-		{http.MethodGet, "/no/such/route", "not_found", http.StatusNotFound},
-		{http.MethodDelete, "/healthz", "method_not_allowed", http.StatusMethodNotAllowed},
+		{http.MethodGet, "/no/such/route", "NOT_FOUND", http.StatusNotFound},
+		{http.MethodDelete, "/healthz", "METHOD_NOT_ALLOWED", http.StatusMethodNotAllowed},
 	} {
 		rec := doUnauthenticatedRequest(handler, tc.method, tc.path)
 		var body struct {
-			Detail string `json:"detail"`
-			Status int    `json:"status"`
+			ErrorCode string `json:"errorCode"`
+			Status    int    `json:"status"`
 		}
-		if rec.Code != tc.status || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.Detail != tc.code {
+		if rec.Code != tc.status || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.ErrorCode != tc.code {
 			t.Fatalf("%s %s: expected %d %q envelope, got %d: %s", tc.method, tc.path, tc.status, tc.code, rec.Code, rec.Body.String())
 		}
 		if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
@@ -218,8 +218,8 @@ func TestTimeouts_Are503RequestTimeout(t *testing.T) {
 	} {
 		handler := newTestRouter(t, &fakeService{err: err})
 		rec := putRaw(t, handler, pathForTenant(tid, "department-roles"), "application/json", []byte(`{"mappings":[]}`), tid, "tenant_admin")
-		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "request_timeout") {
-			t.Fatalf("%s: expected 503 request_timeout, got %d: %s", name, rec.Code, rec.Body.String())
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"errorCode":"REQUEST_TIMEOUT"`) {
+			t.Fatalf("%s: expected 503 REQUEST_TIMEOUT, got %d: %s", name, rec.Code, rec.Body.String())
 		}
 	}
 }

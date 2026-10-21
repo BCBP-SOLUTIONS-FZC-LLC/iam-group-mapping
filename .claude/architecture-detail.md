@@ -50,7 +50,7 @@ iam-group-mapping/
 │       │   │   ├── swagger_theme.go           # BCBP dark-theme CSS for Swagger UI
 │       │   │   ├── swagger_initializer.go     # custom swagger-initializer.js
 │       │   │   ├── dto.go                     # wire DTOs — mappings required,max=500; groups required,max=1000; names trimmed; case-insensitive dup checks (domain.GroupKey)
-│       │   │   └── errors.go                  # respondError — gincommon.ErrorResponse envelope writer; respondDomainError (client cancel → 499 client_closed_request, debug log)
+│       │   │   └── errors.go                  # domainTypes (problem.MustType per domain code) + respondDomainError/respondInvalidRequest/bindJSON → gincommon.AbortWithProblem (client cancel → 499 CLIENT_CLOSED_REQUEST)
 │       │   └── consumer/
 │       │       ├── offboarding_consumer.go    # OffboardingConsumer — Handle: reject wrong type → validate UUIDs → refuse envelopes older than 8 days (maxEventAge) → cascade; permanent-reject sentinels ErrMalformedEnvelope/ErrPayloadMismatch/ErrStalePurge
 │       │       ├── catalog_consumer.go        # CatalogConsumer(cache, metrics, logger, tracer) — Handle: OTel span, unknown type → ack, invalid UUID → error, DepartmentCatalogChanged → cache.InvalidateDepartments (2s timeout, best-effort); CatalogOptions(visibilityTimeout, logger, metrics): WithConcurrency(1), WithMaxReceiveCount(catalogDLQObserveReceiveCount=4), WithDeadLetterHandler(catalogDeadLetterHandler), GlueDecodeCodec, WithVisibilityTimeout, HandlerTimeout(10s), DrainTimeout(12s); catalogDeadLetterHandler: logs+counts dead_lettered_messages_total{reason="retries_exhausted"}, returns error for SQS redrive

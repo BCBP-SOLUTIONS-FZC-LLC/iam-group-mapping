@@ -47,7 +47,7 @@ at unit-test time.
 - **Infra routes** (`/healthz`, `/readyz`, docs surface on `HTTP_PORT`; `/metrics` on `METRICS_PORT`) — unauthenticated (docs surface has its own optional bearer gate, see below).
 
 **Authorization per route:**
-- **Public:** every GM-1..GM-6 route requires `requireRoles("tenant_admin", "tenant_owner")` — anything else is `403 forbidden`. GM-5 additionally applies the ownership rule: only a `tenant_owner` may add, change, or remove a `tenant_owner` mapping — a `tenant_admin` may manage `tenant_admin`/`tender_admin` mappings but must leave every `tenant_owner` mapping exactly as it is (`403 role_assignment_forbidden` otherwise), since each PUT is a full replacement. Each write emits an audit log line (`"group mappings replaced"`, `audit=true`, tenant, user, mapping type, inserted/updated/deleted counts — no group names). Additionally, GM-2/GM-4/GM-5 fire a best-effort AL-5 audit entry (via `port.AuditLogClient`, `internal/adapter/outbound/auditlog/`) in a detached goroutine after the HTTP 200 is sent. Guards: (1) non-UUID `actorID` is rejected with a warn log before the goroutine starts; (2) a cap-50 `auditSem` semaphore drops on overflow (logged); (3) W3C `traceparent` + `x-request-id` are captured synchronously in `propHeaders` before the goroutine starts so they survive span.End(). `WriteGroupMappingEntry` accepts `propHeaders http.Header`, drains the response body before close, treats 200/201/204 as success, and uses `UnixNano` for the UUIDv5 Idempotency-Key. Optional: no-op when `AUDIT_LOG_BASE_URL` is unset.
+- **Public:** every GM-1..GM-6 route requires `requireRoles("tenant_admin", "tenant_owner")` — anything else is `403 forbidden`. GM-5 additionally applies the ownership rule: only a `tenant_owner` may add, change, or remove a `tenant_owner` mapping — a `tenant_admin` may manage `tenant_admin`/`tender_admin` mappings but must leave every `tenant_owner` mapping exactly as it is (`403 ROLE_ASSIGNMENT_FORBIDDEN` otherwise), since each PUT is a full replacement. Each write emits an audit log line (`"group mappings replaced"`, `audit=true`, tenant, user, mapping type, inserted/updated/deleted counts — no group names). Additionally, GM-2/GM-4/GM-5 fire a best-effort AL-5 audit entry (via `port.AuditLogClient`, `internal/adapter/outbound/auditlog/`) in a detached goroutine after the HTTP 200 is sent. Guards: (1) non-UUID `actorID` is rejected with a warn log before the goroutine starts; (2) a cap-50 `auditSem` semaphore drops on overflow (logged); (3) W3C `traceparent` + `x-request-id` are captured synchronously in `propHeaders` before the goroutine starts so they survive span.End(). `WriteGroupMappingEntry` accepts `propHeaders http.Header`, drains the response body before close, treats 200/201/204 as success, and uses `UnixNano` for the UUIDv5 Idempotency-Key. Optional: no-op when `AUDIT_LOG_BASE_URL` is unset.
 - **`requireOwnTenant()` (GM-D9 security fix):** rejects `403 forbidden` unless the gateway-verified `rc.TenantID` equals the `:id` path parameter. Without this, a `tenant_admin` of tenant A could read/overwrite tenant B's mappings simply by naming tenant B's UUID in the URL — RLS alone doesn't stop this because RLS trusts whatever tenant id the *application* binds to the GUC. This check runs before that binding happens.
 - **Internal (GM-I1):** no RBAC in-process; mTLS-only network path.
 
@@ -61,7 +61,7 @@ at unit-test time.
 | GM-2 | `PUT` | `/api/v1/tenants/:id/group-mappings/department-roles` | Full-replacement reconcile. `role_code` ∈ `preparator`, `reviewer`, `approver` |
 | GM-3 | `GET` | `/api/v1/tenants/:id/group-mappings/departments` | List every `group → department_id` mapping (a group may map to more than one department) |
 | GM-4 | `PUT` | `/api/v1/tenants/:id/group-mappings/departments` | Full-replacement reconcile. Every `department_id` validated against the Catalog Service before the write; batch fails closed on any invalid id |
-| GM-5 | `PUT` | `/api/v1/tenants/:id/group-mappings/tenant-roles` | Full-replacement reconcile. `role_code` ∈ `tenant_owner`, `tenant_admin`, `tender_admin` — **`member` always rejected** (`invalid_role`, 400); a non-owner changing any `tenant_owner` mapping → `403 role_assignment_forbidden` |
+| GM-5 | `PUT` | `/api/v1/tenants/:id/group-mappings/tenant-roles` | Full-replacement reconcile. `role_code` ∈ `tenant_owner`, `tenant_admin`, `tender_admin` — **`member` always rejected** (`INVALID_ROLE`, 400); a non-owner changing any `tenant_owner` mapping → `403 ROLE_ASSIGNMENT_FORBIDDEN` |
 | GM-6 | `GET` | `/api/v1/tenants/:id/group-mappings/tenant-roles` | List every `group → tenant_role` mapping |
 | GM-I1 | `POST` | `/internal/tenants/:id/group-resolution` | JIT resolution. Body `{"groups": [...]}`. Returns the subset of the tenant's configured mappings across all three tables whose `keycloak_group_name` matches (case-insensitively) a supplied name (by `domain.GroupKey`). All three tables read in one transaction on one connection. `INTERNAL_HTTP_PORT` only. **Always a live read** — see `flows-and-concurrency.md` |
 | — | `GET` | `/healthz` | Liveness — never inspects dependencies, always `200 {"status":"ok"}` |
@@ -73,47 +73,54 @@ at unit-test time.
 | — | `GET` | `/asyncapi.yaml` | Raw AsyncAPI 3.0 spec |
 
 **Request/response DTO shapes (`internal/adapter/inbound/http/dto.go`):**
-- GM-2/GM-4/GM-5 envelope: `mappings` is `binding:"required,max=500,dive"` — a missing, misspelled, or `null` key is `400 invalid_request` (a PUT must never implicitly delete everything; send an explicit `[]` for that), and more than 500 entries is a 400. `keycloak_group_name` is trimmed and NFC-normalized on write; duplicate keys in one body are rejected case-insensitively by `domain.GroupKey` (400). Unknown JSON fields are ignored deliberately (clients round-trip GET DTOs).
+- GM-2/GM-4/GM-5 envelope: `mappings` is `binding:"required,max=500,dive"` — a missing, misspelled, or `null` key is `400 VALIDATION_FAILED` (a PUT must never implicitly delete everything; send an explicit `[]` for that), and more than 500 entries is a 400. `keycloak_group_name` is trimmed and NFC-normalized on write; duplicate keys in one body are rejected case-insensitively by `domain.GroupKey` (400). Unknown JSON fields are ignored deliberately (clients round-trip GET DTOs).
 - GM-1/GM-2: `{"mappings":[{"keycloak_group_name","role_code"}]}` (both `binding:"required"`); response item adds `id, tenant_id, record_version, created_at, updated_at`.
-- GM-3/GM-4: `{"mappings":[{"keycloak_group_name","department_id"}]}` — `department_id` is a **string**, parsed via `uuid.Parse` in `fromDeptMappingInput` (a malformed UUID is a `400 invalid_request`, never silently zeroed).
+- GM-3/GM-4: `{"mappings":[{"keycloak_group_name","department_id"}]}` — `department_id` is a **string**, parsed via `uuid.Parse` in `fromDeptMappingInput` (a malformed UUID is a `400 INVALID_REQUEST`, never silently zeroed).
 - GM-5/GM-6: same shape as GM-1/2 for tenant roles.
 - GM-I1: request `{"groups": [...]}` (`binding:"required,max=1000"`; names are trimmed/NFC-normalized, de-duped by `domain.GroupKey`, and names over 255 bytes dropped before lookup); response `{"dept_mappings":[...], "dept_role_mappings":[...], "tenant_role_mappings":[...]}` — the one response that is **not** the generic `{"mappings":[...]}` envelope, since it spans all three tables. All three arrays are always emitted as `[]`, never `null` (`domain.NewGroupResolution()` guarantees this).
 
 **Request hardening:** `maxBodySize()` caps POST/PUT/PATCH bodies at 1 MiB. `requireJSONContentType()` rejects a non-`application/json` body on GM-2/GM-4/GM-5/GM-I1 with **415**. `engine.HandleMethodNotAllowed = true` returns **405** (not 404) for a wrong verb on a known path. gincommon's `Config.RequestTimeout` (15s, inside `ObservabilityMiddlewares`) covers the whole request including DB/cache/catalog round-trips; `http.Server.ReadTimeout` (10s) bounds the body read itself, which that context cannot interrupt.
 
-**Error envelope shape:** RFC 9457 Problem Details — `Content-Type: application/problem+json`. All HTTP error responses use this format (old `gincommon.ErrorResponse` is gone):
+**Error envelope shape:** RFC 9457 Problem Details — `Content-Type: application/problem+json`, written only by `platform-gincommon/v2` (`gincommon.AbortWithProblem`):
 
 ```json
 {
-  "type":       "https://errors.bcbp.io/group-mapping/department_not_in_catalog",
-  "title":      "Department not in catalog",
+  "type":       "https://errors.company.com/iam-group-mapping/department-not-in-catalog",
+  "title":      "Department Not In Catalog",
   "status":     422,
-  "detail":     "…",
+  "detail":     "department(s) not found or inactive in catalog: …",
+  "instance":   "/api/v1/tenants/…/group-mappings/departments",
   "traceId":    "…",
-  "errorCode":  "department_not_in_catalog",
+  "errorCode":  "DEPARTMENT_NOT_IN_CATALOG",
   "tenantId":   "…",
   "timestamp":  "…"
 }
 ```
 
-Domain error codes and their HTTP mapping (`internal/core/domain/errors.go` → `internal/adapter/inbound/http/errors.go`'s `respondDomainError`):
+Error codes (`internal/core/domain/errors.go` → `internal/adapter/inbound/http/errors.go`'s `domainTypes`/`respondDomainError`):
 
-| Code | Status | Meaning |
+| `errorCode` | Status | Meaning |
 |------|--------|---------|
-| `invalid_role` | 400 | `role_code = "member"` on a tenant-role mapping — membership is owned elsewhere; mapping a group to it is meaningless |
-| `invalid_request` | 400 | Generic validation/bind/path-param failure |
-| `department_not_in_catalog` | 422 | A `department_id` doesn't exist or isn't active in the Catalog Service |
-| `mapping_conflict` | 409 | Concurrent write to the same tenant+table — `PG_LOCK_TIMEOUT` expired waiting for another reconcile's advisory lock (`lockTenantTable`), a residual `23505 unique_violation`, or a deadlock/serialization failure (`40P01`/`40001`) that exhausted the write retries (`wrapConnErr`). Retryable. A `55P03` lock timeout anywhere else is `db_unavailable` |
-| `role_assignment_forbidden` | 403 | A caller without `tenant_owner` tried to add, change, or remove a `tenant_owner` group mapping (GM-5) — `domain.CheckOwnerMappingsUnchanged`, evaluated under the reconcile lock |
-| `catalog_service_unavailable` | 503 | Catalog Service unreachable **and** the local cache is cold — write fails closed |
-| `db_unavailable` | 503 | A Postgres connectivity/resource SQLSTATE (class 08/53/57/58, excluding `query_canceled`), a `55P03` lock timeout outside the reconcile lock (e.g. behind a migration's DDL), or a closed pool (`pgcommon.IsPoolClosed` in `wrapConnErr`, `tenanttx.go`) |
-| `request_timeout` | 503 | A per-transaction `statement_timeout` cancellation (`57014`) or the request deadline expiring (`context.DeadlineExceeded`) — a slow request, distinguishable from `db_unavailable` (same status gincommon's request timeout uses). Checked before the conflict codes, so a deadline that expires during a retry backoff is 503, not 409. Counted in `iam_group_mapping_request_timeouts_total{route}` (`GroupMappingRequestTimeouts`) |
-| `internal_server_error` | 500 | Any error with no recognized domain code — the cause is logged at error level (with `trace_id`) and recorded on the request span, never returned |
-| `client_closed_request` | 499 | The client canceled the request (`context.Canceled`, checked before the domain code — a canceled query can surface wrapped as `db_unavailable`). Logged at debug only, no error span, kept out of the 5xx SLOs; counted `result="canceled"` on `writes_total`/`resolution_calls_total` |
+| `INVALID_ROLE` | 400 | `role_code = "member"` on a tenant-role mapping — rejected at both the domain layer and the DB `chk_gtrm_no_member` constraint |
+| `INVALID_REQUEST` | 400 | A malformed `:id` tenant UUID or an invalid field value (unknown role/dept role, non-UUID `department_id`, bad or duplicate `keycloak_group_name`) |
+| `ROLE_ASSIGNMENT_FORBIDDEN` | 403 | A non-`tenant_owner` caller added, changed, or removed a `tenant_owner` group mapping (GM-5) |
+| `MAPPING_CONFLICT` | 409 | Concurrent write to the same tenant+table: `PG_LOCK_TIMEOUT` expired on the reconcile advisory lock (`lockTenantTable`), a residual `23505 unique_violation`, or a `40P01`/`40001` that exhausted the write retries (`wrapConnErr`) — retryable |
+| `DEPARTMENT_NOT_IN_CATALOG` | 422 | A `department_id` doesn't exist or isn't active in the Catalog Service |
+| `CATALOG_SERVICE_UNAVAILABLE` | 503 | Catalog Service unreachable AND the local `gm:departments` cache is cold — write fails closed |
+| `DB_UNAVAILABLE` | 503 | A Postgres connectivity/resource error (SQLSTATE class 08/53/57/58, excluding `query_canceled`), a `55P03` lock timeout outside the reconcile lock, or a closed pool (`pgcommon.IsPoolClosed`, `wrapConnErr` in `tenanttx.go`) |
+| `REQUEST_TIMEOUT` | 503 | A per-transaction `statement_timeout` cancellation (`57014`) or the request deadline expiring (`context.DeadlineExceeded`) — checked before the conflict codes, so a deadline that expires during a retry backoff is 503, not 409. Counted in `iam_group_mapping_request_timeouts_total{route}` |
+| `CLIENT_CLOSED_REQUEST` | 499 | The client canceled the request — info log only, no 500, kept out of 5xx SLOs |
+| `VALIDATION_FAILED` | 400 | *(platform)* `gincommon.ShouldBindJSON` rejected the body — empty/malformed JSON or a failed `binding:` tag; field failures in `validationErrors` |
+| `PAYLOAD_TOO_LARGE` | 413 | *(platform)* Body over the 1 MiB `maxBodySize` cap |
+| `UNAUTHORIZED` | 401 | *(platform)* Missing/invalid `RequestContext`, or docs bearer-token gate failure |
+| `FORBIDDEN` | 403 | *(platform)* Role check or `requireOwnTenant` mismatch |
+| `UNSUPPORTED_MEDIA_TYPE` | 415 | *(platform)* Non-`application/json` body on a POST/PUT/PATCH route with `requireJSONContentType` |
+| `NOT_FOUND` / `METHOD_NOT_ALLOWED` | 404 / 405 | *(platform)* Unknown route (`engine.NoRoute`) / known path, wrong verb (`engine.NoMethod`) |
+| `INTERNAL_ERROR` | 500 | *(platform)* Any error with no mapped domain code (logged with cause and `trace_id`; no `detail`) |
 
-Plus HTTP-layer statuses not modeled as `domain.Error`: `unauthorized` (401, missing/invalid `RequestContext`), `forbidden` (403, role or `requireOwnTenant` mismatch), `unsupported_media_type` (415), `not_found` (404, unknown route) and `method_not_allowed` (405, wrong verb) — all use the standard RFC 9457 `application/problem+json` envelope via `gincommon.AbortWithProblem`. The docs-auth bearer-token failure uses a bespoke, non-problem-details shape: `{"code":"unauthorized","message":"docs require Authorization: Bearer <DOCS_AUTH_TOKEN>"}`.
+Business codes are registered once with `problem.MustType("iam-group-mapping", …)` in `internal/adapter/inbound/http/errors.go` (`domainTypes`, keyed by `domain.ErrCode*`): fixed status, `errorCode` = the domain code uppercased, `detail` = the domain error's message. *(platform)* rows are `platform-gincommon/v2` types.
 
-**No optimistic locking / concurrency headers on writes.** `record_version` is returned in every response but is a pure audit column bumped by the `touch_row()` DB trigger — no endpoint accepts an `expected_version` or does a `WHERE record_version = $n` compare. Concurrent PUTs to the same tenant+table serialize via a transaction-scoped per-tenant advisory lock (`pg_advisory_xact_lock`), not via version headers; a waiter that exceeds `PG_LOCK_TIMEOUT` gets `409 mapping_conflict`. See `flows-and-concurrency.md`.
+**No optimistic locking / concurrency headers on writes.** `record_version` is returned in every response but is a pure audit column bumped by the `touch_row()` DB trigger — no endpoint accepts an `expected_version` or does a `WHERE record_version = $n` compare. Concurrent PUTs to the same tenant+table serialize via a transaction-scoped per-tenant advisory lock (`pg_advisory_xact_lock`), not via version headers; a waiter that exceeds `PG_LOCK_TIMEOUT` gets `409 MAPPING_CONFLICT`. See `flows-and-concurrency.md`.
 
 # Caching
 

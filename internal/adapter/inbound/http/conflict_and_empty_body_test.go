@@ -67,8 +67,8 @@ func TestPutDeptRoleMappings_ConflictIs409AndLogsCause(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
 		t.Fatalf("unmarshal error response: %v", err)
 	}
-	if errResp.Detail != domain.ErrCodeConflict {
-		t.Fatalf("expected %s, got %q", domain.ErrCodeConflict, errResp.Detail)
+	if errResp.ErrorCode != "MAPPING_CONFLICT" {
+		t.Fatalf("expected MAPPING_CONFLICT, got %q", errResp.ErrorCode)
 	}
 	line, ok := logger.find("request rejected: concurrent write")
 	if !ok {
@@ -81,8 +81,8 @@ func TestPutDeptRoleMappings_ConflictIs409AndLogsCause(t *testing.T) {
 
 // A PUT with no body at all is not a Content-Type violation (there is no
 // body to mistype): it passes requireJSONContentType and the handler
-// rejects it as 400 invalid_request, not 415.
-func TestPutDeptRoleMappings_EmptyBodyIsInvalidRequestNot415(t *testing.T) {
+// rejects it as 400 VALIDATION_FAILED (gincommon.ShouldBindJSON), not 415.
+func TestPutDeptRoleMappings_EmptyBodyIsValidationFailedNot415(t *testing.T) {
 	handler := newTestRouter(t, &fakeService{})
 	tenantID := uuid.New()
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/department-roles", http.NoBody)
@@ -99,7 +99,7 @@ func TestPutDeptRoleMappings_EmptyBodyIsInvalidRequestNot415(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
 		t.Fatalf("unmarshal error response: %v", err)
 	}
-	if errResp.Detail != domain.ErrCodeInvalidRequest {
-		t.Fatalf("expected %s, got %q", domain.ErrCodeInvalidRequest, errResp.Detail)
+	if errResp.ErrorCode != "VALIDATION_FAILED" {
+		t.Fatalf("expected VALIDATION_FAILED, got %q", errResp.ErrorCode)
 	}
 }

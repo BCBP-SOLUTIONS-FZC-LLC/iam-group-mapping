@@ -33,7 +33,7 @@ sequenceDiagram
         SVC -->>- H: result or error
     end
 
-    H -->>- MW: response (200/201/4xx/5xx, or 499 client_closed_request if the client canceled)
+    H -->>- MW: response (200/201/4xx/5xx, or 499 CLIENT_CLOSED_REQUEST if the client canceled)
     MW -->>- GW: return
     Note over MW: platform_http_requests_total / _duration_seconds recorded (gincommon)<br/>OTel span ended · structured http_request log written
     GW -->>- Client: HTTP response

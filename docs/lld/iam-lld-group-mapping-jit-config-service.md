@@ -9,8 +9,8 @@
 | Parent decision | ADR-0007 (Option B), extracted from `org_membership_lld_5.md` |
 | Subsystem | Identity & Access Management |
 | Wave | 2 of 3 (parallel with Wave 1; no cross-wave dependency) |
-| Version | 2.29 |
-| Date | 2026-08-13 (revision 2.4: 2026-08-21; revision 2.5: 2026-08-21; revision 2.6: 2026-08-21; revision 2.7: 2026-08-21; revision 2.8: 2026-08-25; revision 2.9: 2026-08-25; revision 2.10: 2026-08-26; revision 2.11: 2026-08-26; revision 2.12: 2026-08-26; revision 2.13: 2026-08-26; revision 2.14: 2026-08-26; revision 2.15: 2026-09-09; revision 2.16: 2026-09-09; revision 2.17: 2026-09-09; revision 2.18: 2026-09-09; revision 2.19: 2026-09-23; revision 2.20: 2026-09-29; revision 2.21: 2026-09-29; revision 2.22: 2026-09-29; revision 2.23: 2026-10-03; revision 2.24: 2026-10-03; revision 2.25: 2026-10-03; revision 2.26: 2026-10-03; revision 2.27: 2026-10-06; revision 2.28: 2026-10-06; revision 2.29: 2026-10-15) |
+| Version | 2.31 |
+| Date | 2026-08-13 (revision 2.4: 2026-08-21; revision 2.5: 2026-08-21; revision 2.6: 2026-08-21; revision 2.7: 2026-08-21; revision 2.8: 2026-08-25; revision 2.9: 2026-08-25; revision 2.10: 2026-08-26; revision 2.11: 2026-08-26; revision 2.12: 2026-08-26; revision 2.13: 2026-08-26; revision 2.14: 2026-08-26; revision 2.15: 2026-09-09; revision 2.16: 2026-09-09; revision 2.17: 2026-09-09; revision 2.18: 2026-09-09; revision 2.19: 2026-09-23; revision 2.20: 2026-09-29; revision 2.21: 2026-09-29; revision 2.22: 2026-09-29; revision 2.23: 2026-10-03; revision 2.24: 2026-10-03; revision 2.25: 2026-10-03; revision 2.26: 2026-10-03; revision 2.27: 2026-10-06; revision 2.28: 2026-10-06; revision 2.29: 2026-10-15; revision 2.30: 2026-10-16; revision 2.31: 2026-10-21) |
 | Status | Approved for implementation |
 | Audience | Core Org & Membership engineering (I-10 caller, §8), Catalog / Admin Config Service team (department-validity provider, §6), SRE |
 | Owner database | RDS PostgreSQL `group_mapping` |
@@ -52,6 +52,7 @@
 | 2.28 | 2026-10-06 | **Production hardening — catalog consumer, audit client, enum safety, alert precision; no route, table, or schema changed.** (1) **Catalog consumer (§3.3.3, §7.1, §12):** `CatalogOptions` now takes `(visibilityTimeout, logger, metrics)` so the catalog queue's VisibilityTimeout is set independently (`CATALOG_SQS_VISIBILITY_TIMEOUT`, defaults to `SQS_VISIBILITY_TIMEOUT`); `catalogDLQObserveReceiveCount` raised 3→4 to eliminate double-count on delivery 5; `catalogDrainTimeout` lowered 15s→12s to restore the shutdown margin; `catalogDeadLetterHandler` added — logs + counts `dead_lettered_messages_total{reason="retries_exhausted"}` on the 5th delivery, returns an error for SQS redrive; `NewCatalogConsumer` takes a `tracer` arg and opens a span per message. (2) **AL-5 audit hardening (§7.5, §18):** `auditGroupMappingWrite` adds a cap-50 goroutine semaphore (`auditWorkerCap`), a UUID guard on `actorID` (non-UUID identities rejected before AL-5 call), and synchronous W3C traceparent/x-request-id header capture (`propHeaders http.Header`) so the AL-5 span joins the caller's trace even after the handler span ends. `WriteGroupMappingEntry` gains `propHeaders http.Header` as a new parameter; the response defer drains the body before close; 204 treated as success; Idempotency-Key uses `UnixNano` (not millis). (3) **Enum safety (§4.1, §14):** `AllDeptRoles()` and `AllTenantRoles()` added to domain — the authoritative slice `Valid()` and the exhaustive-set tests are both keyed on. `TestDeptRole_ExhaustiveSet` and `TestTenantRole_ExhaustiveSet` now iterate `AllDeptRoles()`/`AllTenantRoles()` rather than a hardcoded map count, so adding a new constant without updating the function fails the test. (4) **Config hardening (§12):** new `CATALOG_SQS_VISIBILITY_TIMEOUT` (defaults to `SQS_VISIBILITY_TIMEOUT`; validated ≥1s/≤12h); URL prefix validation on `CATALOG_SERVICE_BASE_URL`, `CATALOG_SQS_QUEUE_URL`, `AUDIT_LOG_BASE_URL` (must start with `https://` or `http://`); double-error fix when `SQS_VISIBILITY_TIMEOUT` is malformed. (5) **Deployment/alerting (§11.6, §13):** `terminationGracePeriodSeconds` raised 80→90 (8s margin above 82s worst-case); `GroupMappingDLQForwardFailing` scoped to `queue="tenant-lifecycle-groupmap-q"` only — the catalog consumer's intentional error return must not fire this alert; two new alerts `GroupMappingAuditWriteFailing` (warning, sustained audit write failures) and `GroupMappingCatalogInvalidationFailing` (warning, >50% invalidation error rate). (6) **CI (§13.5):** `validate-chart.yml` gains `packages: read` + `docker/login-action` + `make schema-validate` step — **GM-Q7 is now resolved** (schema drift is caught in CI, not just locally). |
 | 2.27 | 2026-10-06 | **Compatibility and audit-log integration (COMPAT-024 + GM-OMA-12 fix); no route, table, or schema changed.** (1) **AsyncAPI (§7.3):** `producer-lifecycle-status` for `TenantMembershipsPurged` corrected from `unknown` to `active` after cross-verification against `iam-org-membership/api/asyncapi.yaml` (COMPAT-024). (2) **Catalog consumer (§7.1, §6.3):** `CatalogConsumer` (`internal/adapter/inbound/consumer/catalog_consumer.go`) added — an optional second SQS consumer that receives `DepartmentCatalogChanged` from `catalog-groupmap-q` (iam-catalog-admin, SNS fan-out) and calls `cache.InvalidateDepartments` to drop the `gm:departments` key, so GM-4 validates against fresh catalog data instead of a stale up-to-600s entry (GM-OMA-12). No inbox dedup, no DLQ routing — invalidation is idempotent. Started only when `CATALOG_SQS_QUEUE_URL` is set. `port/cache.go` gained `InvalidateDepartments(ctx) error`, implemented by `valkey.Cache`. Two new Tier 3 metrics: `iam_group_mapping_catalog_invalidations_total{result}` (pre-initialized at 0) and `iam_group_mapping_audit_write_failures_total{entry_type}` (pre-initialized at 0 for each of the three entry types), bringing the Tier 3 total to 12. (3) **AL-5 audit integration (§7.5, §18):** new `port.AuditLogClient` interface (`WriteGroupMappingEntry`) and `internal/adapter/outbound/auditlog/Client` — a best-effort, mTLS HTTP adapter calling AL-5 (`POST /api/v1/internal/audit-entries`). GM-2, GM-4, and GM-5 PUT handlers fire a detached goroutine (cap-50 semaphore; drops and logs on overflow) after the HTTP 200 is sent, with a 5s timeout, UUIDv5 Idempotency-Key, W3C traceparent/x-request-id propagation captured synchronously before the span ends, and a UUID-guard on `actorID`. Optional: `auditClient` is nil when `AUDIT_LOG_BASE_URL` is unset. Three entry types registered in the audit-log taxonomy (`config.group_mapping.{department_roles,departments,tenant_roles}.changed`). |
 | 2.30 | 2026-10-16 | **Library upgrades and RFC 9457 error-response adoption; no route, event, table, or invariant changed.** (1) **Library bumps (§3.1, §3.3.1, §11.2):** `platform-gincommon` v1.6.0 → v2.0.0 (major — adds RFC 9457 Problem Details error serialization and `platform_unclassified_errors_total{transport}` metric); `platform-pgcommon/v2` v2.0.1 → v2.0.2 (patch; no API change). (2) **RFC 9457 error responses (§5.1, §5.5, §17):** all HTTP error responses now use `Content-Type: application/problem+json` with shape `{type, title, status, detail, traceId, errorCode, tenantId, timestamp}`. The old `gincommon.ErrorResponse` structure (`error`, `status`, `trace_id`, `request_id`) is removed platform-wide. Services use `gincommon.AbortWithProblem` with typed `problem.*Error` exceptions; error serialization is owned entirely by `platform-gincommon/v2`. §17's example envelope is updated to the RFC 9457 shape; `errors.go` annotation and §5.1/§5.5 convention references updated accordingly. (3) **New metric (§11.2):** `platform_unclassified_errors_total{transport}` added to the platform-gincommon library-owned metric list — counts errors that fall outside all classified categories, by transport layer (HTTP in this service). |
+| 2.31 | 2026-10-21 | **RFC 9457 adoption finished — business errorCodes; no route, event, table, or invariant changed.** (1) **Errors (§5.5, §17):** each domain code is registered once with `problem.MustType("iam-group-mapping", …)` (`errors.go` `domainTypes`): fixed status, `errorCode` = the domain code in UPPER_SNAKE (`MAPPING_CONFLICT`, `INVALID_ROLE`, …), type URI `…/iam-group-mapping/{name}`, and the domain message as `detail`. Previously a hand-written status switch sent the platform's generic code (`CONFLICT`, `BAD_REQUEST`, …) with the domain code as `detail`. Cross-cutting errors keep the platform types (`UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `METHOD_NOT_ALLOWED`, `UNSUPPORTED_MEDIA_TYPE`, `INTERNAL_ERROR`). (2) **Request binding (§5.5, §10.3):** every body binds through `gincommon.ShouldBindJSON`: a malformed/empty body or a failed `binding:` tag is `400 VALIDATION_FAILED` (with `validationErrors`), and a body over the 1 MiB cap is `413 PAYLOAD_TOO_LARGE` (previously `400 invalid_request`). (3) **Swagger:** `ProblemResponse` is now an alias of `problem.Problem`. (4) **AL-5 client (§18.3):** a permanent rejection is described from the callee's problem body via `problem.FromResponse` (`errorCode` + `detail`). |
 
 ---
 
@@ -188,7 +189,7 @@ group-mapping-jit-config/
 │       │   │   │                             InternalHandler() (INTERNAL_HTTP_PORT: GM-I1 only); RBAC, requireOwnTenant
 │       │   │   │                             (GM-D9), docs-surface gating
 │       │   │   ├── handlers.go            # shared handlers struct (auditClient + auditSem cap-50 semaphore), parseTenantID helper
-│       │   │   ├── errors.go              # respondError — gincommon.AbortWithProblem / problem.*Error (RFC 9457, §17)
+│       │   │   ├── errors.go              # domainTypes (problem.MustType) + respondDomainError — gincommon.AbortWithProblem (RFC 9457, §17)
 │       │   │   ├── dto.go                 # wire DTOs (DeptRoleMappingDTO, DeptMappingDTO, ...)
 │       │   │   ├── handler_dept_roles.go      # GM-1/GM-2
 │       │   │   ├── handler_dept_mappings.go   # GM-3/GM-4
@@ -735,17 +736,18 @@ Standard semantics across all endpoints (shared with every sibling service via R
 | Code | Meaning | Representative triggers in this service |
 |---|---|---|
 | 200 | OK | Every successful GM-1/3/6 read and GM-I1 resolution call |
-| 400 | Bad request | Malformed body; GM-5's `role_code='member'` (`invalid_role`); a request body over the 1 MiB cap (`maxBodySize` wraps POST/PUT/PATCH bodies in `http.MaxBytesReader`, which surfaces as a bind error — the same `400` path as any other malformed body, not a `413`) |
+| 400 | Bad request | Malformed/empty body or a failed `binding:` tag (`VALIDATION_FAILED`, `gincommon.ShouldBindJSON`); a malformed `:id` or an invalid field value (`INVALID_REQUEST`); GM-5's `role_code='member'` (`INVALID_ROLE`) |
+| 413 | Payload too large | A request body over the 1 MiB cap (`maxBodySize` wraps POST/PUT/PATCH bodies in `http.MaxBytesReader`; `gincommon.ShouldBindJSON` maps the `*http.MaxBytesError` to `PAYLOAD_TOO_LARGE`, revision 2.31) |
 | 401 | Unauthorized | GM-1..GM-6: no `RequestContext` resolvable (gateway didn't set `x-user-id`/`x-tenant-id`, or `gincommon.ProtectedMiddlewares`'s own `RequireAuth` already rejected the request before this service's checks even run), **or** (GM-D9) `x-tenant-id` is not a valid UUID — treated as a gateway misconfiguration, denied rather than guessed at, not a `403` |
-| 403 | Forbidden | GM-1..GM-6: caller lacks `tenant_admin`/`tenant_owner`, **or** (GM-D9) `rc.TenantID` does not equal the `:id` path parameter — `requireOwnTenant` rejects the mismatch before RLS ever binds a GUC, returning the identical `403 forbidden` a role failure would, so the response never discloses which check failed |
-| 404 | Not found | An unknown route (`not_found`, `engine.NoRoute`) |
-| 405 | Method not allowed | Any registered path called with an unsupported HTTP verb (e.g. `DELETE` on `/department-roles`) — `engine.HandleMethodNotAllowed = true` with an `engine.NoMethod` handler writing the standard envelope (`method_not_allowed`) |
-| 409 | Conflict | GM-2/GM-4/GM-5: a concurrent reconcile for the same tenant+table held the advisory lock past `lock_timeout`, or a residual `23505` / retry-exhausted deadlock or serialization failure (`mapping_conflict`, §9.1) |
-| 415 | Unsupported media type | GM-2/GM-4/GM-5/GM-I1: a POST/PUT/PATCH request with a non-empty body whose `Content-Type` isn't `application/json` (`unsupported_media_type`) — `ShouldBindJSON` alone never checks `Content-Type`, so this is enforced by a dedicated `requireJSONContentType` middleware |
-| 422 | Unprocessable | GM-4's `department_not_in_catalog` |
-| 499 | Client closed request | The caller canceled the request (`client_closed_request`, `respondDomainError`) — logged at debug, no 500 and no error span |
-| 500 | Internal server error | An unclassified failure falls through to `internal_server_error` (§17), logged with its cause and recorded on the span |
-| 503 | Unavailable | `catalog_service_unavailable` (GM-4 only: the Catalog Service is unreachable and no cached validity answer was available, §9.3); `db_unavailable` (Postgres connectivity/resource failure or closed pool, §3.3.2); `request_timeout` (`statement_timeout` cancellation or an expired request deadline); and `/readyz` when Postgres fails (§11.4) |
+| 403 | Forbidden | GM-1..GM-6: caller lacks `tenant_admin`/`tenant_owner`, **or** (GM-D9) `rc.TenantID` does not equal the `:id` path parameter — `requireOwnTenant` rejects the mismatch before RLS ever binds a GUC, returning the identical `403 FORBIDDEN` a role failure would, so the response never discloses which check failed |
+| 404 | Not found | An unknown route (`NOT_FOUND`, `engine.NoRoute`) |
+| 405 | Method not allowed | Any registered path called with an unsupported HTTP verb (e.g. `DELETE` on `/department-roles`) — `engine.HandleMethodNotAllowed = true` with an `engine.NoMethod` handler writing the standard envelope (`METHOD_NOT_ALLOWED`) |
+| 409 | Conflict | GM-2/GM-4/GM-5: a concurrent reconcile for the same tenant+table held the advisory lock past `lock_timeout`, or a residual `23505` / retry-exhausted deadlock or serialization failure (`MAPPING_CONFLICT`, §9.1) |
+| 415 | Unsupported media type | GM-2/GM-4/GM-5/GM-I1: a POST/PUT/PATCH request with a non-empty body whose `Content-Type` isn't `application/json` (`UNSUPPORTED_MEDIA_TYPE`) — `ShouldBindJSON` alone never checks `Content-Type`, so this is enforced by a dedicated `requireJSONContentType` middleware |
+| 422 | Unprocessable | GM-4's `DEPARTMENT_NOT_IN_CATALOG` |
+| 499 | Client closed request | The caller canceled the request (`CLIENT_CLOSED_REQUEST`, `respondDomainError`) — logged at debug, no 500 and no error span |
+| 500 | Internal server error | An unclassified failure falls through to `INTERNAL_ERROR` (§17), logged with its cause and recorded on the span |
+| 503 | Unavailable | `CATALOG_SERVICE_UNAVAILABLE` (GM-4 only: the Catalog Service is unreachable and no cached validity answer was available, §9.3); `DB_UNAVAILABLE` (Postgres connectivity/resource failure or closed pool, §3.3.2); `REQUEST_TIMEOUT` (`statement_timeout` cancellation or an expired request deadline); and `/readyz` when Postgres fails (§11.4) |
 
 ---
 
@@ -1523,37 +1525,49 @@ Decisions already made are tracked in **§22** as **GM-D1** through **GM-D8** an
 
 ## 17. Appendix — Error Taxonomy
 
-Every error response from this service uses the RFC 9457 Problem Details shape (`Content-Type: application/problem+json`), adopted platform-wide with `platform-gincommon` v2.0.0 — including `404` for an unknown route and `405` for a wrong verb on a known path (`engine.NoRoute`/`engine.NoMethod`, `router.go`; revision 2.21 — previously Gin's plain-text defaults, the one documented exception). The envelope carries only the code: domain messages (which department IDs, which duplicate) are deliberately not returned, and unclassified 500s are logged with their cause and `traceId` instead. Error responses are owned by `platform-gincommon/v2`; services use `gincommon.AbortWithProblem` with typed `problem.*Error` exceptions. The old `gincommon.ErrorResponse` structure (`error`, `status`, `trace_id`, `request_id`) is removed.
+Every error response from this service is an RFC 9457 problem (`Content-Type: application/problem+json`) written by `platform-gincommon/v2` (`gincommon.AbortWithProblem`) — including `404` for an unknown route and `405` for a wrong verb on a known path (`engine.NoRoute`/`engine.NoMethod`, `router.go`). The service defines no error model, DTO, middleware or serializer of its own. Each business code is registered once with `problem.MustType("iam-group-mapping", name, title, status, CODE)` in `errors.go` (`domainTypes`, keyed by the `domain.ErrCode*` constant): the status is fixed per code, the `errorCode` a client branches on is the domain code in UPPER_SNAKE, the type URI is `{base}/iam-group-mapping/{name}`, and `detail` is the `domain.Error`'s own message (a sentence the service wrote — never infrastructure error text, which stays in `Cause` and the logs). Cross-cutting errors use the platform types (`problem.New*Error`, `problem.Type*`). Unclassified failures are a `500 INTERNAL_ERROR` with no `detail`, logged with their cause and `traceId` (revision 2.31; before it, every code was sent as the platform's generic `errorCode` with the domain code in `detail`).
 
 ```jsonc
 {
-  "type": "https://errors.bcbpsolutions.com/iam/invalid-role",
+  "type": "https://errors.company.com/iam-group-mapping/invalid-role",
   "title": "Invalid Role",
   "status": 400,
-  "detail": "role_code 'member' is not assignable via a group mapping",
+  "detail": "role_code \"member\" cannot be assigned via a group mapping",
+  "instance": "/api/v1/tenants/3fa85f64-5717-4562-b3fc-2c963f66afa6/group-mappings/tenant-roles",
   "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
-  "errorCode": "invalid_role",
+  "errorCode": "INVALID_ROLE",
   "tenantId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
-  "timestamp": "2026-10-16T10:00:00Z"
+  "timestamp": "2026-10-21T10:00:00Z"
 }
 ```
 
-| `code` | HTTP | Meaning |
+**Business codes** (`domain.ErrCode*` → `problem.MustType`, domain `iam-group-mapping`):
+
+| `errorCode` | HTTP | Meaning |
 |---|---|---|
-| `invalid_role` | 400 | GM-5 request contains `role_code = 'member'`, never assignable via a group mapping (P29-5/GTRM-6, DB-backstopped by `chk_gtrm_no_member`). |
-| `invalid_request` | 400 | Malformed request body — e.g. GM-I1's `groups[]` missing, not an array, or over 1000 entries; a PUT body whose `mappings` key is missing, misspelled, `null`, or over 500 entries; a case-insensitive duplicate group name; or a mapping entry missing `keycloak_group_name`. |
-| `mapping_conflict` | 409 | A concurrent write to the same tenant+table: `lock_timeout` expired waiting for another reconcile's advisory lock (`55P03`, in `lockTenantTable` only), or a residual `23505 unique_violation` (§9.1). Safe to retry (revision 2.20). A `55P03` anywhere else — e.g. a read stuck behind a migration's DDL lock — is `db_unavailable` (revision 2.21). |
-| `role_assignment_forbidden` | 403 | GM-5 by a caller without `tenant_owner` that adds, changes, or removes a `tenant_owner` mapping (§10, revision 2.21). |
-| `not_found` / `method_not_allowed` | 404 / 405 | Unknown route / wrong verb on a known path. |
-| `unauthorized` | 401 | No `RequestContext` resolvable, or (GM-D9) `x-tenant-id` is not a valid UUID — a gateway misconfiguration, not a caller error. |
-| `forbidden` | 403 | Caller lacks `tenant_admin`/`tenant_owner`, **or** (GM-D9) `rc.TenantID` doesn't equal the `:id` path parameter — both return the identical code/status so a caller cannot distinguish which check failed. |
-| `unsupported_media_type` | 415 | A POST/PUT/PATCH request with a non-empty body whose `Content-Type` isn't `application/json`. |
-| `department_not_in_catalog` | 422 | GM-4 write references a `department_id` not found (or not active) in `gm:departments` at write time (GDM-2/GM-D3). |
-| `optimistic_lock_conflict` | — | **Not applicable to this service** (§9.1, §11.2) — included here only to state the absence explicitly. |
-| `catalog_service_unavailable` | 503 | GM-4 write rejected because the live department-validity check (§6) could not reach the Catalog Service and no cached validity answer was available. |
-| `db_unavailable` | 503 | A Postgres connectivity/resource failure — classified by `wrapConnErr` (`tenanttx.go`) entirely through pgcommon's helpers: `IsConnectionException`/`IsInsufficientResources` (class 08/53), `IsOperatorIntervention`/`IsSystemError` (class 57/58; `query_canceled` is `request_timeout` instead), `IsLockNotAvailable` outside the reconcile lock (e.g. a read stuck behind a migration's DDL lock), or `IsPoolClosed` — so no handler ever inspects a raw driver error. |
-| `request_timeout` | 503 | A `statement_timeout` cancellation (`57014`) or the request's own deadline expiring — a slow request, distinguishable from an outage in monitoring (revision 2.22; previously an unexplained 500). |
-| `internal_server_error` | 500 | Unhandled failure — a DB error mid-transaction on a reconcile, or mid-cascade on the tenant-offboarding consumer. |
+| `INVALID_ROLE` | 400 | GM-5 request contains `role_code = 'member'`, never assignable via a group mapping (P29-5/GTRM-6, DB-backstopped by `chk_gtrm_no_member`). |
+| `INVALID_REQUEST` | 400 | A well-formed body or path with an invalid value — a malformed `:id` tenant UUID, an unknown `role_code`/`dept_role`, a non-UUID `department_id`, an empty/over-long/null-byte `keycloak_group_name`, or a case-insensitive duplicate group name. |
+| `ROLE_ASSIGNMENT_FORBIDDEN` | 403 | GM-5 by a caller without `tenant_owner` that adds, changes, or removes a `tenant_owner` mapping (§10, revision 2.21). |
+| `MAPPING_CONFLICT` | 409 | A concurrent write to the same tenant+table: `lock_timeout` expired waiting for another reconcile's advisory lock (`55P03`, in `lockTenantTable` only), or a residual `23505 unique_violation` / retry-exhausted deadlock or serialization failure (§9.1). Safe to retry (revision 2.20). A `55P03` anywhere else — e.g. a read stuck behind a migration's DDL lock — is `DB_UNAVAILABLE` (revision 2.21). |
+| `DEPARTMENT_NOT_IN_CATALOG` | 422 | GM-4 write references a `department_id` not found (or not active) in `gm:departments` at write time (GDM-2/GM-D3); `detail` lists the offending IDs. |
+| `CATALOG_SERVICE_UNAVAILABLE` | 503 | GM-4 write rejected because the live department-validity check (§6) could not reach the Catalog Service and no cached validity answer was available. |
+| `DB_UNAVAILABLE` | 503 | A Postgres connectivity/resource failure — classified by `wrapConnErr` (`tenanttx.go`) entirely through pgcommon's helpers: `IsConnectionException`/`IsInsufficientResources` (class 08/53), `IsOperatorIntervention`/`IsSystemError` (class 57/58; `query_canceled` is `REQUEST_TIMEOUT` instead), `IsLockNotAvailable` outside the reconcile lock (e.g. a read stuck behind a migration's DDL lock), or `IsPoolClosed` — so no handler ever inspects a raw driver error. |
+| `REQUEST_TIMEOUT` | 503 | A `statement_timeout` cancellation (`57014`) or the request's own deadline expiring — a slow request, distinguishable from an outage in monitoring (revision 2.22; previously an unexplained 500). |
+| `CLIENT_CLOSED_REQUEST` | 499 | The caller canceled the request (`context.Canceled`) — not a server failure, kept out of the 5xx SLOs. |
+
+**Platform codes** (`platform-gincommon/v2` types, domain `platform`):
+
+| `errorCode` | HTTP | Meaning |
+|---|---|---|
+| `VALIDATION_FAILED` | 400 | `gincommon.ShouldBindJSON` rejected the body: empty or malformed JSON, or a failed `binding:` tag — GM-I1's `groups[]` missing or over 1000 entries, a PUT body whose `mappings` key is missing, misspelled, `null`, or over 500 entries, or a mapping entry missing `keycloak_group_name`/`role_code`/`department_id`. Field failures are listed in `validationErrors`. |
+| `UNAUTHORIZED` | 401 | No `RequestContext` resolvable, or (GM-D9) `x-tenant-id` is not a valid UUID — a gateway misconfiguration, not a caller error; also a missing/wrong docs bearer token in production. |
+| `FORBIDDEN` | 403 | Caller lacks `tenant_admin`/`tenant_owner`, **or** (GM-D9) `rc.TenantID` doesn't equal the `:id` path parameter — both return the identical code/status so a caller cannot distinguish which check failed. |
+| `NOT_FOUND` / `METHOD_NOT_ALLOWED` | 404 / 405 | Unknown route / wrong verb on a known path. |
+| `PAYLOAD_TOO_LARGE` | 413 | A request body over the 1 MiB cap (`maxBodySize`). |
+| `UNSUPPORTED_MEDIA_TYPE` | 415 | A POST/PUT/PATCH request with a non-empty body whose `Content-Type` isn't `application/json`. |
+| `INTERNAL_ERROR` | 500 | Unhandled failure — a DB error mid-transaction on a reconcile, or mid-cascade on the tenant-offboarding consumer. No `detail`. |
+
+`optimistic_lock_conflict` is **not applicable to this service** (§9.1, §11.2) — stated here only to make the absence explicit.
 
 No error code in this table has drifted from what §5 (API Contract), §8 (Key Request Flows), and §9 (Failure Handling) already state.
 

@@ -19,7 +19,8 @@ import (
 
 // authErrorBody is the standard error envelope shape.
 type authErrorBody struct {
-	Detail string `json:"detail"`
+	Detail    string `json:"detail"`
+	ErrorCode string `json:"errorCode"`
 }
 
 func decodeAuthError(t *testing.T, rec *httptest.ResponseRecorder) authErrorBody {
@@ -115,7 +116,7 @@ func TestAuthentication_ForgedRoles_NoTenantID_Returns401(t *testing.T) {
 // ── Authorization ─────────────────────────────────────────────────────────────
 
 // TestAuthorization_ForbiddenErrorCode verifies that the requireRoles
-// middleware returns error="forbidden" (not "internal_server_error") on 403.
+// middleware returns errorCode FORBIDDEN (not INTERNAL_ERROR) on 403.
 func TestAuthorization_ForbiddenErrorCode(t *testing.T) {
 	t.Parallel()
 	handler := newTestRouter(t, &fakeService{})
@@ -127,8 +128,8 @@ func TestAuthorization_ForbiddenErrorCode(t *testing.T) {
 		t.Fatalf("expected 403, got %d", rec.Code)
 	}
 	e := decodeAuthError(t, rec)
-	if e.Detail != "forbidden" {
-		t.Errorf("expected error='forbidden', got %q", e.Detail)
+	if e.ErrorCode != "FORBIDDEN" {
+		t.Errorf("expected errorCode=FORBIDDEN, got %q", e.ErrorCode)
 	}
 }
 
