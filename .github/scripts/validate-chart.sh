@@ -89,7 +89,7 @@ for path in sys.argv[1:]:
     for rule in np["spec"]["ingress"]:
         rports = sorted(p["port"] for p in rule.get("ports", []))
         frm = rule.get("from", [])
-        gateway = any("envoy-gateway-system" in str(f.get("namespaceSelector", "")) for f in frm)
+        gateway = any((f.get("namespaceSelector") or {}).get("matchLabels", {}).get("kubernetes.io/metadata.name") == "gateway" for f in frm)
         caller = any("iam-org-membership" in str(f) for f in frm)
         if gateway:
             assert rports == [HTTP], (path, "gateway rule must allow only the http port", rports)
@@ -349,7 +349,7 @@ expect_fail "strictProduction: no ServiceMonitor selector labels" \
 # /api/* rule with no "from", and the PeerAuthentication http port at
 # httpPortMode — asserted in the mesh block above; STRICT must render too.
 render "${PROD_VALUES[@]}" --set mesh.peerAuthentication.httpPortMode=STRICT \
-  --set-json 'mesh.authorizationPolicy.gatewayPrincipals=["cluster.local/ns/envoy-gateway-system/sa/envoy-default-gateway"]' >/dev/null
+  --set-json 'mesh.authorizationPolicy.gatewayPrincipals=["cluster.local/ns/gateway/sa/envoy-default-gateway"]' >/dev/null
 echo "ok: strictProduction with gatewayPrincipals + STRICT http port renders"
 
 echo "── Grafana dashboard copies"

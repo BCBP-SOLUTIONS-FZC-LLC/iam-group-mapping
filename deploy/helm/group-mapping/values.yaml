@@ -436,7 +436,7 @@ readinessProbe:
 networkPolicy:
   enabled: true
   ingressControllerNamespaceSelector:
-    kubernetes.io/metadata.name: envoy-gateway-system
+    kubernetes.io/metadata.name: gateway
   ingressControllerPodSelector: {}
   # internalCallers — NetworkPolicyPeer entries (podSelector and/or
   # namespaceSelector, same shape as a NetworkPolicy "from" item) allowed to
@@ -493,7 +493,7 @@ networkPolicy:
   metricsIngress:
     enabled: true
     namespaceSelector:
-      kubernetes.io/metadata.name: monitoring
+      kubernetes.io/metadata.name: observability
     podSelector:
       app.kubernetes.io/name: prometheus
   additionalIngressRules: []
@@ -572,7 +572,7 @@ mesh:
     # relying on the gateway's JWT validation (ingress.gateway.jwt) and the
     # NetworkPolicy gateway-namespace rule. Set it only when the gateway IS
     # injected (then it sends mTLS and httpPortMode may be STRICT):
-    #   - cluster.local/ns/envoy-gateway-system/sa/envoy-default-gateway
+    #   - cluster.local/ns/gateway/sa/envoy-default-gateway
     gatewayPrincipals: []
     additionalRules: []
   peerAuthentication:

@@ -33,10 +33,10 @@ mesh:
 
 networkPolicy:
   ingressControllerNamespaceSelector:
-    kubernetes.io/metadata.name: envoy-gateway-system
+    kubernetes.io/metadata.name: gateway
   metricsIngress:
     namespaceSelector:
-      kubernetes.io/metadata.name: monitoring
+      kubernetes.io/metadata.name: observability
     podSelector:
       app.kubernetes.io/name: prometheus
   internalCallers:
@@ -78,7 +78,7 @@ ingress:
           pathType: PathPrefix
   gateway:
     name: ci-gateway
-    namespace: gateways
+    namespace: gateway
     jwt:
       providers:
         - name: keycloak
