@@ -60,6 +60,9 @@ everything to date lives here under `[Unreleased]`.
   `iam-org-membership` and `iam-audit-log`.
 
 ### Changed
+- **platform-gincommon/v2 v2.0.0 → v2.1.0:** additive minor release (RFC 9457
+  extension members); no new dependencies, no API change consumed, and the new
+  extension API is not adopted. `go.sum` updated.
 - **RFC 9457 Problem Details adoption:** All HTTP error responses now use `Content-Type: application/problem+json` with the RFC 9457 shape (`type`, `title`, `status`, `detail`, `traceId`, `errorCode`, `tenantId`, `timestamp`). The legacy `gincommon.ErrorResponse` struct (`{"error","status","trace_id","request_id"}`) is removed. Error responses are now owned and serialized entirely by `platform-gincommon/v2`. Domain error codes are preserved in the `detail` field; 500 internal errors correctly hide their cause. `asyncapi_catalog.go` and the docs auth handler migrated to `gincommon.AbortWithProblem`.
 - **platform-gincommon upgraded to v2.0.0:** Module path changed from `github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon` to `github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2`. Import paths updated across all 10 production and test files that imported `pkg/gincommon` or `pkg/logger`.
 - **platform-pgcommon/v2 upgraded v2.0.1 → v2.0.2:** Patch update; no API changes required.
