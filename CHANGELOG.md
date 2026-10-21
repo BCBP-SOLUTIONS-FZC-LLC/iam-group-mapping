@@ -14,6 +14,7 @@ This service has never been deployed and no version has ever been tagged —
 everything to date lives here under `[Unreleased]`.
 
 ### Changed
+- **deploy: platform namespace names gateway / observability (2026-10-22):** Helm NetworkPolicy ingress selector `envoy-gateway-system` → `gateway` (Envoy Gateway data plane) and metrics-ingress selector `monitoring` → `observability` (Prometheus), matching the platform namespace list (AWS dev environment HLD). CI values renamed too (HTTPRoute parent namespace, gateway principal `cluster.local/ns/gateway/sa/envoy-default-gateway` — ServiceAccount name to be confirmed by the platform owner), `validate-chart.sh`'s gateway-rule check matches the `gateway` namespace exactly, and `prometheus-adapter-rule.yaml` → `observability`.
 - **RFC 9457 business errorCodes (LLD rev 2.31, §5.5/§17):** every domain
   error code is registered once with `problem.MustType("iam-group-mapping", …)`
   (`internal/adapter/inbound/http/errors.go`, `domainTypes`) and rendered by

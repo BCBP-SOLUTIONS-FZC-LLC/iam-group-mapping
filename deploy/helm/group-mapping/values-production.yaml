@@ -136,8 +136,8 @@ ingress:
 
 networkPolicy:
   enabled: true
-  # Where the Envoy PROXY pods run (Envoy Gateway: envoy-gateway-system by
-  # default, whatever namespace the Gateway resource is in) — the only peer
+  # Where the Envoy PROXY pods run (Envoy Gateway: the platform `gateway`
+  # namespace, where the Gateway resource lives) — the only peer
   # admitted on the public port.
   ingressControllerNamespaceSelector:
     kubernetes.io/metadata.name: REPLACE_ME_GATEWAY_PROXY_NAMESPACE
@@ -146,7 +146,7 @@ networkPolicy:
   # platform_http_requests_total, and the release is uninstalled.
   metricsIngress:
     namespaceSelector:
-      kubernetes.io/metadata.name: REPLACE_ME_PROMETHEUS_NAMESPACE      # e.g. monitoring
+      kubernetes.io/metadata.name: REPLACE_ME_PROMETHEUS_NAMESPACE      # e.g. observability
     podSelector:
       app.kubernetes.io/name: REPLACE_ME_PROMETHEUS_POD_NAME_LABEL      # e.g. prometheus
   # GM-I1 callers (login-time group resolution) — admitted on the internal
@@ -218,7 +218,7 @@ mesh:
     # any source on the http port (gateway JWT + NetworkPolicy). If your
     # gateway IS injected, list its principal here and set
     # peerAuthentication.httpPortMode: STRICT:
-    #   - cluster.local/ns/envoy-gateway-system/sa/envoy-default-gateway
+    #   - cluster.local/ns/gateway/sa/envoy-default-gateway
     gatewayPrincipals: []
   peerAuthentication:
     enabled: true

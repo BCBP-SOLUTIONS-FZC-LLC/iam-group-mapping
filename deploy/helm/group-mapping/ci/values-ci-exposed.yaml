@@ -10,7 +10,7 @@ ingress:
   type: HTTPRoute
   gateway:
     name: ci-gateway
-    namespace: envoy-gateway-system
+    namespace: gateway
     sectionName: https
     jwt:
       providers:
@@ -40,7 +40,7 @@ mesh:
     internalCallerPrincipals:
       - cluster.local/ns/iam-org-membership/sa/org-membership
     gatewayPrincipals:
-      - cluster.local/ns/envoy-gateway-system/sa/envoy-default-gateway
+      - cluster.local/ns/gateway/sa/envoy-default-gateway
   peerAuthentication:
     enabled: true
     # The exposed render exercises the injected-gateway variant (principal
