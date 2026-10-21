@@ -83,6 +83,16 @@ LABEL org.opencontainers.image.title="group-mapping-jit-config" \
 WORKDIR /
 
 COPY --from=builder /out/group-mapping /group-mapping
+# Patched CA bundle over distroless's. The pinned distroless static-debian13
+# image (still the latest upstream, checked 2026-10-21) ships ca-certificates
+# 20250419; 20250419+deb13u1 (DSA-6572-1, Debian 12 equivalent DLA-4845-1)
+# removes two distrusted roots, Comodo "AAA Certificate Services" and
+# "emSign ECC Root CA - G3", and the Go binary trusts exactly this file for
+# every outbound TLS connection. The golang:1.26.10-bookworm builder already
+# ships ca-certificates 20250419~deb12u2 with both roots removed (verified:
+# 148 certs, vs distroless's 150). Drop this COPY and the .trivyignore entry
+# once distroless ships deb13u1.
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 
 USER nonroot:nonroot
 

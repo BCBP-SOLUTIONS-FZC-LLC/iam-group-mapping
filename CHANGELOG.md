@@ -14,6 +14,15 @@ This service has never been deployed and no version has ever been tagged —
 everything to date lives here under `[Unreleased]`.
 
 ### Fixed
+- **Runtime CA bundle (DSA-6572-1):** distroless static-debian13 (pinned digest
+  already the latest upstream) ships ca-certificates 20250419; 20250419+deb13u1
+  removes the distrusted Comodo "AAA Certificate Services" and "emSign ECC Root
+  CA - G3" roots. The runtime image now copies the bookworm builder's
+  20250419~deb12u2 bundle (148 certs, both roots absent) over distroless's
+  `/etc/ssl/certs/ca-certificates.crt`. New `.trivyignore` with
+  `DSA-6572-1 exp:2026-11-21` (Trivy still reads distroless's dpkg metadata),
+  and CI's Trivy steps now pass it explicitly; remove both once distroless
+  ships deb13u1. Same fix as `iam-delegation` `ed2f405`.
 - **Go 1.26.9 → 1.26.10 (GO-2026-6809, `crypto/x509`):** `go.mod` `go` directive
   and the digest-pinned builder image
   (`golang:1.26.10-bookworm@sha256:fe3da92a…dd51`) bumped; govulncheck flagged

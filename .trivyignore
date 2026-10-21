@@ -1,0 +1,20 @@
+# Trivy ignore list — advisories suppressed with documented rationale.
+# Remove an entry once the upstream fix is incorporated into the base image.
+#
+# Each entry must include:
+#   - the advisory ID
+#   - why it is suppressed
+#   - when to re-evaluate (rebuild the image + local trivy scan)
+
+# DSA-6572-1: ca-certificates 20250419 → 20250419+deb13u1 (removes the
+# distrusted Comodo "AAA Certificate Services" and "emSign ECC Root CA - G3"
+# roots). gcr.io/distroless/static-debian13:nonroot does not yet ship the
+# fixed package; the Dockerfile's pinned digest is already the latest
+# upstream (checked 2026-10-21). The exposure itself is closed: the Dockerfile
+# copies the bookworm builder's 20250419~deb12u2 bundle (same two roots
+# removed) over distroless's /etc/ssl/certs/ca-certificates.crt
+# (150 → 148 certs). Trivy still reports the finding only because it reads
+# distroless's dpkg status metadata. The expiry forces a re-check: remove this
+# entry and the COPY, and bump the runtime digest once distroless ships
+# deb13u1. Same fix as iam-delegation ed2f405.
+DSA-6572-1 exp:2026-11-21
