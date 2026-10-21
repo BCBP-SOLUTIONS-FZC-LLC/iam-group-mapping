@@ -1,10 +1,10 @@
 module github.com/bcbp/group-mapping-jit-config
 
-go 1.26.9
+go 1.26.10
 
 require (
 	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2 v2.1.0
-	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2 v2.0.0
+	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2 v2.1.0
 	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2 v2.0.2
 	github.com/gin-gonic/gin v1.12.0
 	github.com/google/uuid v1.6.0

@@ -135,7 +135,7 @@ Full design — request/write/event-consumer flows, RLS + GUC injection, cache s
 
 ### Shared library dependencies
 
-Real private `github.com/BCBP-SOLUTIONS-FZC-LLC` Go modules, pinned in `go.mod` with no `replace` directives: `platform-gincommon/v2` v2.0.0 (tenant identity/RBAC, the full HTTP observability bundle — panic recovery, request-id, OTel tracing, Prometheus `platform_http_*` metrics, structured request logging, the 15s request timeout (`Config.RequestTimeout`) — via `gincommon.ObservabilityMiddlewares`, tracing SDK bootstrap via `gincommon.InitTracingWithConfig`, the shared metrics registerer and collector constructors, and the shared Zap-backed logger via `pkg/logger.NewLogger`, threaded through every layer of this service, and RFC 9457 Problem Details error responses (`application/problem+json`)), `platform-pgcommon/v2` v2.0.2 (`ConfigFromEnv`/`NewPool` for DSN assembly and pool config, `RunInTx`/`RunInTxWithRetryOpts`/`WithGUCSet` — the only way any tenant-scoped query binds `app.tenant_id`, wrapped by `internal/adapter/outbound/postgres.withTenantTx` — per-query OTel spans via `Config.Tracer`, `platform_db_*` metrics via `pgmetrics.InitWithIdentity`, slow-query logging via `Config.Logger`, and `pkg/migrate.Runner` for this service's own embedded schema migration), `platform-events/v2` v2.1.0 (SQS consumer framework and DLQ forwarding — `pkg/events`, `WithDLQForwarding` for malformed bodies and last deliveries, the `DLQPublisher` that forwards permanent rejects, the `pkg/inbox` dedup ledger behind `processed_events`, `WithRetryBackoff` for exponential back-off on redelivery, plus `events.InitMetrics` for its own consume-side Prometheus metrics; no outbox usage — this service publishes zero events). `go mod download` needs read access to that private org (see the Dockerfile's `go_private_token` build secret; Dependabot is currently disabled, `.github/dependabot.yml.disabled`).
+Real private `github.com/BCBP-SOLUTIONS-FZC-LLC` Go modules, pinned in `go.mod` with no `replace` directives: `platform-gincommon/v2` v2.1.0 (tenant identity/RBAC, the full HTTP observability bundle — panic recovery, request-id, OTel tracing, Prometheus `platform_http_*` metrics, structured request logging, the 15s request timeout (`Config.RequestTimeout`) — via `gincommon.ObservabilityMiddlewares`, tracing SDK bootstrap via `gincommon.InitTracingWithConfig`, the shared metrics registerer and collector constructors, and the shared Zap-backed logger via `pkg/logger.NewLogger`, threaded through every layer of this service, and RFC 9457 Problem Details error responses (`application/problem+json`)), `platform-pgcommon/v2` v2.0.2 (`ConfigFromEnv`/`NewPool` for DSN assembly and pool config, `RunInTx`/`RunInTxWithRetryOpts`/`WithGUCSet` — the only way any tenant-scoped query binds `app.tenant_id`, wrapped by `internal/adapter/outbound/postgres.withTenantTx` — per-query OTel spans via `Config.Tracer`, `platform_db_*` metrics via `pgmetrics.InitWithIdentity`, slow-query logging via `Config.Logger`, and `pkg/migrate.Runner` for this service's own embedded schema migration), `platform-events/v2` v2.1.0 (SQS consumer framework and DLQ forwarding — `pkg/events`, `WithDLQForwarding` for malformed bodies and last deliveries, the `DLQPublisher` that forwards permanent rejects, the `pkg/inbox` dedup ledger behind `processed_events`, `WithRetryBackoff` for exponential back-off on redelivery, plus `events.InitMetrics` for its own consume-side Prometheus metrics; no outbox usage — this service publishes zero events). `go mod download` needs read access to that private org (see the Dockerfile's `go_private_token` build secret; Dependabot is currently disabled, `.github/dependabot.yml.disabled`).
 
 ## Integrating with other services
 
@@ -223,7 +223,7 @@ There is **no CronJob** in this service's Helm chart. The only periodic work —
 
 ### Prerequisites
 
-- Go 1.26.9+ (matches `go.mod`)
+- Go 1.26.10+ (matches `go.mod`)
 - Docker (required for Postgres/Valkey integration+RLS tests via `testcontainers-go`, and for the floci SQS emulator)
 - `golangci-lint`, `swag`, and `govulncheck` are managed as Go tools — no separate install needed
 
@@ -494,7 +494,7 @@ Every alert's `runbook_url` points at [`docs/observability/runbooks.md`](docs/ob
 
 Unlike a sibling service that ships a separate CronJob-dispatched binary, this repo produces exactly one image: `cmd/group-mapping` is both the `ENTRYPOINT` and the process running the HTTP server, the in-process SQS consumer, and the hourly `processed_events` cleanup goroutine — there is no second binary.
 
-Two-stage `Dockerfile`: `golang:1.26.9-bookworm` builder (base image pinned to a SHA digest), runtime is `gcr.io/distroless/static-debian13:nonroot` (no shell, non-root) — only the compiled binary is copied in. `EXPOSE 8080 8081 9090`.
+Two-stage `Dockerfile`: `golang:1.26.10-bookworm` builder (base image pinned to a SHA digest), runtime is `gcr.io/distroless/static-debian13:nonroot` (no shell, non-root) — only the compiled binary is copied in. `EXPOSE 8080 8081 9090`.
 
 ### Helm chart
 

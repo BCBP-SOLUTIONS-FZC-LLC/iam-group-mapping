@@ -39,6 +39,21 @@ everything to date lives here under `[Unreleased]`.
   snippet only for a non-problem response).
 
 ### Fixed
+- **Runtime CA bundle (DSA-6572-1):** distroless static-debian13 (pinned digest
+  already the latest upstream) ships ca-certificates 20250419; 20250419+deb13u1
+  removes the distrusted Comodo "AAA Certificate Services" and "emSign ECC Root
+  CA - G3" roots. The runtime image now copies the bookworm builder's
+  20250419~deb12u2 bundle (148 certs, both roots absent) over distroless's
+  `/etc/ssl/certs/ca-certificates.crt`. New `.trivyignore` with
+  `DSA-6572-1 exp:2026-11-21` (Trivy still reads distroless's dpkg metadata),
+  and CI's Trivy steps now pass it explicitly; remove both once distroless
+  ships deb13u1. Same fix as `iam-delegation` `ed2f405`.
+- **Go 1.26.9 → 1.26.10 (GO-2026-6809, `crypto/x509`):** `go.mod` `go` directive
+  and the digest-pinned builder image
+  (`golang:1.26.10-bookworm@sha256:fe3da92a…dd51`) bumped; govulncheck flagged
+  the stdlib vulnerability (fixed in go1.26.10) and failed CI's vulnerability
+  check, and Trivy flagged the same CVE in the built binary. `make vuln-check`:
+  0 reachable vulnerabilities. No module dependency changes.
 - **AL-5 audit contract (CRITICAL — GM-AL-GAP-001):** `auditlog.Client.auditRequest`
   was missing the `action` and `source_event_type` JSON fields required by
   `iam-audit-log`'s `BuildDirectWriteEntry`. Every AL-5 call from this service
@@ -70,6 +85,9 @@ everything to date lives here under `[Unreleased]`.
   `iam-org-membership` and `iam-audit-log`.
 
 ### Changed
+- **platform-gincommon/v2 v2.0.0 → v2.1.0:** additive minor release (RFC 9457
+  extension members); no new dependencies, no API change consumed, and the new
+  extension API is not adopted. `go.sum` updated.
 - **RFC 9457 Problem Details adoption:** All HTTP error responses now use `Content-Type: application/problem+json` with the RFC 9457 shape (`type`, `title`, `status`, `detail`, `traceId`, `errorCode`, `tenantId`, `timestamp`). The legacy `gincommon.ErrorResponse` struct (`{"error","status","trace_id","request_id"}`) is removed. Error responses are now owned and serialized entirely by `platform-gincommon/v2`. Domain error codes are preserved in the `detail` field; 500 internal errors correctly hide their cause. `asyncapi_catalog.go` and the docs auth handler migrated to `gincommon.AbortWithProblem`.
 - **platform-gincommon upgraded to v2.0.0:** Module path changed from `github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon` to `github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2`. Import paths updated across all 10 production and test files that imported `pkg/gincommon` or `pkg/logger`.
 - **platform-pgcommon/v2 upgraded v2.0.1 → v2.0.2:** Patch update; no API changes required.
