@@ -13,6 +13,7 @@ import (
 	ginSwagger "github.com/swaggo/gin-swagger"
 
 	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/problem"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
 
 	// Blank import for its init()-time swag.Register call, which is what
@@ -58,6 +59,19 @@ func apiSecurityHeaders(c *gin.Context) {
 	c.Next()
 }
 
+// errNoIdentity is the 401 for a request with no (or a malformed)
+// gateway-verified identity.
+func errNoIdentity() *problem.Error {
+	return problem.NewUnauthorizedError("A gateway-verified caller identity is required.")
+}
+
+// errForbidden is the 403 for both a missing role and another tenant's
+// path (GM-D9): one detail, so the response never discloses which check
+// failed.
+func errForbidden() *problem.Error {
+	return problem.NewForbiddenError("The caller may not perform this operation on this tenant.")
+}
+
 // requireRoles rejects the request with 403 unless the caller's real
 // gincommon RequestContext carries at least one of the given roles.
 // Must run after gincommon.ProtectedMiddlewares.
@@ -69,7 +83,7 @@ func requireRoles(roles ...string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		rc, ok := gincommon.RequestContext(c)
 		if !ok {
-			respondError(c, http.StatusUnauthorized, "unauthorized")
+			gincommon.AbortWithProblem(c, errNoIdentity())
 			return
 		}
 		for _, have := range rc.Roles {
@@ -78,7 +92,7 @@ func requireRoles(roles ...string) gin.HandlerFunc {
 				return
 			}
 		}
-		respondError(c, http.StatusForbidden, "forbidden")
+		gincommon.AbortWithProblem(c, errForbidden())
 	}
 }
 
@@ -103,26 +117,26 @@ func requireOwnTenant() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		rc, ok := gincommon.RequestContext(c)
 		if !ok {
-			respondError(c, http.StatusUnauthorized, "unauthorized")
+			gincommon.AbortWithProblem(c, errNoIdentity())
 			return
 		}
 		callerTenantID, err := uuid.Parse(rc.TenantID)
 		if err != nil {
 			// A malformed x-tenant-id is a gateway misconfiguration, not a
 			// client error — deny rather than guess.
-			respondError(c, http.StatusUnauthorized, "unauthorized")
+			gincommon.AbortWithProblem(c, errNoIdentity())
 			return
 		}
 		pathTenantID, err := uuid.Parse(c.Param("id"))
 		if err != nil {
 			// Malformed path segment: let the handler's own parseTenantID
-			// produce the standard invalid_request response instead of
+			// produce the standard INVALID_REQUEST problem instead of
 			// this middleware reporting a misleading 403/401.
 			c.Next()
 			return
 		}
 		if callerTenantID != pathTenantID {
-			respondError(c, http.StatusForbidden, "forbidden")
+			gincommon.AbortWithProblem(c, errForbidden())
 			return
 		}
 		c.Next()
@@ -148,7 +162,7 @@ func requireJSONContentType() gin.HandlerFunc {
 			return
 		}
 		if c.ContentType() != "application/json" {
-			respondError(c, http.StatusUnsupportedMediaType, "unsupported_media_type")
+			gincommon.AbortWithProblem(c, problem.NewError(problem.TypeUnsupportedMediaType, "Content-Type must be application/json."))
 			return
 		}
 		c.Next()
@@ -189,12 +203,13 @@ const requestTimeout = 15 * time.Second
 // maxBodyBytes caps request bodies for POST/PUT/PATCH. Without this cap a
 // client can force the server to buffer an arbitrarily large payload into
 // memory. When the body exceeds the limit, http.MaxBytesReader causes
-// ShouldBindJSON to return an error (handled as 400 by every handler).
+// ShouldBindJSON to return an *http.MaxBytesError, which
+// gincommon.ShouldBindJSON maps to 413 PAYLOAD_TOO_LARGE.
 const maxBodyBytes int64 = 1 << 20 // 1 MiB
 
 // maxBodySize wraps the request body with an http.MaxBytesReader for any
 // method that can carry a body (POST/PUT/PATCH), so oversized payloads are
-// rejected at the JSON-decode layer (400) rather than being buffered in full.
+// rejected at the JSON-decode layer (413) rather than being buffered in full.
 func maxBodySize() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		switch c.Request.Method {
@@ -231,8 +246,12 @@ func newEngine(logger port.Logger, buildVersion, environment string) *gin.Engine
 	// Unknown routes and wrong methods answer with the same RFC 9457
 	// problem+json envelope as every other error, not Gin's plain-text
 	// defaults, so clients parse one error shape everywhere.
-	engine.NoRoute(func(c *gin.Context) { respondError(c, http.StatusNotFound, "not_found") })
-	engine.NoMethod(func(c *gin.Context) { respondError(c, http.StatusMethodNotAllowed, "method_not_allowed") })
+	engine.NoRoute(func(c *gin.Context) {
+		gincommon.AbortWithProblem(c, problem.NewNotFoundError("No route matches the request path."))
+	})
+	engine.NoMethod(func(c *gin.Context) {
+		gincommon.AbortWithProblem(c, problem.NewError(problem.TypeMethodNotAllowed, "The route does not support the request method."))
+	})
 	engine.Use(apiSecurityHeaders)
 	// Limit request bodies to 1 MiB globally for POST/PUT/PATCH.
 	engine.Use(maxBodySize())
@@ -357,7 +376,7 @@ func NewRouter(
 				// Constant-time: a plain != leaks the token's matching
 				// prefix length through response timing.
 				if subtle.ConstantTimeCompare([]byte(c.GetHeader("Authorization")), []byte("Bearer "+docs.AuthToken)) != 1 {
-					respondError(c, http.StatusUnauthorized, "unauthorized")
+					gincommon.AbortWithProblem(c, problem.NewUnauthorizedError("A valid docs bearer token is required."))
 					return
 				}
 				c.Next()

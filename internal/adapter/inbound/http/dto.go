@@ -11,6 +11,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/problem"
+
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
 )
 
@@ -64,7 +66,7 @@ type DeptMappingDTO struct {
 // DeptMappingInput is a single entry of a GM-4 request body. DepartmentID
 // is a cross-*service* reference to the Catalog Service's departments(id)
 // (LLD §4.2.3) — bound as a string and parsed explicitly so a malformed
-// UUID produces invalid_request rather than a silently-zeroed value.
+// UUID produces INVALID_REQUEST rather than a silently-zeroed value.
 type DeptMappingInput struct {
 	KeycloakGroupName string `json:"keycloak_group_name" binding:"required"`
 	DepartmentID      string `json:"department_id" binding:"required"`
@@ -110,7 +112,7 @@ type TenantRoleMappingListResponse struct {
 
 // GroupResolutionRequest is the GM-I1 request body.
 // groups is capped at 1000: callers with more Keycloak groups MUST truncate
-// before sending — a body with >1000 names returns 400 invalid_request.
+// before sending — a body with >1000 names returns 400 VALIDATION_FAILED.
 // SLO: ≤50ms p99, ≤200ms p99.9 (live Postgres read, no cache on this path).
 type GroupResolutionRequest struct {
 	Groups []string `json:"groups" binding:"required,max=1000"`
@@ -186,7 +188,7 @@ func toTenantRoleMappingDTOs(mappings []domain.GroupTenantRoleMapping) []TenantR
 	return out
 }
 
-// checkNoDuplicateDeptRoleKeys returns invalid_request if any
+// checkNoDuplicateDeptRoleKeys returns INVALID_REQUEST if any
 // keycloak_group_name appears more than once in a GM-2 request body.
 // Names compare by domain.GroupKey, matching GM-I1 resolution, the
 // reconcile key, and the DB's unique (tenant_id, group_key) index
@@ -205,7 +207,7 @@ func checkNoDuplicateDeptRoleKeys(mappings []domain.GroupDeptRoleMapping) error 
 	return nil
 }
 
-// checkNoDuplicateDeptKeys returns invalid_request if any
+// checkNoDuplicateDeptKeys returns INVALID_REQUEST if any
 // (keycloak_group_name, department_id) pair appears more than once in a GM-4
 // request body (group name compared by domain.GroupKey), matching the DB
 // unique index on (tenant_id, group_key, department_id)
@@ -223,7 +225,7 @@ func checkNoDuplicateDeptKeys(mappings []domain.GroupDeptMapping) error {
 	return nil
 }
 
-// checkNoDuplicateTenantRoleKeys returns invalid_request if any
+// checkNoDuplicateTenantRoleKeys returns INVALID_REQUEST if any
 // keycloak_group_name appears more than once in a GM-5 request body.
 func checkNoDuplicateTenantRoleKeys(mappings []domain.GroupTenantRoleMapping) error {
 	seen := make(map[string]struct{}, len(mappings))
@@ -278,19 +280,7 @@ func fromTenantRoleMappingInput(in TenantRoleMappingInput) (domain.GroupTenantRo
 	return m, nil
 }
 
-// ProblemResponse is a swagger documentation scaffold for the RFC 9457
-// Problem Details body produced by platform-gincommon on every error path.
-// It is never instantiated at runtime — platform-gincommon owns the actual
-// serialization. Swaggo cannot follow the type alias in pkg/problem because
-// the concrete struct lives in an internal package of the platform module.
-type ProblemResponse struct {
-	Type      string `json:"type"                       example:"https://errors.company.com/platform/bad-request"`
-	Title     string `json:"title"                      example:"Bad Request"`
-	Status    int    `json:"status"                     example:"400"`
-	Detail    string `json:"detail,omitempty"           example:"invalid_request"`
-	Instance  string `json:"instance,omitempty"         example:"/api/v1/tenants/…/group-mappings/department-roles"`
-	TraceID   string `json:"traceId,omitempty"          example:"4bf92f3577b34da6a3ce929d0e0e4736"`
-	ErrorCode string `json:"errorCode,omitempty"        example:"BAD_REQUEST"`
-	TenantID  string `json:"tenantId,omitempty"         example:"018e1e9f-8a0e-7c7d-8f5b-3b2e6f1d9a0c"`
-	Timestamp string `json:"timestamp,omitempty"        example:"2026-10-16T12:00:00Z"`
-}
+// ProblemResponse is a transparent alias for the platform's RFC 9457 error
+// body (problem.Problem). Declared here so swaggo can resolve the type from
+// handler @Failure annotations; platform-gincommon owns the serialization.
+type ProblemResponse = problem.Problem

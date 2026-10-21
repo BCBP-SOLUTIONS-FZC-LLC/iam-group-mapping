@@ -120,6 +120,37 @@ func TestWriteGroupMappingEntry_400Permanent(t *testing.T) {
 	}
 }
 
+// TestWriteGroupMappingEntry_RejectionReason verifies a permanent rejection
+// names AL-5's RFC 9457 errorCode and detail (decoded via
+// problem.FromResponse), and falls back to a raw-body snippet for a
+// non-problem body or a status-only note for an undecodable problem body.
+func TestWriteGroupMappingEntry_RejectionReason(t *testing.T) {
+	cases := []struct {
+		name, contentType, body, want string
+	}{
+		{"problem", "application/problem+json", `{"type":"https://errors.company.com/audit-log/invalid-entry","title":"Invalid Entry","status":422,"detail":"entry_type is not registered.","errorCode":"INVALID_ENTRY"}`, "AL-5 status 422 INVALID_ENTRY: entry_type is not registered."},
+		{"plain", "text/plain", "  nope  ", "AL-5 status 422: nope"},
+		{"malformed problem", "application/problem+json", "{", "AL-5 status 422 (undecodable problem body)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", tc.contentType)
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			t.Cleanup(srv.Close)
+			err := writeEntry(t, auditlog.New(srv.URL, 5*time.Second))
+			if !errors.Is(err, port.ErrAuditEntryRejected) {
+				t.Fatalf("422 must wrap ErrAuditEntryRejected; got %v", err)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q does not contain %q", err, tc.want)
+			}
+		})
+	}
+}
+
 // TestWriteGroupMappingEntry_PropHeadersForwarded verifies that the caller's
 // propagation headers (traceparent, x-request-id) are copied into the request.
 func TestWriteGroupMappingEntry_PropHeadersForwarded(t *testing.T) {

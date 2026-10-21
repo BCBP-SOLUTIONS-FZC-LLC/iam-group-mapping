@@ -30,20 +30,20 @@ Base path for tenant-admin endpoints: `/api/v1/tenants/{id}/group-mappings`. `{i
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/departments` | List every `group → department_id` mapping for the tenant (a group may map to more than one department) |
-| `PUT` | `/departments` | Full-replacement reconcile. Every `department_id` (a Catalog Service department UUID) is validated against the Catalog Service (cache-aside, `gm:departments`, 600s TTL) before the write — an inactive or unknown id fails the whole request with `department_not_in_catalog` (422) |
+| `PUT` | `/departments` | Full-replacement reconcile. Every `department_id` (a Catalog Service department UUID) is validated against the Catalog Service (cache-aside, `gm:departments`, 600s TTL) before the write — an inactive or unknown id fails the whole request with `DEPARTMENT_NOT_IN_CATALOG` (422) |
 
 ### Tenant-role mappings (GM-5 / GM-6)
 
 | Method | Path | Purpose |
 |---|---|---|
-| `PUT` | `/tenant-roles` | Full-replacement reconcile. `role_code` ∈ `tenant_owner`, `tenant_admin`, `tender_admin` — **`member` is always rejected** (`invalid_role`, 400): every tenant member already holds it implicitly, so mapping a group to it is meaningless. Group mappings follow the same authorization rules as direct role assignments: only a `tenant_owner` may add, change, or remove a `tenant_owner` mapping — a `tenant_admin` may manage `tenant_admin`/`tender_admin` mappings but must leave every `tenant_owner` mapping exactly as it is (`403 role_assignment_forbidden` otherwise), since each PUT is a full replacement |
+| `PUT` | `/tenant-roles` | Full-replacement reconcile. `role_code` ∈ `tenant_owner`, `tenant_admin`, `tender_admin` — **`member` is always rejected** (`INVALID_ROLE`, 400): every tenant member already holds it implicitly, so mapping a group to it is meaningless. Group mappings follow the same authorization rules as direct role assignments: only a `tenant_owner` may add, change, or remove a `tenant_owner` mapping — a `tenant_admin` may manage `tenant_admin`/`tender_admin` mappings but must leave every `tenant_owner` mapping exactly as it is (`403 ROLE_ASSIGNMENT_FORBIDDEN` otherwise), since each PUT is a full replacement |
 | `GET` | `/tenant-roles` | List every `group → tenant_role` mapping for the tenant |
 
 ### Internal JIT resolution (GM-I1)
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/internal/tenants/{id}/group-resolution` | Served **only** on `INTERNAL_HTTP_PORT` (default `8081`) — `HTTP_PORT` does not serve `/internal/*`. mTLS-only, no RBAC (tenant isolation is enforced by RLS alone). Body: `{"groups": [...]}` (required, **≤ 1000 names** — callers MUST truncate before sending; a body with >1000 names returns `400 invalid_request`). Returns the subset of the tenant's configured mappings whose `keycloak_group_name` matches (case-insensitively, by `domain.GroupKey`) one of the supplied names — all three tables read in one transaction on one pooled connection, always a live read, deliberately never cached (see [ARCHITECTURE.md § Cache strategy](ARCHITECTURE.md#cache-strategy)). **SLO: ≤50ms p99, ≤200ms p99.9** (live Postgres read; no cache layer on this path). |
+| `POST` | `/internal/tenants/{id}/group-resolution` | Served **only** on `INTERNAL_HTTP_PORT` (default `8081`) — `HTTP_PORT` does not serve `/internal/*`. mTLS-only, no RBAC (tenant isolation is enforced by RLS alone). Body: `{"groups": [...]}` (required, **≤ 1000 names** — callers MUST truncate before sending; a body with >1000 names returns `400 INVALID_REQUEST`). Returns the subset of the tenant's configured mappings whose `keycloak_group_name` matches (case-insensitively, by `domain.GroupKey`) one of the supplied names — all three tables read in one transaction on one pooled connection, always a live read, deliberately never cached (see [ARCHITECTURE.md § Cache strategy](ARCHITECTURE.md#cache-strategy)). **SLO: ≤50ms p99, ≤200ms p99.9** (live Postgres read; no cache layer on this path). |
 
 ### Infra (unauthenticated)
 
@@ -72,33 +72,34 @@ Outside production the docs surface is always on; in production it's off by defa
 | `keycloak_group_name` | Required, non-empty after trimming; stored trimmed. Duplicates within one body are rejected case-insensitively (`400`) |
 | `department_id` (GM-3/GM-4 only) | Required, a valid UUID; must also exist and be active in the Catalog Service |
 | `role_code` (dept role) | Must be one of `preparator`, `reviewer`, `approver` |
-| `role_code` (tenant role) | Must be one of `tenant_owner`, `tenant_admin`, `tender_admin` — `member` is rejected with `invalid_role` |
+| `role_code` (tenant role) | Must be one of `tenant_owner`, `tenant_admin`, `tender_admin` — `member` is rejected with `INVALID_ROLE` |
 
-Domain errors carry a stable `code` (`invalid_role`, `invalid_request`, `department_not_in_catalog`, `mapping_conflict` (409 — a concurrent write to the same tenant+table; retryable), `role_assignment_forbidden` (403 — a non-owner changed a `tenant_owner` mapping), `catalog_service_unavailable`, `db_unavailable`, `request_timeout` (503 — statement timeout or request deadline), `internal_server_error`, plus the literal `unauthorized`/`forbidden`/`unsupported_media_type`/`not_found`/`method_not_allowed` codes the router writes directly, and `client_closed_request` (499 — the client canceled; logged at debug, never a 500)), mapped to an HTTP status by `respondDomainError` (`internal/adapter/inbound/http/errors.go`) — see `internal/core/domain/errors.go` for the sentinels.
+Every error is an RFC 9457 problem whose `errorCode` is stable and UPPER_SNAKE. Business codes — `INVALID_ROLE` (400), `INVALID_REQUEST` (400), `ROLE_ASSIGNMENT_FORBIDDEN` (403 — a non-owner changed a `tenant_owner` mapping), `MAPPING_CONFLICT` (409 — a concurrent write to the same tenant+table; retryable), `DEPARTMENT_NOT_IN_CATALOG` (422), `CATALOG_SERVICE_UNAVAILABLE` / `DB_UNAVAILABLE` / `REQUEST_TIMEOUT` (503), `CLIENT_CLOSED_REQUEST` (499 — the client canceled; never a 500) — are the `internal/core/domain/errors.go` codes uppercased, each registered once with `problem.MustType` in `internal/adapter/inbound/http/errors.go` (`domainTypes`), with the domain message as `detail`. Everything else uses the `platform-gincommon/v2` types: `VALIDATION_FAILED` (400, body binding via `gincommon.ShouldBindJSON`, with `validationErrors`), `PAYLOAD_TOO_LARGE` (413), `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `METHOD_NOT_ALLOWED`, `UNSUPPORTED_MEDIA_TYPE`, `INTERNAL_ERROR` (500, no detail).
 
 ```json
 {
-  "type": "about:blank",
-  "title": "Unprocessable Entity",
+  "type": "https://errors.company.com/iam-group-mapping/department-not-in-catalog",
+  "title": "Department Not In Catalog",
   "status": 422,
-  "detail": "department_not_in_catalog",
+  "detail": "department(s) not found or inactive in catalog: 6f1c…",
+  "instance": "/api/v1/tenants/018f4c3e-a1b2-7000-9d3e-4f8c1a2b3d4e/group-mappings/departments",
   "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
-  "errorCode": "department_not_in_catalog",
+  "errorCode": "DEPARTMENT_NOT_IN_CATALOG",
   "tenantId": "018f4c3e-a1b2-7000-9d3e-4f8c1a2b3d4e",
   "timestamp": "2026-10-16T12:00:00Z"
 }
 ```
 
-All error responses use `Content-Type: application/problem+json` (RFC 9457). The `errorCode` field carries the stable domain error code; `traceId` and `tenantId` aid correlation.
+All error responses use `Content-Type: application/problem+json` (RFC 9457). Clients branch on `status` and `errorCode`, never on `title`/`detail` text; `traceId` and `tenantId` aid correlation.
 
 ### Notable validation rules
 
 | Rule | Enforcement |
 |---|---|
 | `tenant_id` in the `:id` path parameter is never trusted for authorization on its own | `requireOwnTenant` middleware (`router.go`) requires it to equal the gateway-verified `X-Tenant-Id` before RLS ever binds a GUC — a mismatch is `403 forbidden`, not distinguishable from a plain role failure |
-| A tenant-role reconcile (GM-5) can never assign `member` | `chk_gtrm_no_member` CHECK, backstopped by service-layer validation (`400`/`422 invalid_role`) — every tenant member already holds `member` implicitly, so mapping a group to it would be meaningless |
+| A tenant-role reconcile (GM-5) can never assign `member` | `chk_gtrm_no_member` CHECK, backstopped by service-layer validation (`400`/`422 INVALID_ROLE`) — every tenant member already holds `member` implicitly, so mapping a group to it would be meaningless |
 | A department mapping (GM-4) can never reference an unknown or inactive department | Every `department_id` is validated against the Catalog Service (cache-aside, `gm:departments`) before the write; any invalid id fails the **whole** request, not just that row |
-| Concurrent `PUT`s for the same tenant and mapping type never race | A transaction-scoped advisory lock per tenant+table (`pg_advisory_xact_lock`) serializes them — including a tenant's first PUT, when there are no rows to lock. The second writer waits up to `PG_LOCK_TIMEOUT` (3s), then gets `409 mapping_conflict` (as does a deadlock/serialization failure that exhausted the write retries) |
+| Concurrent `PUT`s for the same tenant and mapping type never race | A transaction-scoped advisory lock per tenant+table (`pg_advisory_xact_lock`) serializes them — including a tenant's first PUT, when there are no rows to lock. The second writer waits up to `PG_LOCK_TIMEOUT` (3s), then gets `409 MAPPING_CONFLICT` (as does a deadlock/serialization failure that exhausted the write retries) |
 | A group name is unique per tenant regardless of case | `0001_init`'s unique `(tenant_id, group_key[, department_id])` indexes, where `group_key` is computed in Go by `domain.GroupKey` (NFC + Unicode case folding — never Postgres `lower()`, whose result depends on `LC_CTYPE`) — `Admins` and `admins` are the same group, matching GM-I1's case-insensitive resolution |
 | Full-replacement, not merge | A `PUT` body is the tenant's complete desired state; omitting a row deletes it. Re-submitting the same body twice is a no-op the second time (`Reconcile` returns an empty insert/delete set) |
 | No optimistic locking | `record_version` exists purely as an audit column (bumped by the `touch_row()` trigger) — there is no `If-Match`/version check, since every write is a full-replacement reconcile, not a targeted row edit (the only 409 is `mapping_conflict` above) |
@@ -174,8 +175,9 @@ Org & Membership is this service's **only** caller of any kind and its **only** 
 }
 ```
 
-**Errors:** `400 invalid_request` (malformed UUID or body, over 1000 groups),
-`503 db_unavailable` / `request_timeout` (server-side; retry with backoff),
+**Errors:** `400 INVALID_REQUEST` (malformed tenant UUID), `400 VALIDATION_FAILED`
+(malformed body, missing `groups`, over 1000 groups),
+`503 DB_UNAVAILABLE` / `REQUEST_TIMEOUT` (server-side; retry with backoff),
 `404` (wrong port or path). Results are never cached, so a mapping change
 is visible on the next call. Keep the caller's own timeout at or above 1s,
 and **fail open**: defer the new grants, don't block the login.
@@ -195,7 +197,7 @@ Catalog Service): `cluster.local/ns/<ns>/sa/group-mapping-jit-config`.
 
 ### 3. Catalog Service — GM-4 department validation only
 
-`ValidateDepartments` over HTTP, cache-aside via `gm:departments` (600s TTL). This is this service's **only** outbound HTTP dependency — GM-1/GM-2/GM-3/GM-5/GM-6 and GM-I1 never call any other service. Fails closed: a cold cache plus an unreachable Catalog Service rejects the whole GM-4 write with `503 catalog_service_unavailable` rather than allowing an unvalidated department id through.
+`ValidateDepartments` over HTTP, cache-aside via `gm:departments` (600s TTL). This is this service's **only** outbound HTTP dependency — GM-1/GM-2/GM-3/GM-5/GM-6 and GM-I1 never call any other service. Fails closed: a cold cache plus an unreachable Catalog Service rejects the whole GM-4 write with `503 CATALOG_SERVICE_UNAVAILABLE` rather than allowing an unvalidated department id through.
 
 ### 4. Handling errors
 
@@ -395,7 +397,7 @@ make cover-func    # per-function coverage summary
 - **`test/rls/rls_test.go`'s `TestRLS_NoGUCLeakageAcrossPooledConnection`** — the critical case: two transactions back-to-back on one pooled connection, the second with no GUC bound at all, proving the `NULLIF(current_setting(...), '')` fail-closed cast actually holds under PgBouncer-style connection reuse, not just in theory.
 - **`internal/adapter/inbound/consumer/offboarding_consumer_test.go`'s `TestHandle_CascadeFailure_DoesNotMarkProcessed_AllowsRetry`** — the check-then-mark-last ordering invariant: a crash or error mid-cascade must leave the event unmarked, so redelivery reruns the (idempotent) cascade to completion rather than silently skipping it forever.
 - **`test/load/k6-group-mapping.js`** — k6 load test of GM-I1 (plus admin reads/writes) with SLO-1 thresholds; baseline in `test/load/README.md`: one pod (`PG_MAX_CONNS=20`) serves 200 GM-I1/s at p99 6 ms and saturates around 800/s (p99 158 ms, zero errors) — size replicas for ≤ ~400/s per pod.
-- **`test/integration/hardening_test.go`** — concurrent first PUTs serialize on the advisory lock, the case-insensitive unique indexes, `23505` and the reconcile-lock `55P03` → `409 mapping_conflict`, `lock_timeout` enforcement, and the cache invalidation fence.
+- **`test/integration/hardening_test.go`** — concurrent first PUTs serialize on the advisory lock, the case-insensitive unique indexes, `23505` and the reconcile-lock `55P03` → `409 MAPPING_CONFLICT`, `lock_timeout` enforcement, and the cache invalidation fence.
 - **`internal/adapter/outbound/postgres/tenanttx_test.go`** — SQLSTATE classification, including `TestWrapConnErr_QueryCanceledPassesThrough` (a statement-timeout cancellation must never be reported as `db_unavailable`) and `TestWrapConnErr_ClassifiesByStructuredCodeNotMessageText` (classification uses the structured `*pgconn.PgError.Code`, never the formatted error text).
 
 ### Coverage
@@ -414,7 +416,7 @@ make cover-func    # per-function coverage summary
 | `PG_MAX_CONNS` / `PG_MIN_CONNS` | No | `10` / `0` (Helm: `20` / unset) | Pool sizing (LLD §3.3.2) — each GM-I1 call holds one connection for one transaction. `PG_MIN_CONNS` unset means 0 idle client connections, pgcommon's PgBouncer default: PgBouncer manages the server-side pool. Each must be a valid integer — a malformed value fails startup instead of silently falling back to pgcommon's default |
 | `PG_SLOW_QUERY_THRESHOLD` | No | `200ms` | Queries slower than this are logged at WARN through the same Zap-backed logger as everything else |
 | `PG_BOUNCER_MODE` | No | `true` (forced; the library's own default is `false`) | Transaction-local RLS GUC binding — `false` is **rejected** at startup (session-scoped binding would leak a tenant GUC across pooled connections); see `cmd/group-mapping/main.go` |
-| `PG_STATEMENT_TIMEOUT` / `PG_LOCK_TIMEOUT` | No | `5s` / `3s` | Per-transaction `statement_timeout` / `lock_timeout` (`set_config(..., true)` at the start of every repository transaction) — honored with `DATABASE_URL` and behind PgBouncer. Go durations; malformed → startup fails, as does a `PG_LOCK_TIMEOUT` that is `0` or ≥ `PG_STATEMENT_TIMEOUT`. Reconcile-lock timeout expiry → `409 mapping_conflict` |
+| `PG_STATEMENT_TIMEOUT` / `PG_LOCK_TIMEOUT` | No | `5s` / `3s` | Per-transaction `statement_timeout` / `lock_timeout` (`set_config(..., true)` at the start of every repository transaction) — honored with `DATABASE_URL` and behind PgBouncer. Go durations; malformed → startup fails, as does a `PG_LOCK_TIMEOUT` that is `0` or ≥ `PG_STATEMENT_TIMEOUT`. Reconcile-lock timeout expiry → `409 MAPPING_CONFLICT` |
 | `MIGRATION_DATABASE_URL` | Yes when `MIGRATE_ONLY` or `RUN_MIGRATIONS` is true (no fallback to `DATABASE_URL`) | — | DSN for the schema migrations this service applies to itself (`internal/adapter/outbound/postgres`, via `platform-pgcommon/v2/pkg/migrate.Runner`). Must bypass PgBouncer (session-scoped advisory lock) and point at a role with DDL privileges — never the runtime `group_mapping_app` role. Used verbatim; `PG_STATEMENT_TIMEOUT` is never applied to migrations. Under Helm it is given only to the migration Job |
 | `MIGRATE_ONLY` | No | `false` | Apply migrations and exit (the Helm migration Job's mode); `CATALOG_SERVICE_BASE_URL`/`SQS_QUEUE_URL` not required |
 | `RUN_MIGRATIONS` | No | `true` | Migrate in-process at server startup; the chart sets `false` when its migration Job is enabled |
@@ -476,7 +478,7 @@ Metrics follow the Enterprise Platform Observability Standard. [`docs/observabil
 
 - **Tier 1 (`platform_*`):** none emitted by the service itself; every `platform_*` family on `/metrics` comes from a shared library (below). platform-events records `platform_messages_received_total{queue}`, `platform_messages_processed_total{queue,event_type}`, `platform_messages_failed_total{queue,event_type,reason}`, `platform_retry_total{operation,event_type}` and `platform_dlq_messages_total{operation,event_type,reason}` (`reason` `malformed`, `decode_error`, `max_receive_count`, `explicit` — this service's own forwards — or `max_attempts`) around the offboarding consumer.
 - **Tier 2 (`iam_*`):** none adopted.
-- **Tier 3 (`iam_group_mapping_`-prefixed, `internal/observability/metrics.go`), ten metrics:** `writes_total{mapping_type,result}`, `resolution_calls_total{result}`, `tenant_offboarding_cascade_total{result}`, `unknown_event_acknowledged_total{consumer,event_type}`, `dead_lettered_messages_total{queue,event_type,reason}` (the 5th and last delivery, `reason="retries_exhausted"`, and each permanent reject forwarded to the DLQ under its own reason: `schema_violation`, `malformed_envelope`, `payload_mismatch`, `stale_purge`), `cache_requests_total{key,result}`, `cache_invalidation_failures_total` (a post-commit invalidation that failed after its retry), and `request_timeouts_total{route}` (requests the handlers answered `503 request_timeout`, pre-initialized per route; gincommon's `platform_http_request_timeouts_total` counts only timeouts no handler answered, so `GroupMappingRequestTimeouts` fires on either). Plus the gauges `cache_hit_ratio{key}` (`gm:departments`/`gm:mappings`; not pre-initialized, so idle pods report no ratio) and `db_up` (the `/readyz` Postgres check, 1/0). `writes_total`/`resolution_calls_total` count a client-canceled request as `result="canceled"`, not `error`.
+- **Tier 3 (`iam_group_mapping_`-prefixed, `internal/observability/metrics.go`), ten metrics:** `writes_total{mapping_type,result}`, `resolution_calls_total{result}`, `tenant_offboarding_cascade_total{result}`, `unknown_event_acknowledged_total{consumer,event_type}`, `dead_lettered_messages_total{queue,event_type,reason}` (the 5th and last delivery, `reason="retries_exhausted"`, and each permanent reject forwarded to the DLQ under its own reason: `schema_violation`, `malformed_envelope`, `payload_mismatch`, `stale_purge`), `cache_requests_total{key,result}`, `cache_invalidation_failures_total` (a post-commit invalidation that failed after its retry), and `request_timeouts_total{route}` (requests the handlers answered `503 REQUEST_TIMEOUT`, pre-initialized per route; gincommon's `platform_http_request_timeouts_total` counts only timeouts no handler answered, so `GroupMappingRequestTimeouts` fires on either). Plus the gauges `cache_hit_ratio{key}` (`gm:departments`/`gm:mappings`; not pre-initialized, so idle pods report no ratio) and `db_up` (the `/readyz` Postgres check, 1/0). `writes_total`/`resolution_calls_total` count a client-canceled request as `result="canceled"`, not `error`.
 - **Library-owned metrics:** `platform_http_*`, `platform_build_info`, and `platform_unclassified_errors_total{transport}` (`platform-gincommon/v2`); `platform_messages_*`, `platform_retry_total`, `platform_dlq_messages_total`, `platform_duplicate_messages_total{queue,event_type}` (from its inbox dedup), `platform_message_processing_duration_seconds`, `platform_dependency_request_seconds`, `platform_queue_depth` / `platform_dlq_depth` (`{queue}`, the source queue's name; sampled every `SQS_QUEUE_DEPTH_INTERVAL` by `WithQueueDepthMetrics`, registry-proposed so graphed only) and `platform_library_info` (`platform-events`); `platform_db_*`, labelled `pool` (`platform-pgcommon`). `platform_outbox_*` is registered but never incremented, since this service publishes zero events.
 - **No legacy names:** the pre-standard `group_mapping_*` names, `group_mapping:*` recording rules and `group_mapping_requests_per_second` adapter rule were removed with no compatibility period, since nothing had been deployed. [`docs/observability/migration.md`](docs/observability/migration.md) maps every pre-standard name to its replacement.
 
@@ -541,7 +543,7 @@ make compose-up     # start everything, including the service itself
 make compose-down    # stop and remove containers + volumes
 ```
 
-Note that `group-mapping`'s compose environment points `CATALOG_SERVICE_BASE_URL` at `http://catalog-service:8080`, a container this compose file does not itself start — GM-4 writes will fail closed (`503 catalog_service_unavailable`) under `compose-up` unless you run or stub a Catalog Service reachable at that name, or override the env var.
+Note that `group-mapping`'s compose environment points `CATALOG_SERVICE_BASE_URL` at `http://catalog-service:8080`, a container this compose file does not itself start — GM-4 writes will fail closed (`503 CATALOG_SERVICE_UNAVAILABLE`) under `compose-up` unless you run or stub a Catalog Service reachable at that name, or override the env var.
 
 ### Building the service image
 
@@ -575,7 +577,7 @@ Reads (GM-1/GM-3/GM-6, and the tenant-offboarding consumer) have **no** synchron
 | Operation | Sync dependency | Posture | On failure |
 |---|---|---|---|
 | GM-2/GM-5 (dept-role / tenant-role reconcile) | none | n/a | Ordinary DB-only failure mode |
-| GM-4 (dept reconcile) | Catalog Service | **fail-closed** on a cold cache; cache + last-known-good on a warm one | `503 catalog_service_unavailable` only when both the cache is cold and the Catalog Service is unreachable |
+| GM-4 (dept reconcile) | Catalog Service | **fail-closed** on a cold cache; cache + last-known-good on a warm one | `503 CATALOG_SERVICE_UNAVAILABLE` only when both the cache is cold and the Catalog Service is unreachable |
 | GM-2/GM-4/GM-5 (audit, optional) | Audit Log Service (AL-5) | best-effort only — fires in a detached goroutine after 200 response | AL-5 outage is silently logged and counted in `iam_group_mapping_audit_write_failures_total`; never delays or rolls back a mapping write |
 | GM-I1 (JIT resolution) | — (this service is the callee) | — | This service down blocks only *new* JIT grants for federated logins; Org & Membership's own cache/fallback tier means a login itself always completes |
 | Tenant-offboarding cascade (consumer) | none | async, idempotent | A stalled consumer strands inert rows for an already-offboarded tenant — never a live authorization gap |

@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,6 +23,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/problem"
 
 	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
 )
@@ -142,12 +145,25 @@ func (c *Client) WriteGroupMappingEntry(ctx context.Context, tenantID uuid.UUID,
 	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 		return fmt.Errorf("auditlog: AL-5 unavailable (status %d)", resp.StatusCode)
 	default:
-		snippet, err := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
-		if err != nil {
-			snippet = nil
-		}
-		return fmt.Errorf("%w: AL-5 status %d: %s", port.ErrAuditEntryRejected, resp.StatusCode, bytes.TrimSpace(snippet))
+		return fmt.Errorf("%w: %s", port.ErrAuditEntryRejected, rejectionReason(resp))
 	}
+}
+
+// rejectionReason describes a permanent AL-5 rejection for logs. AL-5
+// answers errors as RFC 9457 problems, so the reason is its UPPER_SNAKE
+// errorCode and detail (problem.FromResponse); a non-problem body falls back
+// to a bounded snippet of the raw body.
+func rejectionReason(resp *http.Response) string {
+	p, err := problem.FromResponse(resp)
+	if err == nil {
+		return fmt.Sprintf("AL-5 status %d %s: %s", resp.StatusCode, p.ErrorCode, p.Detail)
+	}
+	if !errors.Is(err, problem.ErrNotProblem) {
+		return fmt.Sprintf("AL-5 status %d (undecodable problem body)", resp.StatusCode)
+	}
+	// A read error just shortens the snippet; the status is the signal.
+	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody)) //nolint:errcheck // best-effort log snippet
+	return fmt.Sprintf("AL-5 status %d: %s", resp.StatusCode, bytes.TrimSpace(snippet))
 }
 
 // auditKey builds the AL-5 Idempotency-Key for one reconcile event

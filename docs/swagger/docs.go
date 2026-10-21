@@ -70,7 +70,7 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "INVALID_REQUEST — tenant id is not a valid UUID",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -94,7 +94,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "db_unavailable — Postgres connectivity/resource failure",
+                        "description": "DB_UNAVAILABLE — Postgres connectivity/resource failure",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -144,7 +144,7 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "VALIDATION_FAILED (malformed/empty body or missing field) or INVALID_REQUEST (tenant id or field value invalid)",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -162,13 +162,19 @@ const docTemplate = `{
                         }
                     },
                     "409": {
-                        "description": "mapping_conflict — a concurrent write to this tenant's mappings is in progress; retry",
+                        "description": "MAPPING_CONFLICT — a concurrent write to this tenant's mappings is in progress; retry",
+                        "schema": {
+                            "$ref": "#/definitions/http.ProblemResponse"
+                        }
+                    },
+                    "413": {
+                        "description": "PAYLOAD_TOO_LARGE — request body over 1 MiB",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "415": {
-                        "description": "unsupported_media_type — Content-Type must be application/json",
+                        "description": "UNSUPPORTED_MEDIA_TYPE — Content-Type must be application/json",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -180,7 +186,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "db_unavailable — Postgres connectivity/resource failure",
+                        "description": "DB_UNAVAILABLE — Postgres connectivity/resource failure",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -220,7 +226,7 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "INVALID_REQUEST — tenant id is not a valid UUID",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -244,7 +250,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "db_unavailable — Postgres connectivity/resource failure",
+                        "description": "DB_UNAVAILABLE — Postgres connectivity/resource failure",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -294,7 +300,7 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "VALIDATION_FAILED (malformed/empty body or missing field) or INVALID_REQUEST (tenant id or field value invalid)",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -312,19 +318,25 @@ const docTemplate = `{
                         }
                     },
                     "409": {
-                        "description": "mapping_conflict — a concurrent write to this tenant's mappings is in progress; retry",
+                        "description": "MAPPING_CONFLICT — a concurrent write to this tenant's mappings is in progress; retry",
+                        "schema": {
+                            "$ref": "#/definitions/http.ProblemResponse"
+                        }
+                    },
+                    "413": {
+                        "description": "PAYLOAD_TOO_LARGE — request body over 1 MiB",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "415": {
-                        "description": "unsupported_media_type — Content-Type must be application/json",
+                        "description": "UNSUPPORTED_MEDIA_TYPE — Content-Type must be application/json",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "422": {
-                        "description": "department_not_in_catalog — the department does not exist or is inactive",
+                        "description": "DEPARTMENT_NOT_IN_CATALOG — the department does not exist or is inactive",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -336,7 +348,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "catalog_service_unavailable or db_unavailable",
+                        "description": "CATALOG_SERVICE_UNAVAILABLE or DB_UNAVAILABLE",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -376,7 +388,7 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "INVALID_REQUEST — tenant id is not a valid UUID",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -400,7 +412,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "db_unavailable — Postgres connectivity/resource failure",
+                        "description": "DB_UNAVAILABLE — Postgres connectivity/resource failure",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -413,7 +425,7 @@ const docTemplate = `{
                 ]
             },
             "put": {
-                "description": "Full-replacement reconcile, atomic and idempotent. role_code must not be \"member\" — every tenant member already holds it implicitly, so assigning it via a group mapping is rejected with invalid_role.",
+                "description": "Full-replacement reconcile, atomic and idempotent. role_code must not be \"member\" — every tenant member already holds it implicitly, so assigning it via a group mapping is rejected with INVALID_ROLE.",
                 "consumes": [
                     "application/json"
                 ],
@@ -450,7 +462,7 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "invalid_role (role_code=member) or invalid_request",
+                        "description": "INVALID_ROLE (role_code=member), VALIDATION_FAILED (malformed/empty body or missing field) or INVALID_REQUEST",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -462,19 +474,25 @@ const docTemplate = `{
                         }
                     },
                     "403": {
-                        "description": "forbidden (caller lacks tenant_admin/tenant_owner, or another tenant) or role_assignment_forbidden (a non-owner added, changed, or removed a tenant_owner mapping)",
+                        "description": "FORBIDDEN (caller lacks tenant_admin/tenant_owner, or another tenant) or ROLE_ASSIGNMENT_FORBIDDEN (a non-owner added, changed, or removed a tenant_owner mapping)",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "409": {
-                        "description": "mapping_conflict — a concurrent write to this tenant's mappings is in progress; retry",
+                        "description": "MAPPING_CONFLICT — a concurrent write to this tenant's mappings is in progress; retry",
+                        "schema": {
+                            "$ref": "#/definitions/http.ProblemResponse"
+                        }
+                    },
+                    "413": {
+                        "description": "PAYLOAD_TOO_LARGE — request body over 1 MiB",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "415": {
-                        "description": "unsupported_media_type — Content-Type must be application/json",
+                        "description": "UNSUPPORTED_MEDIA_TYPE — Content-Type must be application/json",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -486,7 +504,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "db_unavailable — Postgres connectivity/resource failure",
+                        "description": "DB_UNAVAILABLE — Postgres connectivity/resource failure",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -561,13 +579,19 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Bad Request",
+                        "description": "VALIDATION_FAILED (malformed/empty body or missing field) or INVALID_REQUEST (tenant id or field value invalid)",
+                        "schema": {
+                            "$ref": "#/definitions/http.ProblemResponse"
+                        }
+                    },
+                    "413": {
+                        "description": "PAYLOAD_TOO_LARGE — request body over 1 MiB",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
                     },
                     "415": {
-                        "description": "unsupported_media_type — Content-Type must be application/json",
+                        "description": "UNSUPPORTED_MEDIA_TYPE — Content-Type must be application/json",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -579,7 +603,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "db_unavailable — Postgres connectivity/resource failure",
+                        "description": "DB_UNAVAILABLE — Postgres connectivity/resource failure",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -617,6 +641,19 @@ const docTemplate = `{
         }
     },
     "definitions": {
+        "github_com_BCBP-SOLUTIONS-FZC-LLC_platform-gincommon_v2_internal_problem.FieldError": {
+            "type": "object",
+            "properties": {
+                "field": {
+                    "description": "Field is the JSON path of the invalid field (e.g. \"deadline\", \"items[0].sku\").",
+                    "type": "string"
+                },
+                "message": {
+                    "description": "Message is a fixed phrase (\"is required\", \"must be in the future\"). It never\nechoes the rejected value, which may be PII.",
+                    "type": "string"
+                }
+            }
+        },
         "http.DeptMappingDTO": {
             "type": "object",
             "properties": {
@@ -793,40 +830,47 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "detail": {
-                    "type": "string",
-                    "example": "invalid_request"
+                    "description": "Detail is a sentence the service wrote about this occurrence. It never\ncarries exception text, SQL, secrets or tenant information.",
+                    "type": "string"
                 },
                 "errorCode": {
-                    "type": "string",
-                    "example": "BAD_REQUEST"
+                    "description": "ErrorCode is the stable, upper snake case, machine-readable code.",
+                    "type": "string"
                 },
                 "instance": {
-                    "type": "string",
-                    "example": "/api/v1/tenants/…/group-mappings/department-roles"
+                    "description": "Instance is the request path (never the query string, which may carry tokens).",
+                    "type": "string"
                 },
                 "status": {
-                    "type": "integer",
-                    "example": 400
+                    "description": "Status is the HTTP status code; it always equals the response status.",
+                    "type": "integer"
                 },
                 "tenantId": {
-                    "type": "string",
-                    "example": "018e1e9f-8a0e-7c7d-8f5b-3b2e6f1d9a0c"
+                    "description": "TenantID is set only for a request with a verified tenant context.",
+                    "type": "string"
                 },
                 "timestamp": {
-                    "type": "string",
-                    "example": "2026-10-16T12:00:00Z"
+                    "description": "Timestamp is when the problem was created, formatted with TimestampLayout.",
+                    "type": "string"
                 },
                 "title": {
-                    "type": "string",
-                    "example": "Bad Request"
+                    "description": "Title is the short, fixed summary of the type. It never varies per occurrence.",
+                    "type": "string"
                 },
                 "traceId": {
-                    "type": "string",
-                    "example": "4bf92f3577b34da6a3ce929d0e0e4736"
+                    "description": "TraceID correlates the response with the server's logs and traces.",
+                    "type": "string"
                 },
                 "type": {
-                    "type": "string",
-                    "example": "https://errors.company.com/platform/bad-request"
+                    "description": "Type is the absolute, stable type URI ({base}/{domain}/{error}), or\n\"about:blank\" for a status without a registered type (RFC 9457 §4.2.1).",
+                    "type": "string"
+                },
+                "validationErrors": {
+                    "description": "ValidationErrors lists the invalid fields of a validation-failed problem.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_BCBP-SOLUTIONS-FZC-LLC_platform-gincommon_v2_internal_problem.FieldError"
+                    }
                 }
             }
         },

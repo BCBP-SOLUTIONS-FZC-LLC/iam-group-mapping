@@ -17,10 +17,10 @@ func tenantRoleGroupNames(mappings []domain.GroupTenantRoleMapping) []string {
 }
 
 // putTenantRoleMappings implements GM-5: full-replacement reconcile.
-// role_code == "member" is rejected with 400 invalid_role.
+// role_code == "member" is rejected with 400 INVALID_ROLE.
 //
 // @Summary      Replace tenant-role mappings
-// @Description  Full-replacement reconcile, atomic and idempotent. role_code must not be "member" — every tenant member already holds it implicitly, so assigning it via a group mapping is rejected with invalid_role.
+// @Description  Full-replacement reconcile, atomic and idempotent. role_code must not be "member" — every tenant member already holds it implicitly, so assigning it via a group mapping is rejected with INVALID_ROLE.
 // @Tags         tenant-roles
 // @Security     BearerAuth
 // @Accept       json
@@ -28,13 +28,14 @@ func tenantRoleGroupNames(mappings []domain.GroupTenantRoleMapping) []string {
 // @Param        id    path      string                         true  "Tenant ID (UUID)"
 // @Param        body  body      TenantRoleMappingListRequest  true  "Complete desired set of tenant-role mappings"
 // @Success      200  {object}  TenantRoleMappingListResponse
-// @Failure      400  {object}  ProblemResponse  "invalid_role (role_code=member) or invalid_request"
+// @Failure      400  {object}  ProblemResponse  "INVALID_ROLE (role_code=member), VALIDATION_FAILED (malformed/empty body or missing field) or INVALID_REQUEST"
+// @Failure      413  {object}  ProblemResponse  "PAYLOAD_TOO_LARGE — request body over 1 MiB"
 // @Failure      401  {object}  ProblemResponse
-// @Failure      403  {object}  ProblemResponse  "forbidden (caller lacks tenant_admin/tenant_owner, or another tenant) or role_assignment_forbidden (a non-owner added, changed, or removed a tenant_owner mapping)"
-// @Failure      415  {object}  ProblemResponse  "unsupported_media_type — Content-Type must be application/json"
+// @Failure      403  {object}  ProblemResponse  "FORBIDDEN (caller lacks tenant_admin/tenant_owner, or another tenant) or ROLE_ASSIGNMENT_FORBIDDEN (a non-owner added, changed, or removed a tenant_owner mapping)"
+// @Failure      415  {object}  ProblemResponse  "UNSUPPORTED_MEDIA_TYPE — Content-Type must be application/json"
 // @Failure      500  {object}  ProblemResponse
-// @Failure      503  {object}  ProblemResponse  "db_unavailable — Postgres connectivity/resource failure"
-// @Failure      409  {object}  ProblemResponse  "mapping_conflict — a concurrent write to this tenant's mappings is in progress; retry"
+// @Failure      503  {object}  ProblemResponse  "DB_UNAVAILABLE — Postgres connectivity/resource failure"
+// @Failure      409  {object}  ProblemResponse  "MAPPING_CONFLICT — a concurrent write to this tenant's mappings is in progress; retry"
 // @Router       /api/v1/tenants/{id}/group-mappings/tenant-roles [put]
 func (h *handlers) putTenantRoleMappings(c *gin.Context) {
 	tenantID, ok := parseTenantID(c)
@@ -43,8 +44,7 @@ func (h *handlers) putTenantRoleMappings(c *gin.Context) {
 	}
 
 	var req TenantRoleMappingListRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		respondInvalidRequest(c)
+	if !bindJSON(c, &req) {
 		return
 	}
 
@@ -82,11 +82,11 @@ func (h *handlers) putTenantRoleMappings(c *gin.Context) {
 // @Produce      json
 // @Param        id  path      string  true  "Tenant ID (UUID)"
 // @Success      200  {object}  TenantRoleMappingListResponse
-// @Failure      400  {object}  ProblemResponse
+// @Failure      400  {object}  ProblemResponse  "INVALID_REQUEST — tenant id is not a valid UUID"
 // @Failure      401  {object}  ProblemResponse
 // @Failure      403  {object}  ProblemResponse
 // @Failure      500  {object}  ProblemResponse
-// @Failure      503  {object}  ProblemResponse  "db_unavailable — Postgres connectivity/resource failure"
+// @Failure      503  {object}  ProblemResponse  "DB_UNAVAILABLE — Postgres connectivity/resource failure"
 // @Router       /api/v1/tenants/{id}/group-mappings/tenant-roles [get]
 func (h *handlers) getTenantRoleMappings(c *gin.Context) {
 	tenantID, ok := parseTenantID(c)

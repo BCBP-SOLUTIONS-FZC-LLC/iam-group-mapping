@@ -383,8 +383,8 @@ func TestPutTenantRoleMappings_RejectsMemberRole(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
 		t.Fatalf("unmarshal error response: %v", err)
 	}
-	if errResp.Detail != "invalid_role" {
-		t.Fatalf("expected invalid_role, got %q", errResp.Detail)
+	if errResp.ErrorCode != "INVALID_ROLE" {
+		t.Fatalf("expected INVALID_ROLE, got %q", errResp.ErrorCode)
 	}
 }
 
@@ -631,8 +631,8 @@ func TestParseTenantID_InvalidUUID(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
 		t.Fatalf("unmarshal error response: %v", err)
 	}
-	if errResp.Detail != domain.ErrCodeInvalidRequest {
-		t.Fatalf("expected invalid_request, got %q", errResp.Detail)
+	if errResp.ErrorCode != "INVALID_REQUEST" {
+		t.Fatalf("expected INVALID_REQUEST, got %q", errResp.ErrorCode)
 	}
 }
 
@@ -762,8 +762,8 @@ func TestGetDeptRoleMappings_DBUnavailable(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &errResp); err != nil {
 		t.Fatalf("unmarshal error response: %v", err)
 	}
-	if errResp.Detail != domain.ErrCodeDBUnavailable {
-		t.Fatalf("expected db_unavailable, got %q", errResp.Detail)
+	if errResp.ErrorCode != "DB_UNAVAILABLE" {
+		t.Fatalf("expected DB_UNAVAILABLE, got %q", errResp.ErrorCode)
 	}
 }
 
@@ -963,9 +963,10 @@ func TestSwaggerUI_ThemeAndInitializerAndFallthrough(t *testing.T) {
 }
 
 type gincommonErrorResponse struct {
-	Detail  string `json:"detail"`
-	Status  int    `json:"status"`
-	TraceID string `json:"traceId"`
+	Detail    string `json:"detail"`
+	ErrorCode string `json:"errorCode"`
+	Status    int    `json:"status"`
+	TraceID   string `json:"traceId"`
 }
 
 // TestRouter_CanceledRequestAnswers499: a client-canceled request is not a
@@ -977,8 +978,8 @@ func TestRouter_CanceledRequestAnswers499(t *testing.T) {
 	if rec.Code != 499 {
 		t.Fatalf("expected 499, got %d: %s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "client_closed_request") {
-		t.Fatalf("expected client_closed_request, got %s", rec.Body.String())
+	if !strings.Contains(rec.Body.String(), `"errorCode":"CLIENT_CLOSED_REQUEST"`) {
+		t.Fatalf("expected CLIENT_CLOSED_REQUEST, got %s", rec.Body.String())
 	}
 }
 

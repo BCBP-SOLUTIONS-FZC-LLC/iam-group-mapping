@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -17,47 +18,52 @@ import (
 // request its client canceled.
 const statusClientClosedRequest = 499
 
-// errClientClosedType is the problem type for non-standard 499 responses.
-var errClientClosedType = problem.MustType("iam-group-mapping", "client-closed-request", "Client Closed Request", statusClientClosedRequest, "CLIENT_CLOSED_REQUEST")
+// problemDomain is this service's RFC 9457 error domain: every business
+// type below renders as https://errors…/iam-group-mapping/{name}.
+const problemDomain = "iam-group-mapping"
 
-// respondError writes an RFC 9457 problem response for the given domain code.
-func respondError(c *gin.Context, status int, code string) {
-	gincommon.AbortWithProblem(c, domainProblem(status, code))
+// up converts a domain error code (lowercase snake_case, see domain.ErrCode*)
+// to the UPPER_SNAKE_CASE errorCode problem.MustType requires, so the wire
+// errorCode and the domain code are the same identifier.
+func up(code string) string { return strings.ToUpper(code) }
+
+// Business problem types — one per domain.ErrCode* (LLD "ERRORS" section),
+// registered once via problem.MustType. Status is fixed per code; the
+// errorCode a client branches on is the domain code uppercased.
+// Cross-cutting errors (unauthorized, forbidden, not found, method not
+// allowed, unsupported media type, validation failed, internal error) use the
+// platform types in pkg/problem instead.
+var (
+	typeInvalidRequest            = problem.MustType(problemDomain, "invalid-request", "Invalid Request", http.StatusBadRequest, up(domain.ErrCodeInvalidRequest))
+	typeInvalidRole               = problem.MustType(problemDomain, "invalid-role", "Invalid Role", http.StatusBadRequest, up(domain.ErrCodeInvalidRole))
+	typeRoleAssignmentForbidden   = problem.MustType(problemDomain, "role-assignment-forbidden", "Role Assignment Forbidden", http.StatusForbidden, up(domain.ErrCodeRoleAssignmentDenied))
+	typeMappingConflict           = problem.MustType(problemDomain, "mapping-conflict", "Mapping Conflict", http.StatusConflict, up(domain.ErrCodeConflict))
+	typeDepartmentNotInCatalog    = problem.MustType(problemDomain, "department-not-in-catalog", "Department Not In Catalog", http.StatusUnprocessableEntity, up(domain.ErrCodeDepartmentNotInCatalog))
+	typeCatalogServiceUnavailable = problem.MustType(problemDomain, "catalog-service-unavailable", "Catalog Service Unavailable", http.StatusServiceUnavailable, up(domain.ErrCodeCatalogUnavailable))
+	typeDBUnavailable             = problem.MustType(problemDomain, "db-unavailable", "Database Unavailable", http.StatusServiceUnavailable, up(domain.ErrCodeDBUnavailable))
+	typeRequestTimeout            = problem.MustType(problemDomain, "request-timeout", "Request Timeout", http.StatusServiceUnavailable, up(domain.ErrCodeTimeout))
+	typeClientClosedRequest       = problem.MustType(problemDomain, "client-closed-request", "Client Closed Request", statusClientClosedRequest, "CLIENT_CLOSED_REQUEST")
+)
+
+// domainTypes maps each domain.ErrCode* to its registered problem type. A
+// code absent from this map (domain.ErrCodeInternal, or an unknown code) is
+// a 500 internal-error with no detail.
+var domainTypes = map[string]problem.Type{
+	domain.ErrCodeInvalidRequest:         typeInvalidRequest,
+	domain.ErrCodeInvalidRole:            typeInvalidRole,
+	domain.ErrCodeRoleAssignmentDenied:   typeRoleAssignmentForbidden,
+	domain.ErrCodeConflict:               typeMappingConflict,
+	domain.ErrCodeDepartmentNotInCatalog: typeDepartmentNotInCatalog,
+	domain.ErrCodeCatalogUnavailable:     typeCatalogServiceUnavailable,
+	domain.ErrCodeDBUnavailable:          typeDBUnavailable,
+	domain.ErrCodeTimeout:                typeRequestTimeout,
 }
 
-// domainProblem maps an HTTP status and domain error code to a *problem.Error.
-func domainProblem(status int, code string) *problem.Error {
-	switch status {
-	case http.StatusBadRequest:
-		return problem.NewBadRequestError(code)
-	case http.StatusUnauthorized:
-		return problem.NewUnauthorizedError(code)
-	case http.StatusForbidden:
-		return problem.NewForbiddenError(code)
-	case http.StatusNotFound:
-		return problem.NewNotFoundError(code)
-	case http.StatusMethodNotAllowed:
-		return problem.NewError(problem.TypeMethodNotAllowed, code)
-	case http.StatusUnsupportedMediaType:
-		return problem.NewError(problem.TypeUnsupportedMediaType, code)
-	case http.StatusConflict:
-		return problem.NewConflictError(code)
-	case http.StatusUnprocessableEntity:
-		return problem.NewBusinessRuleError(code)
-	case http.StatusServiceUnavailable:
-		return problem.NewServiceUnavailableError(code)
-	case statusClientClosedRequest:
-		return problem.NewError(errClientClosedType, code)
-	default:
-		return problem.NewInternalError(errors.New(code))
-	}
-}
-
-// respondDomainError translates a domain.Error's code into the correct
-// HTTP status and writes the standard error envelope. Errors with no
-// recognized domain code (i.e. an unexpected infrastructure failure) are
-// treated as internal_server_error, never leaking implementation detail to
-// the caller — but the cause is logged (with trace_id) and recorded on the
+// respondDomainError renders a domain.Error as its registered problem type
+// (domainTypes: fixed status, UPPER_SNAKE errorCode, the error's message as
+// detail). Errors with no mapped domain code (an unexpected infrastructure
+// failure, or domain.ErrCodeInternal) are a 500 INTERNAL_ERROR, never
+// leaking implementation detail to the caller — but the cause is logged (with trace_id) and recorded on the
 // request span, since the response body deliberately carries none of it.
 // 503s are logged at warn for the same reason: the envelope only says
 // which dependency was down, not why.
@@ -74,7 +80,7 @@ func (h *handlers) respondDomainError(c *gin.Context, err error) {
 	// wrapped as db_unavailable.
 	if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 		h.logger.InfoContext(ctx, "request canceled by client", "route", c.FullPath())
-		respondError(c, statusClientClosedRequest, "client_closed_request")
+		gincommon.AbortWithProblem(c, problem.NewError(typeClientClosedRequest, "The client closed the request before the server responded."))
 		return
 	}
 	code, ok := domain.CodeOf(err)
@@ -83,26 +89,17 @@ func (h *handlers) respondDomainError(c *gin.Context, err error) {
 	if !ok && errors.Is(err, context.DeadlineExceeded) {
 		code, ok = domain.ErrCodeTimeout, true
 	}
-	if !ok {
+	t, known := domainTypes[code]
+	if !ok || !known {
 		observability.RecordSpanError(ctx, err, "internal_server_error")
-		h.logger.ErrorContext(ctx, "request failed with an unclassified error", "route", c.FullPath(), "error", err.Error())
+		h.logger.ErrorContext(ctx, "request failed with an unclassified error", "route", c.FullPath(), "code", code, "error", err.Error())
 		gincommon.AbortWithProblem(c, problem.NewInternalError(err))
 		return
 	}
-
-	status := http.StatusInternalServerError
-	switch code {
-	case domain.ErrCodeInvalidRole, domain.ErrCodeInvalidRequest:
-		status = http.StatusBadRequest
-	case domain.ErrCodeDepartmentNotInCatalog:
-		status = http.StatusUnprocessableEntity
-	case domain.ErrCodeConflict:
-		status = http.StatusConflict
+	switch t.Status {
+	case http.StatusConflict:
 		h.logger.InfoContext(ctx, "request rejected: concurrent write", "route", c.FullPath(), "code", code, "cause", causeOf(err))
-	case domain.ErrCodeRoleAssignmentDenied:
-		status = http.StatusForbidden
-	case domain.ErrCodeCatalogUnavailable, domain.ErrCodeDBUnavailable, domain.ErrCodeTimeout:
-		status = http.StatusServiceUnavailable
+	case http.StatusServiceUnavailable:
 		// gincommon's platform_http_request_timeouts_total counts only a
 		// timeout no handler answered; this handler always answers, so the
 		// service counts its own (GroupMappingRequestTimeouts).
@@ -111,7 +108,19 @@ func (h *handlers) respondDomainError(c *gin.Context, err error) {
 		}
 		h.logger.WarnContext(ctx, "request failed: dependency unavailable or timed out", "route", c.FullPath(), "code", code, "cause", causeOf(err))
 	}
-	respondError(c, status, code)
+	gincommon.AbortWithProblem(c, problem.NewError(t, detailOf(err, t)))
+}
+
+// detailOf is the problem detail for a classified domain error: the
+// domain.Error's own message (a fixed or validation sentence the service
+// wrote, never infrastructure error text — that stays in Cause), else the
+// type's title.
+func detailOf(err error, t problem.Type) string {
+	var de *domain.Error
+	if errors.As(err, &de) && de.Message != "" {
+		return de.Message
+	}
+	return t.Title
 }
 
 // causeOf renders the underlying cause of a classified error for logs (the
@@ -126,6 +135,20 @@ func causeOf(err error) string {
 	return err.Error()
 }
 
-func respondInvalidRequest(c *gin.Context) {
-	respondError(c, http.StatusBadRequest, domain.ErrCodeInvalidRequest)
+// respondInvalidRequest writes the 400 INVALID_REQUEST problem with detail.
+func respondInvalidRequest(c *gin.Context, detail string) {
+	gincommon.AbortWithProblem(c, problem.NewError(typeInvalidRequest, detail))
+}
+
+// bindJSON binds the JSON request body into obj via gincommon.ShouldBindJSON.
+// On failure it writes the platform binding problem — 400 VALIDATION_FAILED
+// (validationErrors per invalid field, or a fixed detail for an empty or
+// malformed body), or 413 PAYLOAD_TOO_LARGE for a body over maxBodyBytes —
+// and returns false, so callers can just `return`.
+func bindJSON(c *gin.Context, obj any) bool {
+	if err := gincommon.ShouldBindJSON(c, obj); err != nil {
+		gincommon.AbortWithProblem(c, err)
+		return false
+	}
+	return true
 }

@@ -13,6 +13,31 @@ matching `## [X.Y.Z]` section before a version tag can be released.
 This service has never been deployed and no version has ever been tagged —
 everything to date lives here under `[Unreleased]`.
 
+### Changed
+- **RFC 9457 business errorCodes (LLD rev 2.31, §5.5/§17):** every domain
+  error code is registered once with `problem.MustType("iam-group-mapping", …)`
+  (`internal/adapter/inbound/http/errors.go`, `domainTypes`) and rendered by
+  `gincommon.AbortWithProblem` with a fixed status, an UPPER_SNAKE `errorCode`
+  (the domain code uppercased) and the domain message as `detail`. The
+  hand-written status→constructor switch (`respondError`/`domainProblem`) is
+  gone. **Client-visible:** `errorCode` changes from the platform's generic code
+  to the business code — `BAD_REQUEST`→`INVALID_REQUEST`/`INVALID_ROLE`,
+  `FORBIDDEN`→`ROLE_ASSIGNMENT_FORBIDDEN` (ownership rule only),
+  `CONFLICT`→`MAPPING_CONFLICT`, `BUSINESS_RULE_VIOLATION`→`DEPARTMENT_NOT_IN_CATALOG`,
+  `SERVICE_UNAVAILABLE`→`CATALOG_SERVICE_UNAVAILABLE`/`DB_UNAVAILABLE`/`REQUEST_TIMEOUT`;
+  `type` URIs move to `…/iam-group-mapping/{name}`; `detail` is a sentence, no
+  longer the snake_case code. Statuses are unchanged.
+- **Request binding through `gincommon.ShouldBindJSON`:** a malformed, empty or
+  tag-invalid body is now `400 VALIDATION_FAILED` (with `validationErrors`)
+  instead of `400 BAD_REQUEST`/detail `invalid_request`, and a body over the
+  1 MiB cap is `413 PAYLOAD_TOO_LARGE` instead of `400`.
+- **`ProblemResponse`** (Swagger) is now `type ProblemResponse = problem.Problem`
+  instead of a hand-written struct; Swagger regenerated, `@Failure`
+  annotations list the UPPER_SNAKE codes.
+- **AL-5 client:** a permanent rejection's error now carries the Audit Log's
+  `errorCode` and `detail`, decoded with `problem.FromResponse` (raw-body
+  snippet only for a non-problem response).
+
 ### Fixed
 - **AL-5 audit contract (CRITICAL — GM-AL-GAP-001):** `auditlog.Client.auditRequest`
   was missing the `action` and `source_event_type` JSON fields required by
@@ -25,7 +50,7 @@ everything to date lives here under `[Unreleased]`.
 
 ### Added
 - **`platform_unclassified_errors_total{transport}` metric:** New Tier 1 metric introduced by platform-gincommon v2.0.0, tracking unclassified errors by transport. Added to `deploy/monitoring/metrics-inventory.yaml` and regenerated `docs/observability/metric-registry.md`.
-- **`ProblemResponse` swagger scaffold:** Added a `ProblemResponse` struct to `dto.go` (documentation-only, never instantiated at runtime) so swaggo can resolve the RFC 9457 response shape for all `@Failure` annotations. Swagger artifacts regenerated.
+- **`ProblemResponse` swagger type:** `dto.go` declares `ProblemResponse` (now an alias of `problem.Problem`) so swaggo can resolve the RFC 9457 response shape for all `@Failure` annotations. Swagger artifacts regenerated.
 - **CAT-I1 response contract test (GM-GAP-004):**
   `internal/adapter/outbound/catalogclient/client_contract_test.go`
   (`TestCATI1ResponseContract`) uses `reflect.TypeFor` to pin all six JSON tags

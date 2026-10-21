@@ -19,10 +19,11 @@ import (
 // @Param        id    path      string                    true  "Tenant ID (UUID)"
 // @Param        body  body      GroupResolutionRequest  true  "IdP group names from the caller's token/claims"
 // @Success      200  {object}  GroupResolutionResponse
-// @Failure      400  {object}  ProblemResponse
-// @Failure      415  {object}  ProblemResponse  "unsupported_media_type — Content-Type must be application/json"
+// @Failure      400  {object}  ProblemResponse  "VALIDATION_FAILED (malformed/empty body or missing field) or INVALID_REQUEST (tenant id or field value invalid)"
+// @Failure      413  {object}  ProblemResponse  "PAYLOAD_TOO_LARGE — request body over 1 MiB"
+// @Failure      415  {object}  ProblemResponse  "UNSUPPORTED_MEDIA_TYPE — Content-Type must be application/json"
 // @Failure      500  {object}  ProblemResponse
-// @Failure      503  {object}  ProblemResponse  "db_unavailable — Postgres connectivity/resource failure"
+// @Failure      503  {object}  ProblemResponse  "DB_UNAVAILABLE — Postgres connectivity/resource failure"
 // @Router       /internal/tenants/{id}/group-resolution [post]
 func (h *handlers) resolveGroups(c *gin.Context) {
 	tenantID, ok := parseTenantID(c)
@@ -31,8 +32,7 @@ func (h *handlers) resolveGroups(c *gin.Context) {
 	}
 
 	var req GroupResolutionRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		respondInvalidRequest(c)
+	if !bindJSON(c, &req) {
 		return
 	}
 

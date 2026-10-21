@@ -42,7 +42,7 @@ Metrics follow the **Enterprise Platform Observability Standard**; see `docs/obs
 | `iam_group_mapping_cache_invalidation_failures_total` | Counter | none | A post-commit `gm:mappings` fence write that still failed after its one retry. Admin reads may be stale for up to the 120s TTL |
 | `iam_group_mapping_db_up` | Gauge | none | 1/0 result of `/readyz`'s Postgres check (`cmd/group-mapping/readiness.go`), set by every check except the saturated-and-recently-alive shortcut (`Saturated && Healthy`, no ping). `GroupMappingDatabaseDown` alerts when no pod has passed it |
 | `iam_group_mapping_dead_lettered_messages_total` | Counter | `queue` (`tenant-lifecycle-groupmap-q`), `event_type` (capped at 20 + `other`), `reason` (`retries_exhausted`\|`schema_violation`\|`malformed_envelope`\|`payload_mismatch`\|`stale_purge`) | A message on its way to the DLQ: the 5th/last delivery (`DeadLetterHandler`) or a permanent reject forwarded on first delivery (`routeRejectsToDLQ`). Pre-initialized at 0 for `TenantMembershipsPurged`. The DLQ alerts read this, not `platform_dlq_messages_total` |
-| `iam_group_mapping_request_timeouts_total` | Counter | `route` (route template) | A request this service's handlers answered `503 request_timeout` (request deadline or statement timeout expired), recorded in `respondDomainError`. Pre-initialized at 0 for every `/api/*` and `/internal/*` route in `NewRouter`. gincommon's `platform_http_request_timeouts_total` counts only a timeout no handler answered — these handlers always answer — so `GroupMappingRequestTimeouts` fires on either |
+| `iam_group_mapping_request_timeouts_total` | Counter | `route` (route template) | A request this service's handlers answered `503 REQUEST_TIMEOUT` (request deadline or statement timeout expired), recorded in `respondDomainError`. Pre-initialized at 0 for every `/api/*` and `/internal/*` route in `NewRouter`. gincommon's `platform_http_request_timeouts_total` counts only a timeout no handler answered — these handlers always answer — so `GroupMappingRequestTimeouts` fires on either |
 
 Recording rules are `iam_group_mapping:<metric>:<operation>`; there are no `group_mapping:*` aliases. The HPA scales on `iam_group_mapping_requests_per_second`, the only name prometheus-adapter serves. Apply the adapter rule before upgrading the chart. The `group_mapping_postgres` alert group adds recording rules over `platform_db_*` (`iam_group_mapping:db_query_error_ratio:rate5m`, `:db_query_duration_seconds:p99_5m`, `:db_pool_acquire_error_ratio:rate5m`, `:db_pool_utilization:ratio`) and the alerts `GroupMappingDBPoolSaturated`, `GroupMappingDBPoolAcquireErrors` (page), `GroupMappingDBQueryErrorRatioHigh`, `GroupMappingDBQueryLatencyHigh`, `GroupMappingDBRetriesExhausted` and `GroupMappingDBSlowQueriesSustained` (ticket), all `metric_status: proposed` and adapted from pgcommon's reference rules. `GroupMappingConsumerHandlerErrors` (warning) fires on `platform_messages_failed_total{reason=~"handler_error|handler_panic"}`, and `GroupMappingDLQForwardFailing` (warning) on `platform_messages_failed_total{reason="dead_letter_error"}` — a dead-letter handler or a platform-events DLQ forward that failed (usually the pod role's DLQ grants or a deleted DLQ); the message stays on the source queue and SQS's redrive is the backstop.
 
@@ -81,7 +81,7 @@ The libraries own these names; renaming one is an upstream change.
 | `MIGRATION_DATABASE_URL` | — (**required** when `MIGRATE_ONLY` or `RUN_MIGRATIONS` is true; no fallback to `DATABASE_URL`, since the runner's session advisory lock does not survive PgBouncer) | DSN used to apply migrations (`postgres.RunMigrations`), verbatim — `PG_STATEMENT_TIMEOUT` is never applied to it — must bypass PgBouncer and point at a role with DDL privileges, never `group_mapping_app`. Under the Helm chart it lives only in the migration Job's secret, never in app pods; with `migration.enabled=false` the chart fails to render unless `migration.existingSecret` (or `MIGRATION_DATABASE_URL` in `envFromSecret`) is set. A `MIGRATION_DATABASE_URL` taken from `envFromSecret` is then rendered **required** (no `optional: true`), so a missing key stops the pod at container creation (`CreateContainerConfigError`) instead of crash-looping |
 | `MIGRATE_ONLY` | `false` | Boolean (`strconv.ParseBool`; invalid fails startup, as for every boolean below). Apply migrations and exit (the Helm migration Job's mode); `CATALOG_SERVICE_BASE_URL`/`SQS_QUEUE_URL` are not required |
 | `RUN_MIGRATIONS` | `true` | Migrate in-process at server startup; the chart sets `false` when `migration.enabled` |
-| `PG_STATEMENT_TIMEOUT` / `PG_LOCK_TIMEOUT` | `5s` / `3s` | Go durations, read by `pgcommon.ConfigFromEnv` and applied per transaction by pgcommon's `RunInTx` (`set_config(..., true)`); defaults and the lock < statement rule in `finalizePgConfig` — honored with `DATABASE_URL` and behind PgBouncer. Reconcile-lock timeout expiry → `409 mapping_conflict`. Malformed → startup fails, as does a `PG_LOCK_TIMEOUT` that is `0` or ≥ `PG_STATEMENT_TIMEOUT` (a lock wait must give up before the statement does) |
+| `PG_STATEMENT_TIMEOUT` / `PG_LOCK_TIMEOUT` | `5s` / `3s` | Go durations, read by `pgcommon.ConfigFromEnv` and applied per transaction by pgcommon's `RunInTx` (`set_config(..., true)`); defaults and the lock < statement rule in `finalizePgConfig` — honored with `DATABASE_URL` and behind PgBouncer. Reconcile-lock timeout expiry → `409 MAPPING_CONFLICT`. Malformed → startup fails, as does a `PG_LOCK_TIMEOUT` that is `0` or ≥ `PG_STATEMENT_TIMEOUT` (a lock wait must give up before the statement does) |
 | `PG_BOUNCER_MODE` | `true` (forced) | Transaction-local RLS GUC binding — required for correct RLS under a pooled connection; deliberately not pgcommon's own `false` default. `main.go` forces it on top of `ConfigFromEnv()`; `config.go` **rejects** `PG_BOUNCER_MODE=false` (and any non-boolean) at startup rather than silently overriding it |
 | `VALKEY_ADDR` | `localhost:6379` | Valkey/Redis address |
 | `VALKEY_PASSWORD` | `""` | Valkey auth password |
@@ -153,23 +153,26 @@ GitHub Actions (`.github/workflows/`):
 
 # Appendix — Error Codes
 
-| Code | Status | Meaning |
+| `errorCode` | Status | Meaning |
 |------|--------|---------|
-| `invalid_role` | 400 | `role_code = "member"` on a tenant-role mapping — rejected at both the domain layer and the DB `chk_gtrm_no_member` constraint |
-| `invalid_request` | 400 | Generic validation/bind/path-param failure |
-| `department_not_in_catalog` | 422 | A `department_id` doesn't exist or isn't active in the Catalog Service |
-| `mapping_conflict` | 409 | Concurrent write to the same tenant+table: `PG_LOCK_TIMEOUT` expired on the reconcile advisory lock (`lockTenantTable`), a residual `23505 unique_violation`, or a `40P01`/`40001` that exhausted the write retries (`wrapConnErr`) — retryable |
-| `role_assignment_forbidden` | 403 | A non-`tenant_owner` caller added, changed, or removed a `tenant_owner` group mapping (GM-5) |
-| `catalog_service_unavailable` | 503 | Catalog Service unreachable AND the local `gm:departments` cache is cold — write fails closed |
-| `db_unavailable` | 503 | A Postgres connectivity/resource error (SQLSTATE class 08/53/57/58, excluding `query_canceled`), a `55P03` lock timeout outside the reconcile lock, or a closed pool (`pgcommon.IsPoolClosed`, `wrapConnErr` in `tenanttx.go`) |
-| `request_timeout` | 503 | A per-transaction `statement_timeout` cancellation (`57014`) or the request deadline expiring (`context.DeadlineExceeded`) — a slow request, distinguishable from `db_unavailable` (same status gincommon's request timeout uses). Checked before the conflict codes, so a deadline that expires during a retry backoff is 503, not 409. Counted in `iam_group_mapping_request_timeouts_total{route}` |
-| `internal_server_error` | 500 | Any error with no recognized domain code (logged with cause and `trace_id`) |
-| `client_closed_request` | 499 | The client canceled the request — debug log only, no 500, kept out of 5xx SLOs |
-| `unauthorized` | 401 | Missing/invalid `RequestContext`, or docs bearer-token gate failure |
-| `forbidden` | 403 | Role check or `requireOwnTenant` mismatch |
-| `unsupported_media_type` | 415 | Non-`application/json` body on a POST/PUT/PATCH route with `requireJSONContentType` |
-| `not_found` | 404 | Unknown route (`engine.NoRoute`) |
-| `method_not_allowed` | 405 | Known path, wrong verb (`engine.NoMethod`) |
+| `INVALID_ROLE` | 400 | `role_code = "member"` on a tenant-role mapping — rejected at both the domain layer and the DB `chk_gtrm_no_member` constraint |
+| `INVALID_REQUEST` | 400 | A malformed `:id` tenant UUID or an invalid field value (unknown role/dept role, non-UUID `department_id`, bad or duplicate `keycloak_group_name`) |
+| `ROLE_ASSIGNMENT_FORBIDDEN` | 403 | A non-`tenant_owner` caller added, changed, or removed a `tenant_owner` group mapping (GM-5) |
+| `MAPPING_CONFLICT` | 409 | Concurrent write to the same tenant+table: `PG_LOCK_TIMEOUT` expired on the reconcile advisory lock (`lockTenantTable`), a residual `23505 unique_violation`, or a `40P01`/`40001` that exhausted the write retries (`wrapConnErr`) — retryable |
+| `DEPARTMENT_NOT_IN_CATALOG` | 422 | A `department_id` doesn't exist or isn't active in the Catalog Service |
+| `CATALOG_SERVICE_UNAVAILABLE` | 503 | Catalog Service unreachable AND the local `gm:departments` cache is cold — write fails closed |
+| `DB_UNAVAILABLE` | 503 | A Postgres connectivity/resource error (SQLSTATE class 08/53/57/58, excluding `query_canceled`), a `55P03` lock timeout outside the reconcile lock, or a closed pool (`pgcommon.IsPoolClosed`, `wrapConnErr` in `tenanttx.go`) |
+| `REQUEST_TIMEOUT` | 503 | A per-transaction `statement_timeout` cancellation (`57014`) or the request deadline expiring (`context.DeadlineExceeded`) — checked before the conflict codes, so a deadline that expires during a retry backoff is 503, not 409. Counted in `iam_group_mapping_request_timeouts_total{route}` |
+| `CLIENT_CLOSED_REQUEST` | 499 | The client canceled the request — info log only, no 500, kept out of 5xx SLOs |
+| `VALIDATION_FAILED` | 400 | *(platform)* `gincommon.ShouldBindJSON` rejected the body — empty/malformed JSON or a failed `binding:` tag; field failures in `validationErrors` |
+| `PAYLOAD_TOO_LARGE` | 413 | *(platform)* Body over the 1 MiB `maxBodySize` cap |
+| `UNAUTHORIZED` | 401 | *(platform)* Missing/invalid `RequestContext`, or docs bearer-token gate failure |
+| `FORBIDDEN` | 403 | *(platform)* Role check or `requireOwnTenant` mismatch |
+| `UNSUPPORTED_MEDIA_TYPE` | 415 | *(platform)* Non-`application/json` body on a POST/PUT/PATCH route with `requireJSONContentType` |
+| `NOT_FOUND` / `METHOD_NOT_ALLOWED` | 404 / 405 | *(platform)* Unknown route (`engine.NoRoute`) / known path, wrong verb (`engine.NoMethod`) |
+| `INTERNAL_ERROR` | 500 | *(platform)* Any error with no mapped domain code (logged with cause and `trace_id`; no `detail`) |
+
+Business codes are registered once with `problem.MustType("iam-group-mapping", …)` in `internal/adapter/inbound/http/errors.go` (`domainTypes`, keyed by `domain.ErrCode*`): fixed status, `errorCode` = the domain code uppercased, `detail` = the domain error's message. *(platform)* rows are `platform-gincommon/v2` types.
 | — | 405 | Wrong HTTP verb on a known path (`engine.HandleMethodNotAllowed`) |
 
 `internal/core/domain/errors.go` is the complete and only registry for domain-level codes — no other error-code constants exist under `internal/`.

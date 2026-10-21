@@ -18,7 +18,7 @@ graph LR
         p9["iam_group_mapping_db_up\ngauge 1/0 — /readyz Postgres check (dbReadiness)"]
         p10["iam_group_mapping_unknown_event_acknowledged_total\n{consumer, event_type} — unwired event types acked"]
         p11["iam_group_mapping_dead_lettered_messages_total\n{queue, event_type, reason} — retries_exhausted (5th delivery)\nand permanent rejects forwarded to the DLQ"]
-        p12["iam_group_mapping_request_timeouts_total\n{route} — handler answered 503 request_timeout\n(respondDomainError, pre-initialized per route)"]
+        p12["iam_group_mapping_request_timeouts_total\n{route} — handler answered 503 REQUEST_TIMEOUT\n(respondDomainError, pre-initialized per route)"]
     end
 
     subgraph otel["OpenTelemetry Traces"]

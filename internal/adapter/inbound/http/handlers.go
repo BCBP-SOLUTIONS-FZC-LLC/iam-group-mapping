@@ -38,12 +38,12 @@ func actorFrom(c *gin.Context) domain.Actor {
 }
 
 // parseTenantID extracts and validates the ":id" path parameter shared by
-// every route in this adapter. On failure it writes the invalid_request
-// envelope itself and returns ok == false, so callers can just `return`.
+// every route in this adapter. On failure it writes the 400 INVALID_REQUEST
+// problem itself and returns ok == false, so callers can just `return`.
 func parseTenantID(c *gin.Context) (uuid.UUID, bool) {
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
-		respondInvalidRequest(c)
+		respondInvalidRequest(c, "tenant id must be a valid UUID")
 		return uuid.UUID{}, false
 	}
 	return id, true
