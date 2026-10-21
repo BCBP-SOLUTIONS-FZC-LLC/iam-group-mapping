@@ -39,6 +39,19 @@ everything to date lives here under `[Unreleased]`.
   snippet only for a non-problem response).
 
 ### Fixed
+- **Helm: the route SecurityPolicy now merges with the Gateway-level policy**
+  (`ingress.securityPolicy.mergeType`, default `StrategicMerge`, rendered into
+  the SecurityPolicy spec only when non-empty). Without `mergeType`, Envoy
+  Gateway applies only the most specific SecurityPolicy, so enabling this
+  chart's HTTPRoute policy REPLACED the Gateway's on these routes — dropping
+  its JWT validation and ext_authz (AuthZ Enrichment, which sets the trusted
+  identity headers; IAM HLD §11.1). `mergeType` requires Envoy Gateway ≥ v1.8;
+  set `""` only on an older gateway, and there leave the policy disabled.
+  `values-production.yaml` enables the policy (with `jwt`): after the merge
+  the route's `jwt` still wins for that feature and ext_authz is inherited
+  from the Gateway policy (this chart sets no `extAuth`). The policy also
+  renders whenever `ingress.gateway.jwt.providers` is set, so `mergeType`
+  applies there too. `docs/runbooks.md` notes the v1.8 requirement.
 - **Runtime CA bundle (DSA-6572-1):** distroless static-debian13 (pinned digest
   already the latest upstream) ships ca-certificates 20250419; 20250419+deb13u1
   removes the distrusted Comodo "AAA Certificate Services" and "emSign ECC Root
