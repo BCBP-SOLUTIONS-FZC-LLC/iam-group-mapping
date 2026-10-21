@@ -8,11 +8,11 @@
 ########################################
 # go.mod declares a `tool` dependency (golangci-lint/v2, see the `tool (...)`
 # block and Makefile's `lint` target) — that directive requires Go >= 1.24 to
-# even parse go.mod, so the builder must track go.mod's `go 1.26.9` line, not
-# lag behind it. 1.26.9 additionally carries the go1.26.9 stdlib security
-# fixes (crypto/tls, net/http, encoding/xml, encoding/asn1, html/template,
-# net/url — see `make vuln-check`).
-FROM golang:1.26.9-bookworm@sha256:d9c68c2c51161e12fd77e4c6320687c9cd86e1af1e3ad6e6cd63ff970641453c AS builder
+# even parse go.mod, so the builder must track go.mod's `go 1.26.10` line, not
+# lag behind it. 1.26.10 additionally carries the go1.26.10 stdlib security
+# fixes (crypto/x509 GO-2026-6809, on top of 1.26.9's crypto/tls, net/http,
+# encoding/xml, encoding/asn1, html/template, net/url — see `make vuln-check`).
+FROM golang:1.26.10-bookworm@sha256:fe3da92a5cb2881e4aa75e625cb0b7c50571632fb4cf340cbe53e6ccdcffdd51 AS builder
 
 ARG BUILD_VERSION=dev
 ARG SOURCE_DATE_EPOCH=0

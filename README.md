@@ -221,7 +221,7 @@ There is **no CronJob** in this service's Helm chart. The only periodic work —
 
 ### Prerequisites
 
-- Go 1.26.9+ (matches `go.mod`)
+- Go 1.26.10+ (matches `go.mod`)
 - Docker (required for Postgres/Valkey integration+RLS tests via `testcontainers-go`, and for the floci SQS emulator)
 - `golangci-lint`, `swag`, and `govulncheck` are managed as Go tools — no separate install needed
 
@@ -492,7 +492,7 @@ Every alert's `runbook_url` points at [`docs/observability/runbooks.md`](docs/ob
 
 Unlike a sibling service that ships a separate CronJob-dispatched binary, this repo produces exactly one image: `cmd/group-mapping` is both the `ENTRYPOINT` and the process running the HTTP server, the in-process SQS consumer, and the hourly `processed_events` cleanup goroutine — there is no second binary.
 
-Two-stage `Dockerfile`: `golang:1.26.9-bookworm` builder (base image pinned to a SHA digest), runtime is `gcr.io/distroless/static-debian13:nonroot` (no shell, non-root) — only the compiled binary is copied in. `EXPOSE 8080 8081 9090`.
+Two-stage `Dockerfile`: `golang:1.26.10-bookworm` builder (base image pinned to a SHA digest), runtime is `gcr.io/distroless/static-debian13:nonroot` (no shell, non-root) — only the compiled binary is copied in. `EXPOSE 8080 8081 9090`.
 
 ### Helm chart
 

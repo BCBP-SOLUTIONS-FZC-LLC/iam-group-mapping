@@ -14,6 +14,12 @@ This service has never been deployed and no version has ever been tagged —
 everything to date lives here under `[Unreleased]`.
 
 ### Fixed
+- **Go 1.26.9 → 1.26.10 (GO-2026-6809, `crypto/x509`):** `go.mod` `go` directive
+  and the digest-pinned builder image
+  (`golang:1.26.10-bookworm@sha256:fe3da92a…dd51`) bumped; govulncheck flagged
+  the stdlib vulnerability (fixed in go1.26.10) and failed CI's vulnerability
+  check, and Trivy flagged the same CVE in the built binary. `make vuln-check`:
+  0 reachable vulnerabilities. No module dependency changes.
 - **AL-5 audit contract (CRITICAL — GM-AL-GAP-001):** `auditlog.Client.auditRequest`
   was missing the `action` and `source_event_type` JSON fields required by
   `iam-audit-log`'s `BuildDirectWriteEntry`. Every AL-5 call from this service
