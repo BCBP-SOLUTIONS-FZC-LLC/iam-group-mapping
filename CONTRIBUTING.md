@@ -4,7 +4,7 @@ This is an internal IAM microservice for the XpertPMS platform. This guide cover
 
 ## Prerequisites
 
-- Go 1.26.9+ (matches `go.mod`)
+- Go 1.26.10+ (matches `go.mod`)
 - Docker (required for PostgreSQL + Valkey integration/RLS tests via `testcontainers-go`, and for floci SQS emulation)
 - `golangci-lint`, `swag`, and `govulncheck` are managed as Go tools (`go.mod`'s `tool` directive) — no separate install needed
 - Read access to the private `platform-*` modules (`github.com/BCBP-SOLUTIONS-FZC-LLC/*`, fetched over the network — there are no `replace` directives or vendored copies). Locally: `export GOPRIVATE=github.com/BCBP-SOLUTIONS-FZC-LLC/* GONOSUMDB=github.com/BCBP-SOLUTIONS-FZC-LLC/*` plus git credentials for github.com. Docker builds take the token as a BuildKit secret (`docker build --secret id=go_private_token,src=<token-file> .`; CI passes `GO_PRIVATE_TOKEN`) — the Dockerfile fails fast without it
