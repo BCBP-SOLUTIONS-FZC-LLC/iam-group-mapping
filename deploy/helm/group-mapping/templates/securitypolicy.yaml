@@ -6,7 +6,7 @@
 # Envoy Gateway SecurityPolicy — attaches JWT validation (always, whenever
 # ingress.gateway.jwt.providers is set; httproute.yaml refuses to render
 # without it unless allowUnauthenticated) and optional CORS to the HTTPRoute.
-# Requires Envoy Gateway v1.1+ (gateway.envoyproxy.io/v1alpha1, targetRefs).
+# Requires Envoy Gateway v1.8+ (mergeType, below; gateway.envoyproxy.io/v1alpha1, targetRefs).
 #
 # Trusted-header forgery: Envoy's jwt_authn filter removes every
 # claimToHeaders header name from the incoming request (for every
@@ -14,6 +14,12 @@
 # sets it from the verified claim. No separate "strip" step is added: a
 # route-level RequestHeaderModifier runs in the router filter, AFTER
 # jwt_authn, and would delete the verified claim headers as well.
+# mergeType (ingress.securityPolicy.mergeType, default StrategicMerge) merges
+# this route policy with the Gateway-level SecurityPolicy. Unset, Envoy
+# Gateway applies only the most specific policy, so this one would REPLACE the
+# gateway's — dropping its JWT validation and ext_authz (AuthZ Enrichment,
+# which sets the trusted x-tenant-id / x-user-id / ... identity headers) on
+# these routes. mergeType needs Envoy Gateway v1.8+.
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy
 metadata:
@@ -25,6 +31,9 @@ spec:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: {{ include "group-mapping.fullname" . }}
+  {{- with $sp.mergeType }}
+  mergeType: {{ . }}
+  {{- end }}
   {{- with $jwtProviders }}
   jwt:
     # Never optional: a request without a valid token is rejected (401)

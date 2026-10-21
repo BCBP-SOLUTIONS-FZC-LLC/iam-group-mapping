@@ -312,7 +312,10 @@ In the cluster, before the first release:
   of two options:
   - `ingress.enabled` with `ingress.gateway.jwt.providers`: the chart renders
     the HTTPRoute plus an Envoy Gateway JWT SecurityPolicy, and every provider
-    maps `x-user-id`, `x-tenant-id` and `x-tenant-roles` from the token.
+    maps `x-user-id`, `x-tenant-id` and `x-tenant-roles` from the token. The
+    policy sets `mergeType: StrategicMerge`, so it merges with the
+    Gateway-level SecurityPolicy (the gateway's ext_authz stays on the route)
+    instead of replacing it — this needs Envoy Gateway v1.8 or later.
   - `ingress.externallyManaged.owner`, naming the team or file that owns an
     external route. That route must honor the same contract: the three headers
     are stripped from client requests and set only from the verified token.

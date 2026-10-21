@@ -738,9 +738,21 @@ ingress:
     owner: ""   # e.g. "platform-gateway team — gateways/iam-routes.yaml"
 
   # Envoy Gateway SecurityPolicy — CORS and gateway-level rate limiting.
-  # Requires gateway.envoyproxy.io/v1alpha1 CRD (Envoy Gateway v0.6+).
+  # Requires gateway.envoyproxy.io/v1alpha1 CRD (Envoy Gateway v1.8+ for
+  # mergeType).
   securityPolicy:
     enabled: false
+    # Merge this route policy with the Gateway-level SecurityPolicy instead of
+    # replacing it, so the gateway's JWT + ext_authz (AuthZ Enrichment's
+    # trusted identity headers) stay in force on these routes. StrategicMerge |
+    # JSONMerge; requires Envoy Gateway >= v1.8. Set "" only on an older
+    # gateway (where the unknown field would be pruned or rejected) — and on
+    # such a gateway do not enable this policy at all: it would replace the
+    # gateway policy. (This chart's SecurityPolicy also renders whenever
+    # ingress.gateway.jwt.providers is set, regardless of enabled.) The route's
+    # own jwt block wins over the gateway's for that feature; extAuth, which
+    # this chart never sets, is inherited from the gateway policy.
+    mergeType: StrategicMerge
     cors:
       enabled: false
       allowOrigins: []
