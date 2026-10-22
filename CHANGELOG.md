@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 `.github/workflows/changelog-check.yml` requires every PR touching
 `cmd/`, `internal/`, `api/`, or `deploy/` to add an entry under
 `## [Unreleased]`; `.github/scripts/verify-changelog-entry.sh` requires a
+
+### Fixed
+
+- **Org & Membership caller identity corrected (2026-10-23).** Every place that named the GM-I1 caller used a namespace, ServiceAccount and pod label that Org & Membership doesn't have (`iam-org-membership` / `org-membership` / `org-membership`). Org & Membership runs in the platform `iam` namespace as ServiceAccount `iam-org-membership`, with pod label `app.kubernetes.io/name: iam-org-membership` (its chart's defaults). Fixed in the CI values, the production-CI overrides and the `values.yaml` examples, and the three `REPLACE_ME_ORG_MEMBERSHIP_*` placeholders in `values-production.yaml` are now filled with those values (the other `REPLACE_ME` guards are unchanged). The mesh principal is `cluster.local/ns/iam/sa/iam-org-membership`.
+- `api/asyncapi.yaml`: the envelope description named platform-events v2.1.0; it is v2.2.1.
 matching `## [X.Y.Z]` section before a version tag can be released.
 
 ## [Unreleased]

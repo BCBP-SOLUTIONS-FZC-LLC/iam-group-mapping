@@ -29,7 +29,7 @@ env:
 mesh:
   authorizationPolicy:
     internalCallerPrincipals:
-      - cluster.local/ns/iam-org-membership/sa/org-membership
+      - cluster.local/ns/iam/sa/iam-org-membership
 
 networkPolicy:
   ingressControllerNamespaceSelector:
@@ -42,10 +42,10 @@ networkPolicy:
   internalCallers:
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: iam-org-membership
+          kubernetes.io/metadata.name: iam
       podSelector:
         matchLabels:
-          app.kubernetes.io/name: org-membership
+          app.kubernetes.io/name: iam-org-membership
   egress:
     postgres:
       to:
