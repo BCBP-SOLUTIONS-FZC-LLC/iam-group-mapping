@@ -22,7 +22,8 @@
 #   6. the chart's fail() guards still fire (each render MUST fail) —
 #      including REPLACE_ME on the raw values-production.yaml and every
 #      strictProduction guard
-#   7. Grafana dashboard: chart copy == deploy/monitoring copy
+#   7. Grafana dashboard: chart copy == deploy/monitoring copy; HELM_VERSION
+#      in release.yml == validate-chart.yml
 #   8. Enterprise Platform Observability Standard
 #      (check-metrics-standard.py): namespace tiers, naming, required labels,
 #      registry and label-vocabulary compliance of the metric inventory, and
@@ -358,5 +359,13 @@ if ! cmp -s deploy/monitoring/grafana-dashboard.json "$CHART/dashboards/group-ma
   exit 1
 fi
 python3 -m json.tool deploy/monitoring/grafana-dashboard.json >/dev/null
+
+echo "── Helm version pin"
+want=$(sed -nE "s/^  HELM_VERSION: *'?([^' ]+)'?.*/\1/p" .github/workflows/validate-chart.yml)
+got=$(sed -nE "s/^  HELM_VERSION: *'?([^' ]+)'?.*/\1/p" .github/workflows/release.yml)
+if [ -z "$want" ] || [ "$want" != "$got" ]; then
+  echo "::error title=Helm pin drift::HELM_VERSION validate-chart.yml=${want:-unset} release.yml=${got:-unset} — deploy with the Helm CI validated"
+  exit 1
+fi
 
 echo "Chart validation passed."
