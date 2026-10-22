@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Helm chart gate — local only: its CI workflow (validate-chart.yml) was
-# removed in #21 (2026-08-05). Run it with helm,
+# Helm chart gate (validate-chart.yml, CI job "Validate / Chart") — also
+# runnable locally with helm,
 # kubeconform, promtool and python3+PyYAML on PATH:
 #   bash .github/scripts/validate-chart.sh
 #

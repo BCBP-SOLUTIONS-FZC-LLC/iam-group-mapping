@@ -5,14 +5,17 @@
 #   validate-test ──────┐
 #   build-image ────────┤──► trivy ──────┐
 #                       │   smoke ───────┤──► pr-summary (PR events only)
-#                       └────────────────┤──► push       (push events only, needs quality too)
-#   validate-quality ───────────────────┘
+#                       └────────────────┤──► push       (push events only, needs quality + chart too)
+#   validate-quality ───────────────────┤
+#   validate-chart ─────────────────────┘
 #
 # build-image lints the Dockerfile (Hadolint + .dockerignore check) as its
 # first steps, before the expensive build — a lint failure never starts the
 # build, and there's no separate lint-dockerfile job to pay a job-minute for.
 # validate-test runs the race+coverage gate and gates trivy/smoke (correctness).
 # validate-quality gates push/release only (style + lint).
+# validate-chart (helm lint/render, kubeconform, promtool, monitoring drift,
+# fail() guards, metrics standard) gates push too.
 # pr-summary posts a status table on pull_request events (skipped if upstream jobs fail).
 #
 # paths-ignore skips this entire (expensive) pipeline for commits that only
@@ -55,6 +58,12 @@ jobs:
   validate-quality:
     name: Validate / Quality
     uses: ./.github/workflows/validate-quality.yml
+    secrets: inherit
+
+  # ── runs in parallel with the others: the Helm chart gate ────────────────
+  validate-chart:
+    name: Validate / Chart
+    uses: ./.github/workflows/validate-chart.yml
     secrets: inherit
 
   # ── runs in parallel with validate-test + validate-quality ───────────────
@@ -257,7 +266,7 @@ jobs:
   pr-summary:
     name: PR summary
     runs-on: ubuntu-latest
-    needs: [validate-test, validate-quality, build-image, trivy, smoke]
+    needs: [validate-test, validate-quality, validate-chart, build-image, trivy, smoke]
     if: github.event_name == 'pull_request'
     timeout-minutes: 5
     permissions:
@@ -286,7 +295,7 @@ jobs:
   push:
     name: Push image → GHCR
     runs-on: ubuntu-latest
-    needs: [validate-test, trivy, smoke, validate-quality]
+    needs: [validate-test, trivy, smoke, validate-quality, validate-chart]
     if: github.event_name == 'push'
     # amd64-only publish with provenance/SBOM attestations can exceed 10 minutes.
     timeout-minutes: 25
