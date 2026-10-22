@@ -38,7 +38,7 @@ mesh:
   authorizationPolicy:
     enabled: true
     internalCallerPrincipals:
-      - cluster.local/ns/iam-org-membership/sa/org-membership
+      - cluster.local/ns/iam/sa/iam-org-membership
     gatewayPrincipals:
       - cluster.local/ns/gateway/sa/envoy-default-gateway
   peerAuthentication:

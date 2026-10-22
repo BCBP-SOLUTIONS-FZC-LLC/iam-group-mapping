@@ -18,7 +18,7 @@ networkPolicy:
   internalCallers:
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: iam-org-membership
+          kubernetes.io/metadata.name: iam
       podSelector:
         matchLabels:
-          app.kubernetes.io/name: org-membership
+          app.kubernetes.io/name: iam-org-membership

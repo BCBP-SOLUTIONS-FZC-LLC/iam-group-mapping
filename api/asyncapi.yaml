@@ -398,7 +398,7 @@ components:
     platformEventsEnvelope:
       description: |
         Message body is the platform-events canonical envelope
-        (`events.Envelope[json.RawMessage]`, platform-events v2.1.0) as
+        (`events.Envelope[json.RawMessage]`, platform-events v2.2.1) as
         UTF-8 JSON. `data` is plain JSON when the producer runs without a
         Glue registry (dev/test); otherwise it is a base64 string of the
         Glue wire format (`[0x03][0x00][16-byte schema version UUID]` +

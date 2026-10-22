@@ -446,10 +446,10 @@ networkPolicy:
   #   internalCallers:
   #     - namespaceSelector:
   #         matchLabels:
-  #           kubernetes.io/metadata.name: iam-org-membership
+  #           kubernetes.io/metadata.name: iam
   #       podSelector:
   #         matchLabels:
-  #           app.kubernetes.io/name: org-membership
+  #           app.kubernetes.io/name: iam-org-membership
   # L3/L4 only — the port split keeps callers off each other's routes, but
   # identity (mTLS principals) is mesh.authorizationPolicy below.
   internalCallers: []
@@ -563,7 +563,7 @@ mesh:
     # through additionalRules.
     enabled: false
     # SPIFFE principals, "<trust-domain>/ns/<namespace>/sa/<serviceaccount>":
-    #   - cluster.local/ns/iam-org-membership/sa/org-membership
+    #   - cluster.local/ns/iam/sa/iam-org-membership
     internalCallerPrincipals: []
     # gatewayPrincipals — OPTIONAL. Envoy Gateway's data-plane pods are
     # usually NOT mesh-injected, so their requests arrive in plaintext with

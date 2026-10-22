@@ -154,10 +154,10 @@ networkPolicy:
   internalCallers:
     - namespaceSelector:
         matchLabels:
-          kubernetes.io/metadata.name: REPLACE_ME_ORG_MEMBERSHIP_NAMESPACE   # e.g. iam-org-membership
+          kubernetes.io/metadata.name: iam                  # Org & Membership runs in the platform iam namespace
       podSelector:
         matchLabels:
-          app.kubernetes.io/name: REPLACE_ME_ORG_MEMBERSHIP_APP_NAME        # e.g. org-membership
+          app.kubernetes.io/name: iam-org-membership        # the iam-org-membership chart's selector label
   egress:
     dns:
       to:
@@ -213,7 +213,7 @@ mesh:
   authorizationPolicy:
     enabled: true
     internalCallerPrincipals:
-      - REPLACE_ME_ORG_MEMBERSHIP_PRINCIPAL      # e.g. cluster.local/ns/iam-org-membership/sa/org-membership
+      - cluster.local/ns/iam/sa/iam-org-membership   # the iam-org-membership chart's ServiceAccount
     # Envoy Gateway is usually NOT mesh-injected, so /api/* is allowed from
     # any source on the http port (gateway JWT + NetworkPolicy). If your
     # gateway IS injected, list its principal here and set
