@@ -58,7 +58,7 @@ Emitted by the shared libraries on this service's `/metrics` under the same iden
 | `platform_http_request_timeouts_total` | platform-gincommon | counter | proposed | `method`, `route` |
 | `platform_http_panics_total` | platform-gincommon | counter | proposed | `method`, `route` |
 | `platform_http_rate_limited_requests_total` | platform-gincommon | counter | proposed | `method`, `route` |
-| `platform_unclassified_errors_total` | platform-gincommon | counter | proposed | `transport` |
+| `platform_unclassified_errors_total` | platform-gincommon | counter | canonical | `transport` |
 | `platform_messages_received_total` | platform-events | counter | canonical | `queue` |
 | `platform_messages_processed_total` | platform-events | counter | canonical | `queue`, `event_type` |
 | `platform_messages_failed_total` | platform-events | counter | canonical | `queue`, `event_type`, `reason`<br>`reason` ∈ `malformed`, `decode_error`, `handler_error`, `handler_panic`, `dead_letter_error` |
@@ -187,6 +187,7 @@ Labels of the shared metrics above, from the registry mirror.
 | `state` | `idle`, `acquired`, `constructing` | fixed | Connection pool connection state. |
 | `status_class` | `2xx`, `4xx`, `5xx` | fixed | Response class. |
 | `strategy` | any | bounded | Domain metric strategy (IAM registry). |
+| `transport` | `http`, `grpc` | fixed | Inbound transport of the request (platform_unclassified_errors_total). |
 | `version` | any | one per deploy | Build version of the binary. Only on platform_build_info. |
 | `violation_type` | `cross_tenant_access`, `missing_or_invalid_guc`, `missing_primary_email`, `other` | fixed | Row-level-security violation class recorded in rls_violation_log (iam_rls_violations_total only). |
 

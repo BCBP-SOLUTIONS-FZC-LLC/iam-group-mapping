@@ -165,6 +165,10 @@ labels:
     meaning: Connection pool connection state.
     values: [idle, acquired, constructing]
     cardinality: fixed
+  transport:
+    meaning: Inbound transport of the request (platform_unclassified_errors_total).
+    values: [http, grpc]
+    cardinality: fixed
 
 # Tier 1: platform_*
 platform_metrics:
@@ -215,6 +219,14 @@ platform_metrics:
     type: counter
     owner: platform-gincommon
     allowed_labels: [method, route]
+  # Approved 2026-10-16 (platform-gincommon LLD OQ-25): errors answered as a
+  # generic internal error (HTTP 500 internal-error, gRPC Internal) — a
+  # programming defect. transport is http|grpc.
+  platform_unclassified_errors_total:
+    status: canonical
+    type: counter
+    owner: platform-gincommon
+    allowed_labels: [transport]
   platform_messages_received_total:
     status: canonical
     type: counter

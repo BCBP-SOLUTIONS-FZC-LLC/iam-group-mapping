@@ -1,4 +1,5 @@
-# CI-only values for `helm lint` / `helm template` (validate-chart.yml).
+# Values for `helm lint` / `helm template` in .github/scripts/validate-chart.sh
+# (local chart gate; its CI workflow was removed in #21).
 # Supplies exactly what the chart's required/fail() guards demand so the
 # default topology renders; every credential is a non-functional
 # placeholder — nothing here is ever deployed.

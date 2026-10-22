@@ -194,7 +194,7 @@ metrics:
   - {name: platform_http_request_timeouts_total, tier: library, owner: platform-gincommon, type: counter, labels: [method, route], status: library, registry_status: proposed}
   - {name: platform_http_panics_total, tier: library, owner: platform-gincommon, type: counter, labels: [method, route], status: library, registry_status: proposed}
   - {name: platform_http_rate_limited_requests_total, tier: library, owner: platform-gincommon, type: counter, labels: [method, route], status: library, registry_status: proposed}
-  - {name: platform_unclassified_errors_total, tier: library, owner: platform-gincommon, type: counter, labels: [transport], status: library, registry_status: proposed}
+  - {name: platform_unclassified_errors_total, tier: library, owner: platform-gincommon, type: counter, labels: [transport], status: library, registry_status: canonical}
   # platform-events (SQS consumer, inbox, DLQ publisher)
   - {name: platform_messages_received_total, tier: library, owner: platform-events, type: counter, labels: [queue], status: library, registry_status: canonical}
   - {name: platform_messages_processed_total, tier: library, owner: platform-events, type: counter, labels: [queue, event_type], status: library, registry_status: canonical}
