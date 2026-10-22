@@ -4,7 +4,7 @@ Platform library rules and observability standards enforced by golangci `depguar
 
 ## Events: through platform-events only
 
-Every event, dedup record and (should the service ever publish) outbox entry goes through platform-events (`platform-events/v2` v2.1.0).
+Every event, dedup record and (should the service ever publish) outbox entry goes through platform-events (`platform-events/v2` v2.2.1).
 
 - **Consume (offboarding):** `events.NewSQSConsumer` with `consumeradapter.Options(...)` (retry, dead-letter handler, `events.GlueDecodeCodec` for Glue-encoded payloads, `WithDLQForwarding`, visibility/handler/drain timeouts), and `OffboardingConsumer.Pipeline` as the handler.
 - **Consume (catalog, optional):** a second `events.NewSQSConsumer` started only when `CATALOG_SQS_QUEUE_URL` is set, with `consumeradapter.CatalogOptions()` (`WithConcurrency(1)`, `WithMaxReceiveCount(3)`, `GlueDecodeCodec`, `HandlerTimeout(10s)`, `DrainTimeout(15s)`), and `CatalogConsumer.Handle` as the handler. No DLQ forwarding, no inbox dedup — invalidation is idempotent.
