@@ -20,6 +20,7 @@ const rows = [
   ['Trivy CVE scan', 'trivy'],
   ['Smoke tests', 'smoke'],
   ['Code quality', 'validate-quality'],
+  ['Helm chart', 'validate-chart'],
 ];
 
 const table = rows

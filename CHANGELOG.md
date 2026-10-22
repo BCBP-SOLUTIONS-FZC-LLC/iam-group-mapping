@@ -6,11 +6,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 `.github/workflows/changelog-check.yml` requires every PR touching
 `cmd/`, `internal/`, `api/`, or `deploy/` to add an entry under
 `## [Unreleased]`; `.github/scripts/verify-changelog-entry.sh` requires a
-
-### Fixed
-
-- **Org & Membership caller identity corrected (2026-10-23).** Every place that named the GM-I1 caller used a namespace, ServiceAccount and pod label that Org & Membership doesn't have (`iam-org-membership` / `org-membership` / `org-membership`). Org & Membership runs in the platform `iam` namespace as ServiceAccount `iam-org-membership`, with pod label `app.kubernetes.io/name: iam-org-membership` (its chart's defaults). Fixed in the CI values, the production-CI overrides and the `values.yaml` examples, and the three `REPLACE_ME_ORG_MEMBERSHIP_*` placeholders in `values-production.yaml` are now filled with those values (the other `REPLACE_ME` guards are unchanged). The mesh principal is `cluster.local/ns/iam/sa/iam-org-membership`.
-- `api/asyncapi.yaml`: the envelope description named platform-events v2.1.0; it is v2.2.1.
 matching `## [X.Y.Z]` section before a version tag can be released.
 
 ## [Unreleased]
@@ -46,6 +41,11 @@ everything to date lives here under `[Unreleased]`.
   snippet only for a non-problem response).
 
 ### Fixed
+- **Org & Membership caller identity corrected (2026-10-23).** Every place that named the GM-I1 caller used a namespace, ServiceAccount and pod label that Org & Membership doesn't have (`iam-org-membership` / `org-membership` / `org-membership`). Org & Membership runs in the platform `iam` namespace as ServiceAccount `iam-org-membership`, with pod label `app.kubernetes.io/name: iam-org-membership` (its chart's defaults). Fixed in the CI values, the production-CI overrides and the `values.yaml` examples, and the three `REPLACE_ME_ORG_MEMBERSHIP_*` placeholders in `values-production.yaml` are now filled with those values (the other `REPLACE_ME` guards are unchanged). The mesh principal is `cluster.local/ns/iam/sa/iam-org-membership`.
+- `api/asyncapi.yaml`: the envelope description named platform-events v2.1.0; it is v2.2.1.
+- **Registry mirror: `platform_unclassified_errors_total` (2026-10-23).** platform-gincommon emits it (approved 2026-10-16, gincommon LLD OQ-25), but `deploy/monitoring/metrics-registry.yaml` didn't mirror it, so `make metrics-check` / `validate-chart.sh` failed. Added as `canonical` with label `transport` (now in the label vocabulary: `http`, `grpc`); the inventory's `registry_status` corrected from `proposed` to `canonical`; `docs/observability/metric-registry.md` regenerated.
+- **`validate-chart.sh` runs clean again.** Its "Helm version pin" step compared `release.yml` against `.github/workflows/validate-chart.yml`, which #21 removed, so it could never pass; the step is removed. 
+- **The Helm chart gate runs in CI again.** #21 (2026-08-05) removed `.github/workflows/validate-chart.yml` and its CI job, so nothing in CI linted or rendered the chart, checked its `fail()` guards, its monitoring drift or the metrics standard (the registry-mirror gap above went unnoticed). The workflow is restored as before (Helm v4.2.3; kubeconform and promtool pinned and checksum-verified) and called from `ci.yml` as **`Validate / Chart`**, which now also gates the image push and appears in the PR summary.
 - **Helm: the route SecurityPolicy now merges with the Gateway-level policy**
   (`ingress.securityPolicy.mergeType`, default `StrategicMerge`, rendered into
   the SecurityPolicy spec only when non-empty). Without `mergeType`, Envoy
