@@ -666,9 +666,11 @@ Two sections a producing service's architecture doc would carry here — a **con
 ## Developer tools
 
 - **Swagger UI** at `/swagger/index.html` — BCBP-themed (dark, purple/magenta gradient), generated from handler annotations via `make swag`; the only REST API doc surface (no hand-maintained OpenAPI spec).
-- **AsyncAPI event catalog** at `/asyncapi` — same theme, renders `api.AsyncAPISpec` (the embedded `api/asyncapi.yaml`), grouped into "Published Messages"/"Consumed Messages" sections by the spec's `components.tags`; only "Consumed Messages" (`TenantMembershipsPurged`) has any content today.
+- **AsyncAPI event catalog** at `/asyncapi` — same theme, renders `api.AsyncAPISpec` (the embedded `api/asyncapi.yaml`), grouped into "Published Messages"/"Consumed Messages" sections by the spec's `components.tags`; only "Consumed Messages" (`TenantMembershipsPurged`, `DepartmentCatalogChanged`) has any content.
 - **Landing page** at `/` — links to both UIs and the raw AsyncAPI spec (`/asyncapi.yaml`).
 - **`make docs-serve`** — runs the service and prints every doc URL.
+- **`.githooks/pre-push`** — local push gate: builds the Docker image (`linux/amd64`) and runs a Trivy CVE scan (CRITICAL/HIGH/UNKNOWN, fixed CVEs only), mirroring the CI `trivy` job. Installed by `make setup` / `make install-hooks`. Skip once with `SKIP_TRIVY=1 git push` or `--no-verify` when Docker is unavailable; `make trivy` runs it standalone.
+- **Claude Code automations** (`.claude/`) — pre-configured for Claude Code sessions: a `PreToolUse` guard hook (`guard-invariants.sh`) that blocks edits violating eight service invariants before they reach CI; a `PostToolUse` gofmt hook; a `metrics-contract-reviewer` subagent for observability-contract review; and a `/pre-pr` skill that runs all 10 local CI gates before pushing.
 
 ## Session-specific decisions
 
