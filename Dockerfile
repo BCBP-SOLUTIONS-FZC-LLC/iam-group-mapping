@@ -9,10 +9,9 @@
 # go.mod declares a `tool` dependency (golangci-lint/v2, see the `tool (...)`
 # block and Makefile's `lint` target) — that directive requires Go >= 1.24 to
 # even parse go.mod, so the builder must track go.mod's `go 1.26.10` line, not
-# lag behind it. 1.26.10 additionally carries the go1.26.10 stdlib security
-# fixes (crypto/x509 GO-2026-6809, on top of 1.26.9's crypto/tls, net/http,
-# encoding/xml, encoding/asn1, html/template, net/url — see `make vuln-check`).
-FROM golang:1.26.10-bookworm@sha256:fe3da92a5cb2881e4aa75e625cb0b7c50571632fb4cf340cbe53e6ccdcffdd51 AS builder
+# lag behind it. 1.26.11 fixes CVE-2026-97054 (HTTP/1 MaxBytesReader
+# connection-state corruption) on top of 1.26.10's stdlib security fixes.
+FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS builder
 
 ARG BUILD_VERSION=dev
 ARG SOURCE_DATE_EPOCH=0
@@ -88,11 +87,12 @@ COPY --from=builder /out/group-mapping /group-mapping
 # 20250419; 20250419+deb13u1 (DSA-6572-1, Debian 12 equivalent DLA-4845-1)
 # removes two distrusted roots, Comodo "AAA Certificate Services" and
 # "emSign ECC Root CA - G3", and the Go binary trusts exactly this file for
-# every outbound TLS connection. The golang:1.26.10-bookworm builder already
+# every outbound TLS connection. The golang:1.26.11-bookworm builder already
 # ships ca-certificates 20250419~deb12u2 with both roots removed (verified:
 # 148 certs, vs distroless's 150). Drop this COPY and the .trivyignore entry
 # once distroless ships deb13u1.
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+
 
 USER nonroot:nonroot
 
