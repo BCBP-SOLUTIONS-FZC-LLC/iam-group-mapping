@@ -28,7 +28,7 @@ env:
   IMAGE_NAME: ghcr.io/bcbp-solutions-fzc-llc/iam-group-mapping
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
   # Deploy with the Helm CI validates the chart with — keep equal to
-  # validate-chart.yml's HELM_VERSION (validate-chart.sh fails on drift).
+  # validate-quality.yml's HELM_VERSION (validate-chart.sh fails on drift).
   HELM_VERSION: v4.2.3
 
 jobs:

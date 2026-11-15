@@ -361,10 +361,10 @@ fi
 python3 -m json.tool deploy/monitoring/grafana-dashboard.json >/dev/null
 
 echo "── Helm version pin"
-want=$(sed -nE "s/^  HELM_VERSION: *'?([^' ]+)'?.*/\1/p" .github/workflows/validate-chart.yml)
+want=$(sed -nE "s/^  HELM_VERSION: *'?([^' ]+)'?.*/\1/p" .github/workflows/validate-quality.yml)
 got=$(sed -nE "s/^  HELM_VERSION: *'?([^' ]+)'?.*/\1/p" .github/workflows/release.yml)
 if [ -z "$want" ] || [ "$want" != "$got" ]; then
-  echo "::error title=Helm pin drift::HELM_VERSION validate-chart.yml=${want:-unset} release.yml=${got:-unset} — deploy with the Helm CI validated"
+  echo "::error title=Helm pin drift::HELM_VERSION validate-quality.yml=${want:-unset} release.yml=${got:-unset} — deploy with the Helm CI validated"
   exit 1
 fi
 

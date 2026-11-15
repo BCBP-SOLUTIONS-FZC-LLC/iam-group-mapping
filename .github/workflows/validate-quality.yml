@@ -1,8 +1,11 @@
 # Reusable workflow — quality gate.
 # fmt · tidy · vet · lint (golangci-lint via go tool) · vuln-check ·
-# Dockerfile checks. Called by ci.yml and release.yml. Must pass before
-# push/release; does NOT gate coverage, trivy, or smoke (those only need
-# validate-test.yml).
+# Dockerfile checks · Helm chart validation (lint + render + kubeconform +
+# promtool + monitoring drift + observability standard).
+# Called by ci.yml and release.yml. Must pass before push/release; does NOT
+# gate coverage, trivy, or smoke (those only need validate-test.yml).
+# Helm validation runs inline here (not as a separate job) to keep the
+# parallel job count flat — mirrors iam-org-membership's approach.
 name: Validate / Quality
 
 "on":
@@ -19,12 +22,19 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  HELM_VERSION: v4.2.3
+  # Binaries below are fetched from the upstream GitHub release and checked
+  # against the SHA-256 published alongside it — bump version and checksum together.
+  KUBECONFORM_VERSION: v0.8.0
+  KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+  PROMETHEUS_VERSION: 3.15.0
+  PROMETHEUS_SHA256: 2a542df32eac02ee17b9d844fb2aa1de00dafa5476579ba8a3ba862e9d572ea0
 
 jobs:
   quality:
     name: quality
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -159,3 +169,42 @@ jobs:
             exit 1
           fi
           echo "Dockerfile base images are digest-pinned."
+
+      # Helm chart validation — lint, render, kubeconform, promtool, monitoring
+      # drift, observability standard, runbook anchors, fail() guards, dashboard
+      # copy, Helm version pin. All logic lives in validate-chart.sh so it is
+      # runnable locally with the same tools on PATH.
+      - name: Set up Helm
+        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Install kubeconform + promtool
+        run: |
+          set -euo pipefail
+          bin="${RUNNER_TEMP}/bin"
+          mkdir -p "$bin"
+          cd "$RUNNER_TEMP"
+
+          curl -sSfLo kubeconform.tar.gz \
+            "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          echo "${KUBECONFORM_SHA256}  kubeconform.tar.gz" | sha256sum -c -
+          tar -xzf kubeconform.tar.gz -C "$bin" kubeconform
+
+          prom="prometheus-${PROMETHEUS_VERSION}.linux-amd64"
+          curl -sSfLo prometheus.tar.gz \
+            "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/${prom}.tar.gz"
+          echo "${PROMETHEUS_SHA256}  prometheus.tar.gz" | sha256sum -c -
+          tar -xzf prometheus.tar.gz --strip-components=1 -C "$bin" "${prom}/promtool"
+
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Ensure PyYAML
+        run: python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y --no-install-recommends python3-yaml
+
+      - name: Lint, render, validate
+        env:
+          OUT: ${{ runner.temp }}/chart
+        run: |
+          mkdir -p "$OUT"
+          bash .github/scripts/validate-chart.sh
