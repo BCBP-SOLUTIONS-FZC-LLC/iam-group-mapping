@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	// Driver-error FIXTURES only (constructing the errors wrapConnErr
@@ -14,6 +15,7 @@ import (
 
 	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+	"github.com/google/uuid"
 )
 
 func TestWrapConnErr_NilPassesThrough(t *testing.T) {
@@ -151,5 +153,14 @@ func TestWrapConnErr_DeadlineDuringRetryBackoffIsATimeout(t *testing.T) {
 	// A deadlock that exhausted the retries without a deadline stays a conflict.
 	if gotCode, ok = domain.CodeOf(wrapConnErr(deadlock)); !ok || gotCode != domain.ErrCodeConflict {
 		t.Fatalf("wrapConnErr(deadlock) code=%q ok=%v, want mapping_conflict", gotCode, ok)
+	}
+}
+
+// TestStoredGroupKeys_UnknownTable verifies that an unrecognized table name
+// returns an error immediately without touching the transaction.
+func TestStoredGroupKeys_UnknownTable(t *testing.T) {
+	_, err := storedGroupKeys(context.Background(), nil, "bogus_table", uuid.New())
+	if err == nil || !strings.Contains(err.Error(), "unknown table") {
+		t.Fatalf("expected an unknown-table error, got %v", err)
 	}
 }
