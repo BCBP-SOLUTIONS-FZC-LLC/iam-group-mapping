@@ -18,7 +18,7 @@ This file provides guidance to Claude Code when working with the **Group Mapping
 ## Common Commands
 
 ```bash
-make setup             # Copy .env.example -> .env, install .githooks/pre-commit (run once before anything else)
+make setup             # Copy .env.example -> .env, install .githooks/pre-commit + pre-push (run once before anything else)
 make docker-up         # Start PostgreSQL + Valkey + floci + floci-ui (Docker required)
 make docker-down       # Stop containers
 make compose-up        # Full stack incl. the service itself, built fresh
@@ -54,6 +54,8 @@ make extract-schemas   # schema-gov (Docker): api/asyncapi.yaml *Payload → int
 make schema-validate   # extract + schema-gov validate; fails on extract drift
 make docs-serve        # Run the service, print every doc URL (/, /swagger, /asyncapi.yaml)
 make ci                # tidy + fmt-check + vet + lint + arch-lint + test-ci + build — the core of CI, NOT all of it: CI also runs e2e, the coverage gate, vuln-check, swag-check, and the chart gate (.github/scripts/validate-chart.sh)
+make trivy             # Build the image (linux/amd64) and Trivy-scan it (CRITICAL/HIGH/UNKNOWN, fixed CVEs only); run automatically by .githooks/pre-push on every `git push`
+make install-hooks     # Install .githooks/pre-commit + pre-push into .git/hooks (setup does this too)
 make pin-base-images   # Fetch + pin Dockerfile base-image SHA digests, write .docker-digests
 make clean             # Remove bin/, .coverage/, coverage artifacts
 ```
@@ -69,6 +71,22 @@ go test ./test/rls/... -tags=rls -run TestRLS_NoGUCLeakageAcrossPooledConnection
 **Testcontainers note:** integration/RLS/e2e tests spin up real Postgres + Valkey (+ floci SQS for the consumer integration test) via `testcontainers-go`. Docker must be running; `TESTCONTAINERS_RYUK_DISABLED=true` is set in CI.
 
 **Tool directive note:** `golangci-lint`, `swag`, and `govulncheck` are declared as `tool` entries in `go.mod` and invoked via `go tool <name>` — no separate install needed.
+
+## Claude Code Automations
+
+Configured in `.claude/settings.json` — active for every Claude Code session in this repo:
+
+**Hooks (run automatically on every Edit/Write):**
+- `.claude/hooks/guard-invariants.sh` — **PreToolUse** block: rejects edits that CI would fail. Guards: `.env` edits, immutable migrations on main (MIG-1), session-level `SET app.tenant_id` (RLS-6), `database/sql`/pgxpool direct wiring, SQS SDK outside `cmd/group-mapping/` (GM-EVT-1), `outbox.Enqueue` anywhere (zero-event service), adapter imports in `internal/core/` (arch-lint), and `ResolveGroups` cache writes (GM-D3).
+- `.claude/hooks/gofmt.sh` — **PostToolUse** auto-format: runs `gofmt -w` on every touched `.go` file so `make fmt-check` never fails on Claude's edits.
+
+**Agent:**
+- `.claude/agents/metrics-contract-reviewer.md` — read-only subagent (invoke with `Agent` tool after any metric change). Checks: naming prefix, no direct Prometheus import, inventory completeness, registry mirror, alert/SLO consistency, dashboard expressions, HPA reference, and `metrics_contract_test.go` scrape coverage.
+
+**Skill:**
+- `.claude/skills/pre-pr/SKILL.md` — invoke with `/pre-pr` just before `git push`. Runs all 10 local CI gates: `tidy → fmt-check → vet → lint → arch-lint → swag-check → metrics-check → schema-validate → vuln-check → build`.
+
+**Permissions:** `.env` is in `permissions.deny` — Claude Code cannot edit it even when asked.
 
 ## Architecture
 

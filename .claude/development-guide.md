@@ -34,12 +34,14 @@
 
 # Development Workflow
 
-1. **New feature:** write a failing unit test beside the production code (no `test/unit/` dir — unit tests live next to what they test) or in `test/rls/`/`test/integration/` → implement in `internal/core/service/` → wire in the handler → update swaggo annotations + `make swag` → run `make test-rls` if the change touches RLS/tenant-scoped queries.
+1. **Before your first commit:** run `make setup` — copies `.env.example → .env` and installs both `.githooks/pre-commit` and `.githooks/pre-push` into `.git/hooks/`. Each commit then auto-runs `tidy → fmt-check → vet → lint`; each push auto-runs `make trivy` (Trivy CVE scan of the built image, same gate as CI). Skip Trivy once with `SKIP_TRIVY=1 git push` when Docker is unavailable; `make trivy` runs it standalone anytime.
+2. **New feature:** write a failing unit test beside the production code (no `test/unit/` dir — unit tests live next to what they test) or in `test/rls/`/`test/integration/` → implement in `internal/core/service/` → wire in the handler → update swaggo annotations + `make swag` → run `make test-rls` if the change touches RLS/tenant-scoped queries.
 2. **DB schema change:** hand-write the `NNNN_description.up.sql`/`.down.sql` pair in `internal/adapter/outbound/postgres/migrations/` (no scaffold command — migrations are embedded and applied in-process at startup via `platform-pgcommon/v2/pkg/migrate.Runner`, `postgres.RunMigrations`, matching `iam-user-profile`/`iam-org-membership`; there is no `make migrate-up`) → `make run` (or `make test-rls`/`test-integration`) to apply it and verify → confirm the new/changed table follows the standard RLS pattern (`ENABLE`+`FORCE ROW LEVEL SECURITY`, `REVOKE ALL FROM PUBLIC`, the `NULLIF(...)::uuid` policy) unless it's deliberately global/non-tenant-scoped like `processed_events`.
 3. **Cache invalidation change:** update both the cache writer (service method, post-commit) and the read-side cache-aside logic in `valkey/cache.go`; confirm GM-I1 still bypasses the cache entirely if you touch `ResolveGroups`.
 4. **Endpoint change:** update swaggo annotations first → `make swag` to regenerate `docs/swagger/` (checked in, `make swag-check` gates drift in CI) → implement handler + tests.
 5. **Reconcile-diff change:** any change to a `key` function used with `domain.Reconcile` needs a test proving both "add new row" and "same key, changed non-key field" behave correctly — the latter is the class of bug that shipped once already (see CHANGELOG).
 6. **CHANGELOG:** required on every PR touching `internal/**`, `api/**`, `deploy/**`, `cmd/**` — CI's `changelog-check.yml` fails the PR otherwise.
+7. **Before pushing:** run `/pre-pr` (Claude Code skill) or `make tidy fmt-check vet lint arch-lint swag-check metrics-check schema-validate vuln-check build` in sequence to catch all drift before CI does. The pre-push hook then runs Trivy automatically.
 
 # Troubleshooting
 

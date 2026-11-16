@@ -232,7 +232,7 @@ There is **no CronJob** in this service's Helm chart. The only periodic work —
 ```bash
 git clone <this-repo>
 cd iam-group-mapping
-make setup       # copies .env.example -> .env, installs .githooks/pre-commit
+make setup       # copies .env.example -> .env, installs .githooks/pre-commit + pre-push
 make docker-up   # start PostgreSQL + Valkey + floci + floci-ui
 make run          # start the service on HTTP_PORT (8085 via .env.example, 8080 default; sources .env automatically;
                   # migrations run in-process at startup, see "Migrations" below)

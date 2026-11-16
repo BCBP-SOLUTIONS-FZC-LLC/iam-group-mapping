@@ -31,3 +31,20 @@ func TestRequestIDAbsent(t *testing.T) {
 		t.Fatal("no header without an id")
 	}
 }
+
+func TestWithCallerTenantID_EmptyIDReturnsSameCtx(t *testing.T) {
+	ctx := context.Background()
+	if got := observability.WithCallerTenantID(ctx, ""); got != ctx {
+		t.Fatal("expected the same context instance when id is empty")
+	}
+}
+
+func TestWithCallerTenantID_RoundTrip(t *testing.T) {
+	ctx := observability.WithCallerTenantID(context.Background(), "t-123")
+	if got := observability.CallerTenantIDFromContext(ctx); got != "t-123" {
+		t.Fatalf("CallerTenantIDFromContext = %q, want t-123", got)
+	}
+	if got := observability.CallerTenantIDFromContext(context.Background()); got != "" {
+		t.Fatalf("absent CallerTenantID = %q, want empty", got)
+	}
+}
