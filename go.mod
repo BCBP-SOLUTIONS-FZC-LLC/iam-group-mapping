@@ -1,6 +1,6 @@
 module github.com/bcbp/group-mapping-jit-config
 
-go 1.26.10
+go 1.26.11
 
 require (
 	github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2 v2.2.1

@@ -8,9 +8,9 @@
 ########################################
 # go.mod declares a `tool` dependency (golangci-lint/v2, see the `tool (...)`
 # block and Makefile's `lint` target) — that directive requires Go >= 1.24 to
-# even parse go.mod, so the builder must track go.mod's `go 1.26.10` line, not
-# lag behind it. 1.26.11 fixes CVE-2026-97054 (HTTP/1 MaxBytesReader
-# connection-state corruption) on top of 1.26.10's stdlib security fixes.
+# even parse go.mod, so the builder must track go.mod's `go 1.26.11` line, not
+# lag behind it. 1.26.11 fixes GO-2026-6859 (HTTP/1 MaxBytesReader header race)
+# and CVE-2026-97054 on top of 1.26.10's stdlib security fixes.
 FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS builder
 
 ARG BUILD_VERSION=dev
