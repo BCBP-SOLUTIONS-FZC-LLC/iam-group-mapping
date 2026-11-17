@@ -1,0 +1,12 @@
+-- LOCAL DEVELOPMENT ONLY — like 01-app-role.sql, for the platform-audit
+-- outbox runner's role. Migration 0002_audit_outbox creates
+-- group_mapping_audit_drainer NOLOGIN if it is absent and refuses one with
+-- SUPERUSER or BYPASSRLS; pre-creating it here with LOGIN and the dev
+-- password matches AUDIT_DRAINER_DATABASE_URL in docker-compose.yml /
+-- .env.example. Real environments provision its password out of band
+-- (docs/runbooks.md).
+--
+-- An existing postgres-data volume skips init scripts: `make compose-down`
+-- once, or by hand:
+--   ALTER ROLE group_mapping_audit_drainer LOGIN PASSWORD 'group_mapping_audit_drainer_dev_password';
+CREATE ROLE group_mapping_audit_drainer LOGIN PASSWORD 'group_mapping_audit_drainer_dev_password' NOSUPERUSER NOBYPASSRLS;

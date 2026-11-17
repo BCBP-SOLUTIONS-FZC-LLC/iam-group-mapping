@@ -7,9 +7,11 @@ info:
 
     This service is **receive-only** on the event bus: it consumes exactly
     two event types — `TenantMembershipsPurged` and `DepartmentCatalogChanged`
-    — and publishes **zero** events. There is no outbox table and no
-    SNS/EventBridge producer in this service — its entire event-driven
-    footprint is the two consumer operations defined below.
+    — and publishes **zero** events. There is no event outbox and no
+    SNS/EventBridge producer in this service (platform-audit's
+    `pending_audit_entries` holds Audit Log AL-5 entries only, delivered
+    over HTTP, never to the event bus) — its entire event-driven footprint
+    is the two consumer operations defined below.
 
     ## Consumer behavior
 
@@ -17,7 +19,11 @@ info:
 
       1. Deletes all rows scoped to the event's `tenant_id` from
          `group_dept_role_mappings`, `group_tenant_role_mappings`, and
-         `group_dept_mappings`.
+         `group_dept_mappings`, and, in the same transaction, enqueues the
+         `config.group_mapping.purged` Audit Log entry into
+         `pending_audit_entries` (keyed by the event `id`). That is the
+         platform-audit outbox, delivered to Audit Log over HTTP — not an
+         event; nothing is published.
       2. Records the event's `id` in a `processed_events` table
          (8-day retention) to guarantee idempotent, dedup-safe processing
          if the same event is redelivered.
@@ -118,7 +124,7 @@ info:
 
     ## Replay & recovery
 
-    This service keeps no event store and runs no outbox: SQS/DLQ redrive
+    This service keeps no event store and runs no event outbox: SQS/DLQ redrive
     (above) is the only replay mechanism available. The DLQ keeps messages
     14 days, but a redrive keeps each message's original timestamp and the
     consumer refuses a purge older than 8 days (its dedup window), so in
@@ -169,11 +175,12 @@ info:
         - "Delete all rows scoped to tenant_id from group_dept_role_mappings"
         - "Delete all rows scoped to tenant_id from group_tenant_role_mappings"
         - "Delete all rows scoped to tenant_id from group_dept_mappings"
+        - "In the same transaction, enqueue the config.group_mapping.purged Audit Log entry into pending_audit_entries (audit outbox, delivered over HTTP — not an event)"
         - "Record id in processed_events (8-day retention) for idempotency/dedup"
       publishes_events: false
       note: >-
         One of two event-driven behaviors in the service. The service never
-        publishes any event, under any circumstance (no outbox, no
+        publishes any event, under any circumstance (no event outbox, no
         SNS/EventBridge producer).
     DepartmentCatalogChanged:
       on_receipt:
@@ -189,7 +196,7 @@ info:
         redrive (maxReceiveCount=5) as the backstop. See "Retry & DLQ behavior" above for the full poison-
         message SOP and redrive decision matrix.
       replay: >-
-        No event store, no outbox — SQS/DLQ redrive (effectively 8 days: the
+        No event store, no event outbox — SQS/DLQ redrive (effectively 8 days: the
         consumer's stale-purge window) is the
         only replay path. Past that window, recovery is a direct re-run
         of the tenant-scoped DELETE, not an event replay. See "Replay &

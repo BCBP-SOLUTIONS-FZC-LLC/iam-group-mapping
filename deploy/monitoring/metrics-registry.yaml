@@ -362,6 +362,92 @@ platform_metrics:
     type: counter
     owner: platform-pgcommon
     allowed_labels: [pool]
+  # platform-audit: approved in the central registry 2026-11-15 (PA-D32).
+  platform_audit_deliveries_total:
+    status: canonical
+    type: counter
+    owner: platform-audit
+    allowed_labels: [operation, outcome, reason]
+  platform_audit_delivery_lag_seconds:
+    status: canonical
+    type: histogram
+    owner: platform-audit
+    allowed_labels: [operation]
+  platform_audit_pending_entries:
+    status: canonical
+    type: gauge
+    owner: platform-audit
+    allowed_labels: []
+  platform_audit_waiting_entries:
+    status: canonical
+    type: gauge
+    owner: platform-audit
+    allowed_labels: []
+  platform_audit_failed_entries:
+    status: canonical
+    type: gauge
+    owner: platform-audit
+    allowed_labels: []
+  platform_audit_disposed_entries:
+    status: canonical
+    type: gauge
+    owner: platform-audit
+    allowed_labels: []
+  platform_audit_oldest_pending_age_seconds:
+    status: canonical
+    type: gauge
+    owner: platform-audit
+    allowed_labels: []
+  platform_audit_oldest_failed_age_seconds:
+    status: canonical
+    type: gauge
+    owner: platform-audit
+    allowed_labels: []
+  platform_audit_invalid_entries_total:
+    status: canonical
+    type: counter
+    owner: platform-audit
+    allowed_labels: [reason]
+  platform_audit_buffer_dropped_total:
+    status: canonical
+    type: counter
+    owner: platform-audit
+    allowed_labels: [reason]
+  platform_audit_buffer_entries:
+    status: canonical
+    type: gauge
+    owner: platform-audit
+    allowed_labels: []
+  platform_audit_delivery_enabled:
+    status: canonical
+    type: gauge
+    owner: platform-audit
+    allowed_labels: []
+  platform_audit_errors_total:
+    status: canonical
+    type: counter
+    owner: platform-audit
+    allowed_labels: [operation]
+  platform_audit_batch_fallbacks_total:
+    status: canonical
+    type: counter
+    owner: platform-audit
+    allowed_labels: [reason]
+  platform_audit_runner_last_tick_timestamp_seconds:
+    status: canonical
+    type: gauge
+    owner: platform-audit
+    allowed_labels: [operation]
+  platform_audit_runner_up:
+    status: canonical
+    type: gauge
+    owner: platform-audit
+    allowed_labels: [operation]
+  platform_audit_runner_stall_threshold_seconds:
+    status: canonical
+    type: gauge
+    owner: platform-audit
+    allowed_labels: [operation]
 
 # Tier 2: <domain>_*
 domain_metrics:

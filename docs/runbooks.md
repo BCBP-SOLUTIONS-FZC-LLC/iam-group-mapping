@@ -238,6 +238,24 @@ In the cluster, before the first release:
   (if the role cannot log in, provision it ...): ... password authentication
   failed for user "group_mapping_app"`. The release's `--wait` then times
   out and rolls back.
+- **Give the audit drainer role a login password.** `0002_audit_outbox`
+  creates `group_mapping_audit_drainer` (platform-audit's outbox runner role)
+  `NOLOGIN` with no password, and **fails** if the drainer is, or is a member
+  of, a `SUPERUSER`/`BYPASSRLS` role, or if `group_mapping_audit_drainer` and
+  `group_mapping_app` are members of each other in either direction (never
+  grant one to the other). Provision its password the same way and at the same time as
+  `group_mapping_app`'s, with a different secret, and put its DSN in the app
+  Secret as `AUDIT_DRAINER_DATABASE_URL` (required in production; the dev
+  `group_mapping_audit_drainer_dev_password` is refused there):
+  ```sh
+  psql "$PGURL" -c "CREATE ROLE group_mapping_audit_drainer LOGIN PASSWORD '<secret>' NOSUPERUSER NOBYPASSRLS;"   # fresh database
+  psql "$PGURL" -c "ALTER ROLE group_mapping_audit_drainer LOGIN PASSWORD '<secret>';"                           # exists, or rotation
+  psql "$PGURL" -c "select rolcanlogin, rolbypassrls, rolsuper from pg_roles where rolname = 'group_mapping_audit_drainer';"  # t, f, f
+  ```
+  If the role cannot log in, startup fails with `connect audit drainer pool
+  (AUDIT_DRAINER_DATABASE_URL, role group_mapping_audit_drainer)`. Register
+  it with the pooler like `group_mapping_app` if its DSN goes through one, and
+  keep it out of other databases the same way.
 - **Pooler auth for the role.** `DATABASE_URL` goes through PgBouncer or RDS
   Proxy, so a Postgres password is not enough on its own:
   - PgBouncer with `auth_file`/`userlist.txt`: add `group_mapping_app` (or
@@ -258,7 +276,8 @@ In the cluster, before the first release:
   database dedicated to this service.
 - The app Secret (`existingSecret` / `APP_EXISTING_SECRET`) must exist in the
   namespace, managed by External Secrets Operator or the Secrets Manager CSI
-  driver, with key `DATABASE_URL` for `group_mapping_app` via PgBouncer.
+  driver, with key `DATABASE_URL` for `group_mapping_app` via PgBouncer, and
+  key `AUDIT_DRAINER_DATABASE_URL` for `group_mapping_audit_drainer`.
 - Istio in the cluster, plus the SPIFFE principals of the GM-I1 callers in the
   overlay (`mesh.authorizationPolicy.internalCallerPrincipals`). The chart labels
   the pods for injection itself: `sidecar.istio.io/inject: "true"`, or
@@ -279,7 +298,9 @@ In the cluster, before the first release:
 - The migration Secret named above, and a `kubernetes.io/dockerconfigjson`
   pull Secret for private GHCR (`imagePullSecrets` in the overlay), must
   exist in that namespace — the migration hook Job pulls the image first.
-- The IRSA role must trust `system:serviceaccount:<K8S_NAMESPACE>:group-mapping-jit-config`.
+- The IRSA role must trust `system:serviceaccount:<K8S_NAMESPACE>:iam-group-mapping`
+  (the chart's `serviceAccount.name`, set explicitly in `values.yaml` and
+  `values-production.yaml`; the IAM role name is unchanged).
 - **The SQS side** (see `deploy/iam/README.md`, `deploy/iam/policy.tf.example`):
   - `tenant-lifecycle-groupmap-q` and its DLQ `tenant-lifecycle-groupmap-q-dlq`.
   - A redrive policy with **`maxReceiveCount=5`**. The consumer's
@@ -306,8 +327,44 @@ In the cluster, before the first release:
   - The KMS key policy (`deploy/iam/policy-kms.json`) for a CMK-encrypted
     queue.
 - **The Catalog Service must admit this workload**: its own NetworkPolicy /
-  AuthorizationPolicy must allow `group-mapping-jit-config`. GM-4 writes
+  AuthorizationPolicy must allow this workload's ServiceAccount,
+  `iam-group-mapping`. GM-4 writes
   otherwise return 503 `catalog_service_unavailable`.
+- **Audit Log must admit this workload (blocks go-live).** platform-audit's
+  outbox runner delivers AL-5 entries to iam-audit-log as the principal
+  `cluster.local/ns/iam/sa/iam-group-mapping`. It is present in iam-audit-log's
+  chart values (`mesh.authorizationPolicy.internalCallerPrincipals` and
+  `networkPolicy.internalCallers`); verify it is deployed in every
+  environment, and that this chart's
+  `networkPolicy.egress.auditLog` (port 8080) must allow the Audit Log pods.
+  Until then every delivery is answered 401/403 and waits as `not_admitted`
+  (`PlatformAuditNotAdmitted`); writes are unaffected, entries queue. Verify
+  from a pod in each environment that platform-audit's `Client.Probe` returns
+  `ProbeAdmitted` (not `ProbeAdmittedUnverified`).
+- **A named owner for parked audit rows.** Entries the runner gives up on are
+  parked as `failed` (Audit Log rejected them, or their attempt budget ran
+  out) and stay in `pending_audit_entries` with the full entry (group names,
+  actor) until an operator requeues, discards or resolves them. Rows waiting
+  on `skew` or `not_admitted` are not parked: they deliver on their own once
+  Audit Log knows the type or admits this service. The IAM platform team owns
+  parked rows and uses the binary's operator tool, run from a pod with the
+  drainer DSN (every change writes its own audit entry):
+
+  ```
+  group-mapping audit-admin list
+  group-mapping audit-admin list-waiting
+  group-mapping audit-admin requeue -id <row-id> -operator <your-user-uuid> -reason "<why, no personal data>"
+  group-mapping audit-admin discard|resolve … (same flags)
+  ```
+
+  Known issue (platform-audit v0.1.0): `-id`, `requeue`, `discard` and
+  `resolve` fail with `PG_BOUNCER_MODE=true` ("unable to encode
+  []uuid.UUID"). Until the library fix, run them with `PG_BOUNCER_MODE=false`
+  and a DSN that reaches Postgres directly. `PlatformAuditEntriesParked` and
+  the oldest-failed alert must route to the owner: Alertmanager matches
+  `alertname=~"PlatformAudit.*", service="group-mapping"` (the governed
+  alerts carry no `team` label). See
+  [observability/runbooks.md](observability/runbooks.md#audit-delivery-platform-audit).
 - **The tenant-admin API route** (`/api/v1`). `strictProduction` requires one
   of two options:
   - `ingress.enabled` with `ingress.gateway.jwt.providers`: the chart renders
@@ -420,23 +477,41 @@ kubectl -n $NS get deploy group-mapping -o jsonpath='{.spec.template.spec.contai
 ## Startup refused: unsafe role or schema out of date
 
 **Meaning:** after the migrations run and before it serves anything, the app
-checks two preconditions against Postgres. If either fails, the app exits.
+runs its startup checks against Postgres (VerifyRuntime on the app role and, with AUDIT_DRAINER_DATABASE_URL set, VerifyDrainerRuntime on the audit drainer role). If any fails, the app exits.
 The pods go into CrashLoopBackOff and
 [GroupMappingNotReady](observability/runbooks.md#groupmappingnotready) fires.
 
 - **Unsafe runtime role.** The connected role, or any role it is a member of,
   is `SUPERUSER` or `BYPASSRLS`. The log reads
-  `runtime role is SUPERUSER/BYPASSRLS, owns a mapping table, or is a member of such a role`.
+  `runtime role is SUPERUSER/BYPASSRLS, owns a table it is subject to RLS on, or is a member of such a role or of group_mapping_audit_drainer`.
   RLS would not apply to such a role, so tenant isolation would be void.
-- **Table owned by the runtime role.** The role owns a mapping table, or is a
-  member of the owner. It could switch RLS off. The log says the same as the
+- **Member of the drainer role.** The runtime role is a member of
+  `group_mapping_audit_drainer`, so it would inherit the drainer's
+  cross-tenant `audit_drainer_all` policy on `pending_audit_entries`. The log
+  says the same as the unsafe-role case. Fix:
+  `REVOKE group_mapping_audit_drainer FROM group_mapping_app;`.
+- **Table owned by the runtime role.** The role owns a mapping table or
+  `pending_audit_entries`, or is a member of the owner. It could switch RLS off. The log says the same as the
   unsafe-role case. Fix: `ALTER TABLE ... OWNER TO <migration role>`.
-- **RLS not enforced.** The log reads `row-level security is not enforced on
-  every mapping table`. RLS was disabled or `NO FORCE`d, or the
-  `tenant_isolation` policy is gone. This is drift, not a code bug. Restore
+- **RLS not enforced.** The log reads `row-level security is not enforced as
+  migrated on every mapping table`, followed by the table names. RLS was
+  disabled or `NO FORCE`d, the `tenant_isolation` policy is gone or altered,
+  or an extra permissive policy was added — on a mapping table or on
+  `pending_audit_entries` (where `tenant_isolation` must be the only
+  permissive policy for the app role). This is drift, not a code bug. Restore
   it (`ALTER TABLE <t> ENABLE ROW LEVEL SECURITY; ALTER TABLE <t> FORCE ROW
-  LEVEL SECURITY;`, and recreate the policy from `0001_init.up.sql`), then
-  investigate who changed it.
+  LEVEL SECURITY;`, and recreate the policy from `0001_init.up.sql`, or for
+  `pending_audit_entries` from `0002_audit_outbox.up.sql`), then investigate
+  who changed it.
+- **Unsafe audit drainer role.** Only when `AUDIT_DRAINER_DATABASE_URL` is
+  set. The log reads `AUDIT_DRAINER_DATABASE_URL role is SUPERUSER/BYPASSRLS,
+  a member of group_mapping_app or of such a role, owns pending_audit_entries,
+  or has a privilege on a mapping table or processed_events`
+  (`postgres.VerifyDrainerRuntime`, before the runner is built). Fix: make the
+  DSN use `group_mapping_audit_drainer`; as a DBA run `ALTER ROLE
+  group_mapping_audit_drainer NOSUPERUSER NOBYPASSRLS`, revoke any membership
+  in `group_mapping_app` or a `SUPERUSER`/`BYPASSRLS` role, and revoke every
+  grant it holds on the mapping tables and `processed_events`.
 - **Table not found.** The log reads `schema out of date: table(s) ... not
   found on the search_path`. `DATABASE_URL` points at the wrong database, or
   migrations never ran there. Do **not** recreate anything; fix the DSN or
@@ -450,7 +525,7 @@ The pods go into CrashLoopBackOff and
 **Diagnosis:**
 
 ```sh
-kubectl logs -n $NS -l app.kubernetes.io/name=group-mapping --prefix --previous | grep -E 'SUPERUSER/BYPASSRLS|row-level security is not enforced|schema out of date|NOSUPERUSER NOBYPASSRLS'
+kubectl logs -n $NS -l app.kubernetes.io/name=group-mapping --prefix --previous | grep -E 'SUPERUSER/BYPASSRLS|row-level security is not enforced|schema out of date|NOSUPERUSER NOBYPASSRLS|audit drainer'
 psql "$PGURL" -c "select r.rolname, r.rolsuper, r.rolbypassrls from pg_roles r where pg_has_role('group_mapping_app', r.oid, 'MEMBER');"
 psql "$PGURL" -c "select table_name from information_schema.columns where column_name = 'group_key';"
 ```
@@ -507,7 +582,7 @@ Documented rather than fixed in this service:
 
 - **Catalog trust**: the Catalog client sends fixed identity headers
   (`x-user-id: iam-system`). The Catalog Service must authorize on mesh
-  identity (`cluster.local/ns/<ns>/sa/group-mapping-jit-config`), not those
+  identity (`cluster.local/ns/<ns>/sa/iam-group-mapping`), not those
   headers.
 - **GM-I1 per-caller rate**: bounded per call (1000 groups, 5s statement
   timeout). Write concurrency is capped (`WRITE_CONCURRENCY`) so writes can't
@@ -525,7 +600,9 @@ Documented rather than fixed in this service:
 
 **What is at stake:** three small, tenant-scoped config tables
 (`group_dept_role_mappings`, `group_tenant_role_mappings`, `group_dept_mappings`)
-plus `processed_events`, the consumer dedup table with 8-day retention. Losing
+plus `processed_events`, the consumer dedup table with 8-day retention, and
+`pending_audit_entries`, platform-audit's outbox of Audit Log entries not yet
+delivered. Losing
 the mapping tables breaks login-time group resolution (GM-I1 returns empty
 mappings). It does not lose any group memberships, which this service does not own.
 
@@ -537,7 +614,7 @@ service takes no backups of its own.
 
 1. Pick a restore time just before the incident, using the release time or the
    `"group mappings replaced"` audit log line (tenant, user, diff summary) in
-   the app logs.
+   the app logs, or the `config.group_mapping.*` entry in Audit Log.
 2. Restore to a **new** instance. Never restore in place:
    ```sh
    aws rds restore-db-instance-to-point-in-time --region $REGION \

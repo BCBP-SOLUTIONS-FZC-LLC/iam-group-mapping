@@ -38,7 +38,6 @@ None adopted. The `iam` domain registry lists the metrics below; this service em
 | `iam_group_mapping_unknown_event_acknowledged_total` | counter | `consumer`, `event_type`<br>`consumer` ∈ `offboarding_consumer`, `catalog_consumer` | Events acked with no wired handler. event_type is capped at 20 values plus "other". |
 | `iam_group_mapping_db_up` | gauge | - | 1 if the last real Postgres readiness ping succeeded, else 0. |
 | `iam_group_mapping_request_timeouts_total` | counter | `route` | Requests this service's handlers answered 503 request_timeout (the 15s request deadline or a statement timeout expired), by gin route template. Pre-initialized at 0 for every /api and /internal route. gincommon's platform_http_request_timeouts_total counts only timeouts no handler answered, which these handlers never leave; GroupMappingRequestTimeouts reads both. Source: `internal/adapter/inbound/http (respondDomainError)`. |
-| `iam_group_mapping_audit_write_failures_total` | counter | `entry_type` | AL-5 audit log writes that failed, by entry_type. Includes transport errors, 4xx/5xx rejections, and goroutine-cap drops. A sustained non-zero rate means the compliance audit trail has gaps; GroupMappingAuditWriteFailing alerts on it. Source: `internal/adapter/inbound/http/handler_dept_roles.go (auditGroupMappingWrite)`. |
 | `iam_group_mapping_catalog_invalidations_total` | counter | `result`<br>`result` ∈ `success`, `error` | gm:departments cache invalidations triggered by DepartmentCatalogChanged events from catalog-groupmap-q, by result. Pre-initialized at 0 so GroupMappingCatalogInvalidationFailing fires on the first sustained error without needing a prior success sample. Source: `internal/adapter/inbound/consumer/catalog_consumer.go (CatalogConsumer.Handle)`. |
 | `iam_group_mapping_catalog_request_seconds` | histogram | `outcome`<br>`outcome` ∈ `success`, `error` | Per-call latency for CAT-I1 GET /api/v1/internal/departments, by outcome (success, error). Feeds the p99 latency alert for the Catalog Service dependency (GM-GAP-005). Source: `internal/adapter/outbound/catalogclient/client.go (fetchDepartments)`. |
 | `iam_group_mapping_dead_lettered_messages_total` | counter | `queue`, `event_type`, `reason`<br>`queue` ∈ `tenant-lifecycle-groupmap-q`<br>`reason` ∈ `retries_exhausted`, `malformed_envelope`, `payload_mismatch`, `stale_purge`, `schema_violation` | Messages on their way to the DLQ, under this service's reason. retries_exhausted is the 5th and last delivery (DeadLetterHandler), which platform-events then forwards (platform_dlq_messages_total{ reason="max_receive_count"}). The other reasons are permanent rejects the consumer forwarded to the DLQ on first delivery through platform-events' DLQPublisher, which platform-events counts only as reason="explicit". The alerts read this metric because only it carries the service's reason. Pre-initialized at 0 for TenantMembershipsPurged; event_type is capped at 20 values plus "other". Source: `internal/adapter/inbound/consumer (DeadLetterHandler, routeRejectsToDLQ)`. |
@@ -86,6 +85,23 @@ Emitted by the shared libraries on this service's `/metrics` under the same iden
 | `platform_db_pool_connections` | platform-pgcommon | gauge | proposed | `pool`, `state`<br>`state` ∈ `idle`, `acquired`, `constructing` |
 | `platform_db_pool_max_connections` | platform-pgcommon | gauge | proposed | `pool` |
 | `platform_db_pool_empty_acquires_total` | platform-pgcommon | counter | proposed | `pool` |
+| `platform_audit_deliveries_total` | platform-audit | counter | canonical | `operation`, `outcome`, `reason`<br>`operation` ∈ `outbox_deliver`, `buffer_deliver`, `sync_write`<br>`outcome` ∈ `success`, `failure`, `error`<br>`reason` ∈ `delivered`, `retry`, `skew`, `not_admitted`, `rejected`, `invalid` |
+| `platform_audit_delivery_lag_seconds` | platform-audit | histogram | canonical | `operation`<br>`operation` ∈ `outbox_deliver`, `buffer_deliver` |
+| `platform_audit_pending_entries` | platform-audit | gauge | canonical | - |
+| `platform_audit_waiting_entries` | platform-audit | gauge | canonical | - |
+| `platform_audit_failed_entries` | platform-audit | gauge | canonical | - |
+| `platform_audit_disposed_entries` | platform-audit | gauge | canonical | - |
+| `platform_audit_oldest_pending_age_seconds` | platform-audit | gauge | canonical | - |
+| `platform_audit_oldest_failed_age_seconds` | platform-audit | gauge | canonical | - |
+| `platform_audit_invalid_entries_total` | platform-audit | counter | canonical | `reason`<br>`reason` ∈ `key`, `tenant_id`, `required_field`, `occurred_at`, `actor`, `target`, `ip_address`, `metadata`, `nul_character`, `insert_rejected` |
+| `platform_audit_buffer_dropped_total` | platform-audit | counter | canonical | `reason`<br>`reason` ∈ `overflow`, `attempts`, `shutdown` |
+| `platform_audit_buffer_entries` | platform-audit | gauge | canonical | - |
+| `platform_audit_delivery_enabled` | platform-audit | gauge | canonical | - |
+| `platform_audit_errors_total` | platform-audit | counter | canonical | `operation`<br>`operation` ∈ `claim`, `backlog_query`, `mark_delivered`, `mark_retry`, `mark_failed`, `release_lease`, `lease_lost`, `purge` |
+| `platform_audit_batch_fallbacks_total` | platform-audit | counter | canonical | `reason`<br>`reason` ∈ `batch_too_large`, `whole_call_rejected` |
+| `platform_audit_runner_last_tick_timestamp_seconds` | platform-audit | gauge | canonical | `operation`<br>`operation` ∈ `outbox_deliver`, `buffer_deliver` |
+| `platform_audit_runner_up` | platform-audit | gauge | canonical | `operation`<br>`operation` ∈ `outbox_deliver`, `buffer_deliver` |
+| `platform_audit_runner_stall_threshold_seconds` | platform-audit | gauge | canonical | `operation`<br>`operation` ∈ `outbox_deliver`, `buffer_deliver` |
 
 ## Recording rules and alerts
 
@@ -105,7 +121,6 @@ Emitted by the shared libraries on this service's `/metrics` under the same iden
 | [`GroupMappingCriticalLatency`](runbooks.md#groupmappingcriticallatency) | alert | `group_mapping_latency` | page | proposed |
 | [`GroupMappingCacheHitRatioLow`](runbooks.md#groupmappingcachehitratiolow) | alert | `group_mapping_cache` | warning | - |
 | [`GroupMappingCacheInvalidationFailures`](runbooks.md#groupmappingcacheinvalidationfailures) | alert | `group_mapping_cache` | warning | - |
-| [`GroupMappingAuditWriteFailing`](runbooks.md#groupmappingauditwritefailing) | alert | `group_mapping_cache` | warning | - |
 | [`GroupMappingCatalogInvalidationFailing`](runbooks.md#groupmappingcataloginvalidationfailing) | alert | `group_mapping_cache` | warning | - |
 | [`GroupMappingOffboardingCascadeFailing`](runbooks.md#groupmappingoffboardingcascadefailing) | alert | `group_mapping_offboarding` | page | - |
 | [`GroupMappingSQSReceiveErrors`](runbooks.md#groupmappingsqsreceiveerrors) | alert | `group_mapping_offboarding` | warning | proposed |

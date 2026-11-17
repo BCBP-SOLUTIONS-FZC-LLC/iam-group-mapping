@@ -20,4 +20,11 @@ metadata:
 data:
   group-mapping.json: |-
     {{- .Files.Get "dashboards/group-mapping.json" | trimSuffix "\n" | nindent 4 }}
+  {{- /*
+  platform-audit's reference dashboard (platform-audit v0.1.0
+  monitoring/grafana/platform-audit.json, verbatim): outbox backlog, delivery
+  outcomes and lag, runner liveness, SLO. Re-copy on a library upgrade.
+  */}}
+  platform-audit.json: |-
+    {{- .Files.Get "dashboards/platform-audit.json" | trimSuffix "\n" | nindent 4 }}
 {{- end }}

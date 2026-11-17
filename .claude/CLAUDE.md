@@ -13,7 +13,7 @@ This file provides guidance to Claude Code when working with the **Group Mapping
 
 **Does NOT own:** group *membership* itself (some other service does), authorization decisions (this service only reports what a group maps to; the caller applies it), department data (Catalog Service owns that — this service only validates IDs against it).
 
-**Publishes zero events.** There is no outbox table and no SNS/EventBridge producer anywhere in this codebase — this is a deliberate, documented design choice (see `api/asyncapi.yaml`'s top-level description), not an oversight. Do not add one without updating that doc and the AsyncAPI `published` tag.
+**Publishes zero events.** There is no event outbox and no SNS/EventBridge producer anywhere in this codebase (the one outbox table, platform-audit's `pending_audit_entries`, holds Audit Log entries only and is delivered over HTTP, not to the event bus) — this is a deliberate, documented design choice (see `api/asyncapi.yaml`'s top-level description), not an oversight. Do not add one without updating that doc and the AsyncAPI `published` tag.
 
 ## Common Commands
 
@@ -34,6 +34,7 @@ make lint              # golangci-lint run ./... twice — default and -tags=int
 make arch-lint         # go-arch-lint Clean Architecture check (.github/scripts/arch-lint.sh, .go-arch-lint.yml)
 make mod-verify        # go mod verify
 make vuln-check        # go tool govulncheck ./cmd/... ./internal/...
+make audit-typecheck   # go tool audittypecheck: emitted audit entry types vs Audit Log taxonomy (warnings; CI validate-quality.yml)
 make test              # unit + integration + rls in parallel (-j3, requires Docker)
 make test-unit         # Unit tests only, no Docker required (unit tests live beside production code — no test/unit/ dir)
 make test-integration  # ./test/integration/... -tags=integration (requires Docker: Postgres+Valkey testcontainers)
@@ -92,13 +93,14 @@ Configured in `.claude/settings.json` — active for every Claude Code session i
 
 Clean Architecture / ports & adapters — dependencies point inward; enforced in CI by `go-arch-lint` (`.go-arch-lint.yml`). Layers: `domain` (no internal imports) → `port` (depends on domain) → `service` (depends on domain, port, observability) → `adapter/inbound` and `adapter/outbound` (depend on port, domain, observability). Nothing in `core/` may import `adapter/`.
 
-Three shared platform libraries (all v2): `platform-gincommon/v2` v2.1.0 (HTTP middleware, metrics, tracing, logger), `platform-pgcommon/v2` v2.0.2 (pool, RLS GUC, migrations), `platform-events/v2` (SQS consumer, inbox dedup, DLQ forwarding). golangci `depguard` rules enforce: no raw AWS SDK, no `github.com/jackc/*`, no direct OTel/Prometheus/Zap imports in production code.
+Four shared platform libraries: `platform-gincommon/v2` v2.1.0 (HTTP middleware, metrics, tracing, logger), `platform-pgcommon/v2` v2.0.2 (pool, RLS GUC, migrations), `platform-events/v2` (SQS consumer, inbox dedup, DLQ forwarding), `platform-audit` v0.1.0 (Audit Log entries, outbox mode). golangci `depguard` rules enforce: no raw AWS SDK, no `github.com/jackc/*`, no direct OTel/Prometheus/Zap imports in production code.
 
 → See [architecture-detail.md](architecture-detail.md) for the full directory tree, library API details, and dependency rules.
 
 ## Platform Library Rules
 
-- **Events:** all SQS consumption goes through `platform-events/v2`. No outbox — this service publishes zero events.
+- **Events:** all SQS consumption goes through `platform-events/v2`. No event outbox — this service publishes zero events.
+- **Audit:** every Audit Log (AL-5) entry goes through `platform-audit` (outbox mode): enqueued into `pending_audit_entries` inside the write's own `withTenantTx` via `postgres.Auditor`, delivered by `auditoutbox.Runner`.
 - **Database:** all connections and queries go through `platform-pgcommon/v2`. Use `withTenantTx` for tenant-scoped statements, `pgcommon.Is*` for error classification — never import `github.com/jackc/*` directly.
 - **Observability:** all logs/metrics/spans go through `platform-gincommon`. Service metrics use the `iam_group_mapping_` prefix; identity labels (`domain`/`service`/`environment`) are injected centrally — never at a call site. `deploy/monitoring/metrics-inventory.yaml` is the contract; update it alongside any metric change or CI fails.
 

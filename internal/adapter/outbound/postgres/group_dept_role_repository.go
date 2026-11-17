@@ -21,7 +21,8 @@ import (
 // GroupDeptRoleRepository implements port.GroupDeptRoleRepository against
 // group_dept_role_mappings.
 type GroupDeptRoleRepository struct {
-	pool *pgcommon.Pool
+	pool    *pgcommon.Pool
+	auditor *Auditor
 }
 
 var _ port.GroupDeptRoleRepository = (*GroupDeptRoleRepository)(nil)
@@ -29,6 +30,14 @@ var _ port.GroupDeptRoleRepository = (*GroupDeptRoleRepository)(nil)
 // NewGroupDeptRoleRepository builds a GroupDeptRoleRepository.
 func NewGroupDeptRoleRepository(pool *pgcommon.Pool) *GroupDeptRoleRepository {
 	return &GroupDeptRoleRepository{pool: pool}
+}
+
+// WithAuditor makes ReplaceMappings record the write's Audit Log entry (the
+// port.AuditRecord on its context) in the reconcile transaction. Without
+// it, no entry is recorded.
+func (r *GroupDeptRoleRepository) WithAuditor(a *Auditor) *GroupDeptRoleRepository {
+	r.auditor = a
+	return r
 }
 
 const selectDeptRoleMappingsSQL = `
@@ -212,6 +221,12 @@ func (r *GroupDeptRoleRepository) ReplaceMappings(ctx context.Context, tenantID 
 			}
 		}
 
+		// The audit entry goes in after the diff is applied and before the
+		// reselect, on the same transaction: it commits iff the write does.
+		if auditErr := r.auditor.record(ctx, tx, tenantID, nil); auditErr != nil {
+			return auditErr
+		}
+
 		finalRows, err := tx.Query(ctx, selectDeptRoleMappingsSQL+` WHERE tenant_id = $1 ORDER BY keycloak_group_name`, tenantID)
 		if err != nil {
 			return fmt.Errorf("reselect group_dept_role_mappings: %w", err)
@@ -223,8 +238,9 @@ func (r *GroupDeptRoleRepository) ReplaceMappings(ctx context.Context, tenantID 
 	return result, summary, err
 }
 
-// DeleteTenantMappings implements the tenant offboarding cascade for
-// group_dept_role_mappings.
+// DeleteTenantMappings deletes every group_dept_role_mappings row of a tenant. The
+// offboarding cascade uses TenantPurgeRepository instead (one transaction
+// for all three tables and its audit entry).
 func (r *GroupDeptRoleRepository) DeleteTenantMappings(ctx context.Context, tenantID uuid.UUID) (int64, error) {
 	var deleted int64
 	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgcommon.Tx) error {

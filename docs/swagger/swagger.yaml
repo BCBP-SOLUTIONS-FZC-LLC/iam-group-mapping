@@ -557,13 +557,20 @@ paths:
       - tenant-roles
   /healthz:
     get:
-      description: Always returns ok if the process can answer HTTP at all. Never
-        inspects dependencies — see /readyz for that.
+      description: Returns ok if the process can answer HTTP and its audit delivery
+        loop is not stalled. Never inspects external dependencies — see /readyz for
+        those.
       produces:
       - application/json
       responses:
         "200":
           description: OK
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "503":
+          description: Service Unavailable
           schema:
             additionalProperties:
               type: string

@@ -131,7 +131,8 @@ func (s *GroupMappingService) ReplaceDeptRoleMappings(ctx context.Context, tenan
 	}
 	defer release()
 
-	result, summary, err := s.deptRoleRepo.ReplaceMappings(ctx, tenantID, desired)
+	auditCtx := withWriteAudit(ctx, port.AuditEntryDeptRolesChanged, actor, groupNames(desired, func(m domain.GroupDeptRoleMapping) string { return m.KeycloakGroupName }))
+	result, summary, err := s.deptRoleRepo.ReplaceMappings(auditCtx, tenantID, desired)
 	if err != nil {
 		s.metrics.RecordWrite(ctx, "dept_role", writeResult(ctx, err))
 		s.afterUncertainWrite(ctx, tenantID, actor, "dept_role", err)
@@ -182,7 +183,8 @@ func (s *GroupMappingService) ReplaceDeptMappings(ctx context.Context, tenantID 
 	}
 	defer release()
 
-	result, summary, err := s.deptRepo.ReplaceMappings(ctx, tenantID, desired)
+	auditCtx := withWriteAudit(ctx, port.AuditEntryDeptsChanged, actor, groupNames(desired, func(m domain.GroupDeptMapping) string { return m.KeycloakGroupName }))
+	result, summary, err := s.deptRepo.ReplaceMappings(auditCtx, tenantID, desired)
 	if err != nil {
 		s.metrics.RecordWrite(ctx, "dept", writeResult(ctx, err))
 		s.afterUncertainWrite(ctx, tenantID, actor, "dept", err)
@@ -276,7 +278,8 @@ func (s *GroupMappingService) ReplaceTenantRoleMappings(ctx context.Context, ten
 	}
 	defer release()
 
-	result, summary, err := s.tenantRoleRepo.ReplaceMappings(ctx, tenantID, desired, guards...)
+	auditCtx := withWriteAudit(ctx, port.AuditEntryTenantRolesChanged, actor, groupNames(desired, func(m domain.GroupTenantRoleMapping) string { return m.KeycloakGroupName }))
+	result, summary, err := s.tenantRoleRepo.ReplaceMappings(auditCtx, tenantID, desired, guards...)
 	if err != nil {
 		s.metrics.RecordWrite(ctx, "tenant_role", writeResult(ctx, err))
 		s.afterUncertainWrite(ctx, tenantID, actor, "tenant_role", err)
@@ -425,6 +428,47 @@ func writeResult(ctx context.Context, err error) string {
 // canceling its GM-I1 call — rather than a server-side failure.
 func isCanceled(ctx context.Context, err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
+}
+
+// withWriteAudit attaches the write's Audit Log entry (LLD §7.5) to ctx. The
+// repository enqueues it into platform-audit's outbox inside the reconcile
+// transaction, after the diff is applied, so exactly one entry exists per
+// committed PUT reconcile — including one that changed nothing, as before —
+// and none for a write that rolled back. Delivery is the outbox runner's:
+// Audit Log's availability never affects the write.
+//
+// Metadata is the desired set's group names (IdP group names, tenant
+// configuration — not personal data) and their count; the actor is the
+// reconciling user's IdP subject.
+func withWriteAudit(ctx context.Context, entryType string, actor domain.Actor, names []string) context.Context {
+	return port.WithAuditRecord(ctx, port.AuditRecord{
+		EntryType:       entryType,
+		Action:          "update",
+		SourceEventType: port.AuditSourceEventGroupMappingChanged,
+		ActorUserID:     actor.UserID,
+		Metadata: map[string]any{
+			"group_names":   names,
+			"mapping_count": len(names),
+		},
+	})
+}
+
+// groupNames returns the distinct group names of mappings, in request
+// order. A GM-4 desired set can map one group to several departments, so
+// names are deduplicated (exact spelling: the request has already passed
+// CheckDistinctKeys for its own table).
+func groupNames[T any](mappings []T, name func(T) string) []string {
+	seen := make(map[string]struct{}, len(mappings))
+	names := make([]string, 0, len(mappings))
+	for _, m := range mappings {
+		n := name(m)
+		if _, dup := seen[n]; dup {
+			continue
+		}
+		seen[n] = struct{}{}
+		names = append(names, n)
+	}
+	return names
 }
 
 // auditWrite records who changed which tenant's mappings and by how much —

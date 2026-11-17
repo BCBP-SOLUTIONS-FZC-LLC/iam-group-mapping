@@ -163,12 +163,31 @@ echo "── promtool check rules"
 # PrometheusRule.spec is a plain Prometheus rule file once unwrapped.
 python3 - "$OUT/default.yaml" "$OUT/rules.yaml" <<'EOF'
 import sys, yaml
-docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d and d.get("kind") == "PrometheusRule"]
+# The service's own rule only; platform-audit's vendored rule
+# (<fullname>-platform-audit) is checked on its own below.
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d and d.get("kind") == "PrometheusRule"
+        and not d["metadata"]["name"].endswith("-platform-audit")]
 if len(docs) != 1:
-    sys.exit("expected exactly one PrometheusRule, got %d" % len(docs))
+    sys.exit("expected exactly one service PrometheusRule, got %d" % len(docs))
 yaml.safe_dump({"groups": docs[0]["spec"]["groups"]}, open(sys.argv[2], "w"), sort_keys=False)
 EOF
 promtool check rules "$OUT/rules.yaml" deploy/monitoring/app-alerts.yml deploy/monitoring/slo-rules.yml
+
+# platform-audit's rules (files/platform-audit.rules.yml, vendored verbatim
+# from the library): rendered with every parameter filled, promtool-valid.
+python3 - "$OUT/production.yaml" "$OUT/platform-audit-rules.yaml" <<'EOF'
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d and d.get("kind") == "PrometheusRule"
+        and d["metadata"]["name"].endswith("-platform-audit")]
+if len(docs) != 1:
+    sys.exit("expected exactly one platform-audit PrometheusRule, got %d" % len(docs))
+text = yaml.safe_dump({"groups": docs[0]["spec"]["groups"]}, sort_keys=False)
+for placeholder in ("<service>", "<environment>", "<mode>"):
+    if placeholder in text:
+        sys.exit("platform-audit rules still carry %s" % placeholder)
+open(sys.argv[2], "w").write(text)
+EOF
+promtool check rules "$OUT/platform-audit-rules.yaml"
 
 echo "── promtool test rules"
 # Tests run against the flat copies (the drift check below proves they equal

@@ -2,8 +2,9 @@
 // event-driven behavior: consuming TenantMembershipsPurged from
 // tenant-lifecycle-groupmap-q and cascading the deletion of every mapping
 // owned by that tenant. This service publishes zero events — there is no
-// outbox, no SNS producer, and no glue registration anywhere in this
-// codebase.
+// event outbox (platform-audit's pending_audit_entries is an audit outbox,
+// delivered over HTTP), no SNS producer, and no glue registration anywhere
+// in this codebase.
 //
 // TenantMembershipsPurged is iam-org-membership's tenant-scoped cascade
 // signal on iam.membership.events (renamed from TenantOffboarded so it no
@@ -199,7 +200,9 @@ func (c *OffboardingConsumer) Handle(ctx context.Context, env events.Envelope[js
 			observability.LogFieldTenantID, tenantID.String(), "event_id", eventID.String())
 	}
 
-	if err := c.service.HandleTenantOffboarded(ctx, tenantID); err != nil {
+	// The purge's audit entry is keyed by the event id and dated by the
+	// envelope's time, so a redelivery replays it instead of adding one.
+	if err := c.service.HandleTenantOffboarded(ctx, tenantID, port.PurgeEvent{ID: eventID, OccurredAt: env.Timestamp}); err != nil {
 		return fmt.Errorf("offboardingconsumer: handle tenant offboarded for tenant %s: %w", tenantID, err)
 	}
 

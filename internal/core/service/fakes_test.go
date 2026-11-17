@@ -7,13 +7,16 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
+	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
 )
 
 // fakeDeptRoleRepo is an in-memory port.GroupDeptRoleRepository used only
 // by unit tests in this package, so the service can be exercised without a
 // real database.
 type fakeDeptRoleRepo struct {
-	byTenant map[uuid.UUID][]domain.GroupDeptRoleMapping
+	// auditRecords are the AuditRecords ReplaceMappings received on ctx.
+	auditRecords []port.AuditRecord
+	byTenant     map[uuid.UUID][]domain.GroupDeptRoleMapping
 
 	getErr, replaceErr, resolveErr, deleteErr error
 	replaceCalls, getCalls, resolveCalls      int
@@ -34,8 +37,11 @@ func (f *fakeDeptRoleRepo) GetMappings(_ context.Context, tenantID uuid.UUID) ([
 	return append([]domain.GroupDeptRoleMapping{}, f.byTenant[tenantID]...), nil
 }
 
-func (f *fakeDeptRoleRepo) ReplaceMappings(_ context.Context, tenantID uuid.UUID, desired []domain.GroupDeptRoleMapping) ([]domain.GroupDeptRoleMapping, domain.ReconcileSummary, error) {
+func (f *fakeDeptRoleRepo) ReplaceMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupDeptRoleMapping) ([]domain.GroupDeptRoleMapping, domain.ReconcileSummary, error) {
 	f.replaceCalls++
+	if rec, ok := port.AuditRecordFromContext(ctx); ok {
+		f.auditRecords = append(f.auditRecords, rec)
+	}
 	if f.replaceErr != nil {
 		return nil, domain.ReconcileSummary{}, f.replaceErr
 	}
@@ -83,7 +89,9 @@ func (f *fakeDeptRoleRepo) DeleteTenantMappings(_ context.Context, tenantID uuid
 
 // fakeTenantRoleRepo mirrors fakeDeptRoleRepo for group_tenant_role_mappings.
 type fakeTenantRoleRepo struct {
-	byTenant map[uuid.UUID][]domain.GroupTenantRoleMapping
+	// auditRecords are the AuditRecords ReplaceMappings received on ctx.
+	auditRecords []port.AuditRecord
+	byTenant     map[uuid.UUID][]domain.GroupTenantRoleMapping
 
 	getErr, replaceErr, deleteErr error
 	replaceCalls, getCalls        int
@@ -101,8 +109,11 @@ func (f *fakeTenantRoleRepo) GetMappings(_ context.Context, tenantID uuid.UUID) 
 	return append([]domain.GroupTenantRoleMapping{}, f.byTenant[tenantID]...), nil
 }
 
-func (f *fakeTenantRoleRepo) ReplaceMappings(_ context.Context, tenantID uuid.UUID, desired []domain.GroupTenantRoleMapping, guards ...func([]domain.GroupTenantRoleMapping) error) ([]domain.GroupTenantRoleMapping, domain.ReconcileSummary, error) {
+func (f *fakeTenantRoleRepo) ReplaceMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupTenantRoleMapping, guards ...func([]domain.GroupTenantRoleMapping) error) ([]domain.GroupTenantRoleMapping, domain.ReconcileSummary, error) {
 	f.replaceCalls++
+	if rec, ok := port.AuditRecordFromContext(ctx); ok {
+		f.auditRecords = append(f.auditRecords, rec)
+	}
 	for _, guard := range guards {
 		if err := guard(f.byTenant[tenantID]); err != nil {
 			return nil, domain.ReconcileSummary{}, err
@@ -148,7 +159,9 @@ func (f *fakeTenantRoleRepo) DeleteTenantMappings(_ context.Context, tenantID uu
 
 // fakeDeptRepo mirrors fakeDeptRoleRepo for group_dept_mappings.
 type fakeDeptRepo struct {
-	byTenant map[uuid.UUID][]domain.GroupDeptMapping
+	// auditRecords are the AuditRecords ReplaceMappings received on ctx.
+	auditRecords []port.AuditRecord
+	byTenant     map[uuid.UUID][]domain.GroupDeptMapping
 
 	getErr, replaceErr, deleteErr error
 	replaceCalls, getCalls        int
@@ -166,8 +179,11 @@ func (f *fakeDeptRepo) GetMappings(_ context.Context, tenantID uuid.UUID) ([]dom
 	return append([]domain.GroupDeptMapping{}, f.byTenant[tenantID]...), nil
 }
 
-func (f *fakeDeptRepo) ReplaceMappings(_ context.Context, tenantID uuid.UUID, desired []domain.GroupDeptMapping) ([]domain.GroupDeptMapping, domain.ReconcileSummary, error) {
+func (f *fakeDeptRepo) ReplaceMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupDeptMapping) ([]domain.GroupDeptMapping, domain.ReconcileSummary, error) {
 	f.replaceCalls++
+	if rec, ok := port.AuditRecordFromContext(ctx); ok {
+		f.auditRecords = append(f.auditRecords, rec)
+	}
 	if f.replaceErr != nil {
 		return nil, domain.ReconcileSummary{}, f.replaceErr
 	}

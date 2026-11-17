@@ -38,7 +38,6 @@ func TestNewMetricsOn_Success(t *testing.T) {
 	m.RecordOffboardingCascade(ctx, "success")
 	m.RecordUnknownEventAcknowledged("offboarding_consumer", "SomethingElse")
 	m.RecordCacheHit(CacheKeyMappings, true)
-	m.RecordAuditWriteFailure("dept_role")
 	m.RecordCatalogInvalidation("success")
 }
 
@@ -101,9 +100,9 @@ func TestNewMetricsOn_DuplicateRegistration(t *testing.T) {
 }
 
 func TestNewMetricsOn_PropagatesEachInstrumentError(t *testing.T) {
-	// 13 Tier 3 metrics (12 counters/gauges + 1 histogram); the Tier 1
-	// message metrics are platform-events'.
-	const instruments = 13
+	// 12 Tier 3 metrics (11 counters/gauges + 1 histogram); the Tier 1
+	// message metrics are platform-events', the audit ones platform-audit's.
+	const instruments = 12
 	for failOn := 1; failOn <= instruments; failOn++ {
 		_, err := NewMetricsOn(&failNthRegisterer{failOn: failOn})
 		if err == nil {
@@ -126,7 +125,6 @@ func TestNewMetricsOn_NilSafeRecord(_ *testing.T) {
 	m.SetDBUp(true)
 	m.InitDeadLetterSeries("q", "T")
 	m.RecordMessageDeadLettered("q", "T", DLQReasonStalePurge)
-	m.RecordAuditWriteFailure("dept_role")
 	m.RecordCatalogInvalidation("success")
 
 	empty := &Metrics{}
@@ -139,7 +137,6 @@ func TestNewMetricsOn_NilSafeRecord(_ *testing.T) {
 	empty.SetDBUp(true)
 	empty.InitDeadLetterSeries("q", "T")
 	empty.RecordMessageDeadLettered("q", "T", DLQReasonStalePurge)
-	empty.RecordAuditWriteFailure("dept_role")
 	empty.RecordCatalogInvalidation("success")
 }
 

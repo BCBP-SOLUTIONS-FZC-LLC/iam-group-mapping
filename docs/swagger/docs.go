@@ -519,7 +519,7 @@ const docTemplate = `{
         },
         "/healthz": {
             "get": {
-                "description": "Always returns ok if the process can answer HTTP at all. Never inspects dependencies — see /readyz for that.",
+                "description": "Returns ok if the process can answer HTTP and its audit delivery loop is not stalled. Never inspects external dependencies — see /readyz for those.",
                 "produces": [
                     "application/json"
                 ],
@@ -530,6 +530,15 @@ const docTemplate = `{
                 "responses": {
                     "200": {
                         "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
                         "schema": {
                             "type": "object",
                             "additionalProperties": {

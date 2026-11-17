@@ -123,17 +123,6 @@ metrics:
       gincommon's platform_http_request_timeouts_total counts only timeouts
       no handler answered, which these handlers never leave;
       GroupMappingRequestTimeouts reads both.
-  - name: iam_group_mapping_audit_write_failures_total
-    tier: service
-    type: counter
-    labels: [entry_type]
-    status: active
-    source: internal/adapter/inbound/http/handler_dept_roles.go (auditGroupMappingWrite)
-    description: >-
-      AL-5 audit log writes that failed, by entry_type. Includes transport
-      errors, 4xx/5xx rejections, and goroutine-cap drops. A sustained non-zero
-      rate means the compliance audit trail has gaps; GroupMappingAuditWriteFailing
-      alerts on it.
   - name: iam_group_mapping_catalog_invalidations_total
     tier: service
     type: counter
@@ -227,6 +216,27 @@ metrics:
   - {name: platform_db_pool_connections, tier: library, owner: platform-pgcommon, type: gauge, labels: [pool, state], status: library, registry_status: proposed, label_values: {state: [idle, acquired, constructing]}}
   - {name: platform_db_pool_max_connections, tier: library, owner: platform-pgcommon, type: gauge, labels: [pool], status: library, registry_status: proposed}
   - {name: platform_db_pool_empty_acquires_total, tier: library, owner: platform-pgcommon, type: counter, labels: [pool], status: library, registry_status: proposed}
+  # platform-audit (outbox Enqueuer + Runner; audit.InitMetrics). Approved by
+  # observability governance 2026-11-15 (platform-audit PA-D32).
+  # Counters are pre-created at 0; the runner gauges appear once the
+  # runner starts (AUDIT_DRAINER_DATABASE_URL set).
+  - {name: platform_audit_deliveries_total, tier: library, owner: platform-audit, type: counter, labels: [operation, outcome, reason], status: library, registry_status: canonical, label_values: {operation: [outbox_deliver, buffer_deliver, sync_write], outcome: [success, failure, error], reason: [delivered, retry, skew, not_admitted, rejected, invalid]}}
+  - {name: platform_audit_delivery_lag_seconds, tier: library, owner: platform-audit, type: histogram, labels: [operation], status: library, registry_status: canonical, label_values: {operation: [outbox_deliver, buffer_deliver]}}
+  - {name: platform_audit_pending_entries, tier: library, owner: platform-audit, type: gauge, labels: [], status: library, registry_status: canonical}
+  - {name: platform_audit_waiting_entries, tier: library, owner: platform-audit, type: gauge, labels: [], status: library, registry_status: canonical}
+  - {name: platform_audit_failed_entries, tier: library, owner: platform-audit, type: gauge, labels: [], status: library, registry_status: canonical}
+  - {name: platform_audit_disposed_entries, tier: library, owner: platform-audit, type: gauge, labels: [], status: library, registry_status: canonical}
+  - {name: platform_audit_oldest_pending_age_seconds, tier: library, owner: platform-audit, type: gauge, labels: [], status: library, registry_status: canonical}
+  - {name: platform_audit_oldest_failed_age_seconds, tier: library, owner: platform-audit, type: gauge, labels: [], status: library, registry_status: canonical}
+  - {name: platform_audit_invalid_entries_total, tier: library, owner: platform-audit, type: counter, labels: [reason], status: library, registry_status: canonical, label_values: {reason: [key, tenant_id, required_field, occurred_at, actor, target, ip_address, metadata, nul_character, insert_rejected]}}
+  - {name: platform_audit_buffer_dropped_total, tier: library, owner: platform-audit, type: counter, labels: [reason], status: library, registry_status: canonical, label_values: {reason: [overflow, attempts, shutdown]}}
+  - {name: platform_audit_buffer_entries, tier: library, owner: platform-audit, type: gauge, labels: [], status: library, registry_status: canonical}
+  - {name: platform_audit_delivery_enabled, tier: library, owner: platform-audit, type: gauge, labels: [], status: library, registry_status: canonical}
+  - {name: platform_audit_errors_total, tier: library, owner: platform-audit, type: counter, labels: [operation], status: library, registry_status: canonical, label_values: {operation: [claim, backlog_query, mark_delivered, mark_retry, mark_failed, release_lease, lease_lost, purge]}}
+  - {name: platform_audit_batch_fallbacks_total, tier: library, owner: platform-audit, type: counter, labels: [reason], status: library, registry_status: canonical, label_values: {reason: [batch_too_large, whole_call_rejected]}}
+  - {name: platform_audit_runner_last_tick_timestamp_seconds, tier: library, owner: platform-audit, type: gauge, labels: [operation], status: library, registry_status: canonical, label_values: {operation: [outbox_deliver, buffer_deliver]}}
+  - {name: platform_audit_runner_up, tier: library, owner: platform-audit, type: gauge, labels: [operation], status: library, registry_status: canonical, label_values: {operation: [outbox_deliver, buffer_deliver]}}
+  - {name: platform_audit_runner_stall_threshold_seconds, tier: library, owner: platform-audit, type: gauge, labels: [operation], status: library, registry_status: canonical, label_values: {operation: [outbox_deliver, buffer_deliver]}}
 
 # Custom metrics prometheus-adapter serves to the HPA
 # (deploy/monitoring/prometheus-adapter-rule.yaml). The HPA

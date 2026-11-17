@@ -125,6 +125,15 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
 
+    # HTTP to iam-audit-log AL-5 (platform-audit's outbox runner).
+    - ports:
+        - port: {{ $eg.auditLog.port }}
+          protocol: TCP
+      {{- with $eg.auditLog.to }}
+      to:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+
     # OTel OTLP/gRPC to the collector (platform-gincommon's InitTracing
     # uses otlptracegrpc; note this is 4317, not the HTTP default of 4318).
     - ports:

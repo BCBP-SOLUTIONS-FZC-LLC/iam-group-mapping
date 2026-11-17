@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	auditconfig "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/pkg/config"
 	"os"
 	"strconv"
 	"strings"
@@ -20,6 +21,11 @@ import (
 // credential, so startup refuses rather than running on a password that is
 // checked into this repository.
 const devAppRolePassword = "group_mapping_app_dev_password"
+
+// devAuditDrainerPassword is the dev-only group_mapping_audit_drainer
+// password (deploy/local/postgres-init/02-audit-drainer-role.sql), refused
+// in production like devAppRolePassword.
+const devAuditDrainerPassword = "group_mapping_audit_drainer_dev_password"
 
 // SQS consumer timeout defaults. Visibility matches the queue's own
 // VisibilityTimeout (60s, deploy/iam/policy.tf.example); SQS caps it at 12h.
@@ -86,12 +92,19 @@ type config struct {
 	// independently if the queues are configured differently.
 	CatalogSQSVisibilityTimeout time.Duration
 
-	// AuditLogBaseURL (AUDIT_LOG_BASE_URL) is the base URL of the iam-audit-log
-	// service's internal API (AL-5). When empty, audit writes are skipped
-	// (best-effort: an empty URL is not a startup failure).
-	AuditLogBaseURL string
-	// AuditLogTimeout (AUDIT_LOG_TIMEOUT, default 5s) bounds each AL-5 request.
-	AuditLogTimeout time.Duration
+	// Audit is platform-audit's configuration, read from the AUDIT_*
+	// variables by the library (platform-audit LLD §12): AUDIT_LOG_BASE_URL
+	// (empty disables delivery — entries queue in pending_audit_entries and
+	// the backlog gauges report them), AUDIT_LOG_TIMEOUT (default 5s),
+	// AUDIT_SOURCE_SERVICE (default and only accepted value
+	// iam-group-mapping), and the runner's tuning knobs.
+	Audit auditconfig.Config
+	// AuditDrainerDatabaseURL (AUDIT_DRAINER_DATABASE_URL) is the DSN of
+	// group_mapping_audit_drainer, the NOBYPASSRLS role the outbox runner
+	// drains pending_audit_entries as (0002_audit_outbox). Required in
+	// production; elsewhere, when unset, the runner is not started and
+	// entries queue.
+	AuditDrainerDatabaseURL string
 
 	Environment string
 
@@ -159,7 +172,7 @@ func loadConfig() (config, error) {
 		AWSRegion:                      getEnv("AWS_REGION", getEnv("AWS_DEFAULT_REGION", "us-east-1")),
 		AWSEndpointURL:                 os.Getenv("AWS_ENDPOINT_URL"),
 		CatalogSQSQueueURL:             os.Getenv("CATALOG_SQS_QUEUE_URL"),
-		AuditLogBaseURL:                os.Getenv("AUDIT_LOG_BASE_URL"),
+		AuditDrainerDatabaseURL:        os.Getenv("AUDIT_DRAINER_DATABASE_URL"),
 		Environment:                    getEnv("ENVIRONMENT", "production"),
 		DocsAuthToken:                  os.Getenv("DOCS_AUTH_TOKEN"),
 		ProcessedEventsCleanupInterval: time.Hour,
@@ -199,11 +212,6 @@ func loadConfig() (config, error) {
 	}
 	if cfg.ValkeyAllowNoAuth, err = getEnvBool("VALKEY_ALLOW_NO_AUTH", false); err != nil {
 		errs = append(errs, err)
-	}
-	if cfg.AuditLogTimeout, err = getEnvDuration("AUDIT_LOG_TIMEOUT", 5*time.Second); err != nil {
-		errs = append(errs, err)
-	} else if cfg.AuditLogTimeout <= 0 {
-		errs = append(errs, fmt.Errorf("AUDIT_LOG_TIMEOUT must be positive, got %s", cfg.AuditLogTimeout))
 	}
 	if cfg.StalePurgeOverrideEventIDs, err = getEnvUUIDs("STALE_PURGE_OVERRIDE_EVENT_IDS"); err != nil {
 		errs = append(errs, err)
@@ -284,12 +292,8 @@ func loadConfig() (config, error) {
 			!strings.HasPrefix(cfg.CatalogSQSQueueURL, "http://") {
 			errs = append(errs, errors.New("CATALOG_SQS_QUEUE_URL must start with https:// or http://"))
 		}
-		// AUDIT_LOG_BASE_URL is optional (audit writes skipped when unset),
-		// but when provided it must be a plausible URL.
-		if cfg.AuditLogBaseURL != "" &&
-			!strings.HasPrefix(cfg.AuditLogBaseURL, "https://") &&
-			!strings.HasPrefix(cfg.AuditLogBaseURL, "http://") {
-			errs = append(errs, errors.New("AUDIT_LOG_BASE_URL must start with https:// or http://"))
+		if cfg.Audit, err = loadAuditConfig(); err != nil {
+			errs = append(errs, err)
 		}
 	}
 
@@ -300,6 +304,15 @@ func loadConfig() (config, error) {
 		if !cfg.MigrateOnly && !cfg.ValkeyAllowNoAuth && (cfg.ValkeyPassword == "" || !cfg.ValkeyTLS) {
 			errs = append(errs, errors.New("production requires Valkey auth and TLS (VALKEY_PASSWORD and VALKEY_TLS=true): an unauthenticated cache lets anything that reaches it poison GM-4 department validation and admin reads — set VALKEY_ALLOW_NO_AUTH=true only for a cache no other workload can reach"))
 		}
+		if strings.Contains(cfg.AuditDrainerDatabaseURL, devAuditDrainerPassword) {
+			errs = append(errs, errors.New("AUDIT_DRAINER_DATABASE_URL uses the dev-only group_mapping_audit_drainer password in production; provision the role's password out of band"))
+		}
+		if !cfg.MigrateOnly && strings.TrimSpace(cfg.Audit.BaseURL) == "" {
+			errs = append(errs, errors.New("AUDIT_LOG_BASE_URL is required in production: without it the runner delivers nothing and every audit entry queues in pending_audit_entries (http://iam-audit-log.iam.svc.cluster.local:8080)"))
+		}
+		if !cfg.MigrateOnly && cfg.AuditDrainerDatabaseURL == "" {
+			errs = append(errs, errors.New("AUDIT_DRAINER_DATABASE_URL is required in production: without the group_mapping_audit_drainer pool no audit entry is ever delivered to Audit Log"))
+		}
 		if strings.Contains(os.Getenv("DATABASE_URL"), devAppRolePassword) || os.Getenv("PG_PASSWORD") == devAppRolePassword {
 			errs = append(errs, errors.New("DATABASE_URL/PG_PASSWORD uses the dev-only group_mapping_app password in production; provision the role's password out of band"))
 		}
@@ -307,6 +320,33 @@ func loadConfig() (config, error) {
 
 	if len(errs) > 0 {
 		return config{}, errors.Join(errs...)
+	}
+	return cfg, nil
+}
+
+// auditSourceService is this service's AL-5 source_service. It must equal
+// the name used everywhere else (the chart's serviceAccount.name, the
+// principal in Audit Log's internalCallerPrincipals), and
+// config.group_mapping.purged is producer-restricted to it: any other value
+// would leave every purge entry waiting as skew.
+const auditSourceService = "iam-group-mapping"
+
+// loadAuditConfig reads the AUDIT_* variables through platform-audit's
+// config.FromLookup, with AUDIT_SOURCE_SERVICE defaulting to
+// auditSourceService and refusing any other value.
+func loadAuditConfig() (auditconfig.Config, error) {
+	cfg, err := auditconfig.FromLookup("", func(name string) (string, bool) {
+		v, ok := os.LookupEnv(name)
+		if name == auditconfig.EnvSourceService && v == "" {
+			return auditSourceService, true
+		}
+		return v, ok
+	})
+	if err != nil {
+		return cfg, fmt.Errorf("audit config: %w", err)
+	}
+	if cfg.SourceService != auditSourceService {
+		return cfg, fmt.Errorf("audit config: AUDIT_SOURCE_SERVICE must be %q (config.group_mapping.purged is producer-restricted to it), got %q", auditSourceService, cfg.SourceService)
 	}
 	return cfg, nil
 }

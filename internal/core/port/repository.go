@@ -37,7 +37,9 @@ type GroupDeptRoleRepository interface {
 	ResolveGroups(ctx context.Context, tenantID uuid.UUID, groupNames []string) ([]domain.GroupDeptRoleMapping, error)
 
 	// DeleteTenantMappings deletes every row scoped to tenantID and returns
-	// the number of rows deleted. Used by the tenant offboarding cascade.
+	// the number of rows deleted, in a transaction of its own. The
+	// offboarding cascade does not use it: it purges all three tables and
+	// records its audit entry in one transaction (TenantMappingsPurger).
 	DeleteTenantMappings(ctx context.Context, tenantID uuid.UUID) (int64, error)
 }
 
@@ -74,4 +76,20 @@ type GroupResolver interface {
 	// matches one of groupNames by domain.GroupKey. The result's slices are
 	// never nil.
 	ResolveGroups(ctx context.Context, tenantID uuid.UUID, groupNames []string) (domain.GroupResolution, error)
+}
+
+// PurgeCounts is how many rows a tenant purge deleted from each table.
+type PurgeCounts struct {
+	DeptRole   int64
+	TenantRole int64
+	Dept       int64
+}
+
+// TenantMappingsPurger is the persistence port for the TenantMembershipsPurged
+// cascade: it deletes every row of tenantID from the three mapping tables in
+// ONE tenant-scoped transaction, together with the cascade's audit entry
+// (the AuditRecord on ctx), so the purge and its audit record commit or
+// roll back together. Idempotent: a second call deletes zero rows.
+type TenantMappingsPurger interface {
+	PurgeTenantMappings(ctx context.Context, tenantID uuid.UUID) (PurgeCounts, error)
 }

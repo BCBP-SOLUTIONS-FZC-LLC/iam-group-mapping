@@ -316,18 +316,14 @@ func NewRouter(
 	metrics *observability.Metrics,
 	buildVersion string,
 	docs DocsConfig,
-	auditClient port.AuditLogClient,
+	liveness func() error,
 ) *Router {
 	gin.SetMode(gin.ReleaseMode)
 	engine := newEngine(logger, buildVersion, docs.Environment)
 	internalEngine := newEngine(logger, buildVersion, docs.Environment)
 
-	var auditSem chan struct{}
-	if auditClient != nil {
-		auditSem = make(chan struct{}, auditWorkerCap)
-	}
-	h := &handlers{svc: svc, tracer: tracer, logger: observability.NewSlogStyleLogger(logger), metrics: metrics, auditClient: auditClient, auditSem: auditSem}
-	hc := &healthHandlers{postgres: postgres, cache: cache, catalog: catalog}
+	h := &handlers{svc: svc, tracer: tracer, logger: observability.NewSlogStyleLogger(logger), metrics: metrics}
+	hc := &healthHandlers{postgres: postgres, cache: cache, catalog: catalog, liveness: liveness}
 
 	public := engine.Group("/api/v1/tenants/:id/group-mappings")
 	public.Use(requireJSONContentType())

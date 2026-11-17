@@ -491,6 +491,25 @@ func TestReadyz_CatalogDown_StaysReady(t *testing.T) {
 	}
 }
 
+// /healthz fails while the platform-audit runner is stalled (liveness) and
+// recovers with it; /readyz never looks at it.
+func TestHealthz_FollowsTheAuditRunner(t *testing.T) {
+	tracer := nooptrace.NewTracerProvider().Tracer("test")
+	stalled := errors.New("auditoutbox: runner heartbeat is 2m old")
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, nil, "test-version",
+		httpadapter.DocsConfig{Environment: "test"}, func() error { return stalled })
+	if rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, "/healthz"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 while the runner is stalled, got %d", rec.Code)
+	}
+	if rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, "/readyz"); rec.Code != http.StatusOK {
+		t.Fatalf("the runner must not gate readiness, got %d", rec.Code)
+	}
+	stalled = nil
+	if rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, "/healthz"); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 once the runner is alive, got %d", rec.Code)
+	}
+}
+
 func TestHealthz_AlwaysOk(t *testing.T) {
 	handler := newTestRouter(t, &fakeService{})
 	rec := doUnauthenticatedRequest(handler, http.MethodGet, "/healthz")
@@ -1069,4 +1088,36 @@ func TestRouter_RejectedRequestIsAuditLogged(t *testing.T) {
 		}
 	}
 	t.Fatalf("no \"auth: request rejected\" audit entry; warns = %v", log.warns)
+}
+
+// TestWrites_NonUUIDCaller_Returns401: GM-2/4/5 record an audit entry whose
+// actor is the caller, so a non-UUID or nil x-user-id is refused before the
+// transaction; otherwise the change would commit with no audit entry.
+func TestWrites_NonUUIDCaller_Returns401(t *testing.T) {
+	tenantID := uuid.New()
+	bodies := map[string]any{
+		"department-roles": httpadapter.DeptRoleMappingListRequest{Mappings: []httpadapter.DeptRoleMappingInput{{KeycloakGroupName: "reviewers", RoleCode: "approver"}}},
+		"tenant-roles":     httpadapter.TenantRoleMappingListRequest{Mappings: []httpadapter.TenantRoleMappingInput{}},
+		"departments":      map[string]any{"mappings": []any{}},
+	}
+	for path, payload := range bodies {
+		for _, caller := range []string{"iam-system", uuid.Nil.String()} {
+			svc := &fakeService{err: errors.New("service must not be called")}
+			handler := newTestRouter(t, svc)
+			body, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatalf("marshal body: %v", err)
+			}
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/"+path, bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-User-Id", caller)
+			req.Header.Set("X-Tenant-Id", tenantID.String())
+			req.Header.Set("X-Tenant-Roles", "tenant_owner")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Errorf("PUT %s as %q: expected 401, got %d: %s", path, caller, rec.Code, rec.Body.String())
+			}
+		}
+	}
 }

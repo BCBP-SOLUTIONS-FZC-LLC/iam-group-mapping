@@ -1,6 +1,6 @@
 graph TD
     subgraph cmd["Composition Root  —  cmd/group-mapping/"]
-        main["main.go\nbuild the shared gincommon-backed logger · pgcommon.ConfigFromEnv() + pgcommon.Pool\n(migrations applied in-process via pgmigrate.Runner) + Valkey client + Catalog Service client\nrouter: Handler() on HTTP_PORT, InternalHandler() (GM-I1 only) on INTERNAL_HTTP_PORT · SQS consumer goroutine\nbackground: runProcessedEventsCleanup (startup sweep after ≤1m jitter, then hourly)\ngraceful shutdown order: HTTP + internal servers concurrently (20s) -> metrics server -> SQS Stop() -> pool DrainAndClose -> gincommon.Shutdown"]
+        main["main.go\nbuild the shared gincommon-backed logger · pgcommon.ConfigFromEnv() + pgcommon.Pool\n(migrations applied in-process via pgmigrate.Runner) + Valkey client + Catalog Service client\nbuildAudit: CheckEnqueueAccess(app pool) · auditoutbox.Enqueuer → postgres.Auditor · auditoutbox.Runner on the audit_drainer pool (AUDIT_DRAINER_DATABASE_URL)\nrouter: Handler() on HTTP_PORT, InternalHandler() (GM-I1 only) on INTERNAL_HTTP_PORT\nSQS consumers: offboarding (always) + catalog (optional, CatalogOptions(CATALOG_SQS_VISIBILITY_TIMEOUT, logger, metrics))\nbackground: runProcessedEventsCleanup (startup sweep after ≤1m jitter, then hourly) + audit outbox Runner\ngraceful shutdown: HTTP+internal 20s → SQS 35s (∥ audit Runner.Stop ≤10s) → catalog 12s → audit drainer pool 2s → pool 10s ≤ 84s (+5s preStop; grace=90s, 6s margin)"]
         config["config.go\nenv-driven config (non-Postgres settings), errors.Join of every problem:\nmissing CATALOG_SERVICE_BASE_URL / SQS_QUEUE_URL, invalid booleans (ParseBool),\nunknown ENVIRONMENT, PG_BOUNCER_MODE=false, clashing ports, lock ≥ statement timeout,\nbad SQS_* timeouts, no MIGRATION_DATABASE_URL while migrating"]
         readiness["readiness.go\ndbReadiness — /readyz Postgres Pinger via pgcommon Pool.Health:\nsaturated pool answered within 10s = ready without a ping, real pings feed iam_group_mapping_db_up"]
         swagger_info["swagger_info.go\nSwaggo API metadata annotations"]
@@ -12,7 +12,7 @@ graph TD
     end
 
     subgraph adapters_out["Outbound Adapters  —  internal/adapter/outbound/"]
-        postgres["postgres/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · GroupResolutionRepository (GM-I1, one tx)\nall tenant-scoped repos go through withTenantTx\nmigrations/ (embedded) · migrate.go (RunMigrations) · logger_adapter.go"]
+        postgres["postgres/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · GroupResolutionRepository (GM-I1, one tx)\nTenantPurgeRepository (purge cascade, one tx) · Auditor (audit.go → pending_audit_entries)\nall tenant-scoped repos go through withTenantTx\nmigrations/ (embedded) · migrate.go (RunMigrations) · logger_adapter.go"]
         valkey["valkey/\nCache (go-redis/v9)\ngm:departments (600s) · gm:mappings:{tenant}:local (120s)"]
         catalogclient["catalogclient/\nClient — Catalog Service HTTP integration\nCache-Aside department validation (GM-4)\nforwards traceparent + x-request-id"]
     end
@@ -27,7 +27,7 @@ graph TD
 
     subgraph core["Core  —  internal/core/"]
         service["service/\nGroupMappingService — GM-1..GM-6, GM-I1\nOffboardingService — cascade delete on TenantMembershipsPurged"]
-        port["port/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · GroupResolver · Cache · CatalogClient\nTenantOffboardingService"]
+        port["port/\nGroupDeptRoleRepository · GroupTenantRoleRepository\nGroupDeptRepository · GroupResolver · Cache · CatalogClient\nTenantMappingsPurger · AuditRecord (WithAuditRecord)\nTenantOffboardingService"]
         domain["domain/\nGroupDeptRoleMapping · GroupTenantRoleMapping\nGroupDeptMapping · GroupResolution · DepartmentValidity\nDeptRole / TenantRole enums · DomainError\nReconcile[T any](current, desired, key) — generic diff algorithm\nGroupKey — NFC + Unicode case folding, the single match key"]
     end
 

@@ -133,7 +133,6 @@ type Metrics struct {
 	unknownEvents         *gincommon.CounterVec
 	invalidationFails     *gincommon.CounterVec
 	catalogInvalidations  *gincommon.CounterVec
-	auditWriteFails       *gincommon.CounterVec
 	dbUp                  *gincommon.GaugeVec
 	deadLetters           *gincommon.CounterVec
 	requestTimeouts       *gincommon.CounterVec
@@ -245,8 +244,6 @@ func newMetrics(reg gincommon.Registerer) (*Metrics, error) {
 		"Post-commit gm:mappings invalidations that failed after retry — admin reads for that tenant may be stale for up to the 120s TTL")
 	m.catalogInvalidations = counterVec("catalog_invalidations_total",
 		"gm:departments cache invalidations triggered by DepartmentCatalogChanged events from catalog-groupmap-q, by result", "result")
-	m.auditWriteFails = counterVec("audit_write_failures_total",
-		"AL-5 audit log writes that failed (transport error, 4xx/5xx, or goroutine cap reached), by entry_type", "entry_type")
 	m.cacheHitRatio = gaugeVec("cache_hit_ratio",
 		"Ratio of cache hits to total lookups since process start, by key (gm:departments, gm:mappings)", "key")
 	m.dbUp = gaugeVec("db_up",
@@ -271,16 +268,6 @@ func newMetrics(reg gincommon.Registerer) (*Metrics, error) {
 	// first DepartmentCatalogChanged arrives.
 	m.catalogInvalidations.WithLabelValues("success")
 	m.catalogInvalidations.WithLabelValues("error")
-
-	// Pre-initialize audit write failure counter at 0 for the three entry
-	// types so GroupMappingAuditWriteFailing fires on the first failure.
-	for _, et := range []string{
-		"config.group_mapping.department_roles.changed",
-		"config.group_mapping.departments.changed",
-		"config.group_mapping.tenant_roles.changed",
-	} {
-		m.auditWriteFails.WithLabelValues(et)
-	}
 
 	// The offboarding cascade counters ARE pre-initialized at 0: purges are
 	// rare and spread across replicas, so a pod's first error would
@@ -443,15 +430,6 @@ func (m *Metrics) boundedEventType(eventType string) string {
 	}
 	m.unknownEventTypes[eventType] = struct{}{}
 	return eventType
-}
-
-// RecordAuditWriteFailure increments iam_group_mapping_audit_write_failures_total
-// for an AL-5 write that failed (transport error, rejection, or goroutine cap).
-func (m *Metrics) RecordAuditWriteFailure(entryType string) {
-	if m == nil {
-		return
-	}
-	incVec(m.auditWriteFails, entryType)
 }
 
 // RecordCatalogInvalidation increments

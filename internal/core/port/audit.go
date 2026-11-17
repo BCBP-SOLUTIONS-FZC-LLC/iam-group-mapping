@@ -2,28 +2,91 @@ package port
 
 import (
 	"context"
-	"errors"
-	"net/http"
 	"time"
 
 	"github.com/google/uuid"
 )
 
-// ErrAuditEntryRejected marks a permanent AL-5 rejection (a 4xx other than
-// 429). The caller should not retry; the entry is lost. Every other
-// AuditLogClient error is transient.
-var ErrAuditEntryRejected = errors.New("audit entry rejected by audit log")
+// AL-5 entry types this service emits (Audit Log taxonomy, security_3y).
+// config.group_mapping.purged is producer-restricted to iam-group-mapping:
+// AUDIT_SOURCE_SERVICE must stay iam-group-mapping.
+const (
+	AuditEntryDeptRolesChanged   = "config.group_mapping.department_roles.changed" // GM-2
+	AuditEntryDeptsChanged       = "config.group_mapping.departments.changed"      // GM-4
+	AuditEntryTenantRolesChanged = "config.group_mapping.tenant_roles.changed"     // GM-5
+	AuditEntryPurged             = "config.group_mapping.purged"                   // TenantMembershipsPurged cascade
+)
 
-// AuditLogClient is this service's outbound port for AL-5 direct-write
-// ingest (POST /api/v1/internal/audit-entries). Every call is best-effort:
-// AL-5 failures must not roll back or delay a mapping write.
-type AuditLogClient interface {
-	// WriteGroupMappingEntry records a successful PUT reconcile in the
-	// audit log. entryType is one of the three registered taxonomy values.
-	// actorID is the reconciling user's id (from x-user-id). groupNames is
-	// the desired set after reconcile. occurredAt is the wall-clock commit
-	// time. propHeaders carries pre-built W3C traceparent and x-request-id
-	// headers, captured synchronously before the caller's OTel span ends.
-	// A nil error means the entry was accepted (201/200) or a no-content success.
-	WriteGroupMappingEntry(ctx context.Context, tenantID uuid.UUID, entryType, actorID string, groupNames []string, occurredAt time.Time, propHeaders http.Header) error
+// AuditEntryTypes lists every type above; a test checks it against Audit
+// Log's taxonomy (audittest.RequireKnownTypes).
+var AuditEntryTypes = []string{
+	AuditEntryDeptRolesChanged,
+	AuditEntryDeptsChanged,
+	AuditEntryTenantRolesChanged,
+	AuditEntryPurged,
+}
+
+// Source event types, stored verbatim by Audit Log and frozen.
+const (
+	AuditSourceEventGroupMappingChanged = "GroupMappingChanged"
+	AuditSourceEventGroupMappingsPurged = "GroupMappingsPurged"
+)
+
+// AuditRecord is the Audit Log (AL-5) entry a write records in its own
+// transaction. The service builds it and attaches it to the context
+// (WithAuditRecord); the repository that runs the write's tenant-scoped
+// transaction enqueues it into platform-audit's outbox
+// (pending_audit_entries) on that same transaction, so the entry exists if
+// and only if the write commits (PA-INV-3). Delivery to iam-audit-log is
+// the outbox runner's job: an Audit Log outage never fails or slows a
+// write (AUDIT-CALLER-1).
+//
+// The repository fills what only the transaction knows: the tenant, the
+// idempotency key (a reconcile id minted inside the transaction, or
+// KeyParts), OccurredAt when zero, and the purge's per-table row counts.
+type AuditRecord struct {
+	EntryType       string
+	Action          string // update | delete
+	SourceEventType string
+	// ActorUserID is the reconciling user's IdP subject (a UUID). An empty
+	// or non-UUID value fails the library's validation: the entry is skipped
+	// and counted (platform_audit_invalid_entries_total{reason="actor"}),
+	// never silently attributed to the system.
+	ActorUserID string
+	// SystemActor records the change as the IAM system's (iam_system, …00a1)
+	// instead of a user's: event-driven changes only. ActorUserID is ignored.
+	SystemActor bool
+	// OccurredAt is the business time of the change. Zero: taken inside
+	// the transaction. Event-driven changes set it from the event, so a
+	// redelivery replays the same entry instead of creating a second.
+	OccurredAt time.Time
+	// KeyParts, when set, is the natural key of the change (e.g. the
+	// triggering event id). Nil: a reconcile id minted inside the
+	// transaction, so each committed reconcile has exactly one key.
+	KeyParts []string
+	// Metadata carries ids, counts and group names only — never personal
+	// data (a user is only ever the actor).
+	Metadata map[string]any
+}
+
+type auditRecordKey struct{}
+
+// WithAuditRecord attaches rec to ctx for the repository write that ctx is
+// passed to.
+func WithAuditRecord(ctx context.Context, rec AuditRecord) context.Context {
+	return context.WithValue(ctx, auditRecordKey{}, rec)
+}
+
+// AuditRecordFromContext returns the record attached by WithAuditRecord.
+func AuditRecordFromContext(ctx context.Context) (AuditRecord, bool) {
+	rec, ok := ctx.Value(auditRecordKey{}).(AuditRecord)
+	return rec, ok
+}
+
+// PurgeEvent identifies the TenantMembershipsPurged event a cascade runs
+// for: the audit entry's key comes from ID and its occurred_at from
+// OccurredAt (the envelope's time).
+type PurgeEvent struct {
+	ID         uuid.UUID
+	OccurredAt time.Time
 }

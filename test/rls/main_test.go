@@ -22,6 +22,8 @@ import (
 var (
 	adminDB *pgcommon.Pool
 	appDSN  string
+	// drainerDSN is group_mapping_audit_drainer's (platform-audit runner).
+	drainerDSN string
 )
 
 func TestMain(m *testing.M) {
@@ -48,6 +50,7 @@ func runTestMain(m *testing.M) int {
 	defer adminDB.Close()
 
 	appDSN = pg.AppDSN
+	drainerDSN = pg.DrainerDSN
 
 	return m.Run()
 }

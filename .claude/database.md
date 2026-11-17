@@ -108,6 +108,9 @@ CONSTRAINT processed_events_pkey PRIMARY KEY (event_id, consumer)  -- composite,
 ```
 Index: `idx_processed_events_processed_at (processed_at)` — backs the 8-day retention cleanup sweep. No `event_type`/`expires_at` column; retention is enforced by a batched delete against `processed_at`, not a per-row TTL.
 
+### `pending_audit_entries`
+Owned and versioned by platform-audit (`auditoutbox.ApplySchema`, tracked in its own `platform_audit_schema_migrations` table, applied by `postgres.RunMigrations` after the inbox schema and **before** this service's migrations); never vendored, so later library migrations arrive with the library. It is the Audit Log outbox: GM-2/GM-4/GM-5 and the `TenantMembershipsPurged` cascade enqueue one row each inside their own `withTenantTx` (`postgres.Auditor`), and `auditoutbox.Runner` claims, delivers (AL-5) and marks/deletes rows as `group_mapping_audit_drainer`. Parked rows (`failed`/`skew`/`not_admitted`) keep the full entry — group names, actor — until an operator disposes of them (library operator helpers; see `docs/observability/runbooks.md`, "Audit delivery"). This service's `0002_audit_outbox` adds only the RLS, grants and drainer role (see Migrations and RLS mechanics). Not an event outbox: nothing here is published to the event bus.
+
 ## Enum types
 
 - `dept_role`: `preparator`, `reviewer`, `approver`.
@@ -127,7 +130,7 @@ END;
 
 ## Migrations
 
-A single migration, `0001_init`, embedded into the binary from
+Two migrations, `0001_init` and `0002_audit_outbox`, embedded into the binary from
 `internal/adapter/outbound/postgres/migrations/` (`//go:embed`) and applied
 **in-process at startup** via `platform-pgcommon/v2/pkg/migrate.Runner`
 (`postgres.RunMigrations`, called from `cmd/group-mapping/main.go` — either in the
@@ -146,7 +149,24 @@ serialize on it rather than double-applying.
 
 `RunMigrations` first applies platform-events' inbox schema
 (`inbox.ApplySchema` — `processed_events`, tracked in `inbox_migrations`, so it
-never collides with `pgcommon_migrations`), then `0001_init`.
+never collides with `pgcommon_migrations`), then platform-audit's outbox schema
+(`auditoutbox.ApplySchema` — `pending_audit_entries`, tracked in
+`platform_audit_schema_migrations`), then `0001_init` and `0002_audit_outbox`.
+
+`0002_audit_outbox` configures the library-owned table and fails loudly
+(`RAISE EXCEPTION`) if it is missing, so RLS never arrives later than the
+table: `ENABLE` + `FORCE ROW LEVEL SECURITY`, the `tenant_isolation` policy
+(the same `NULLIF(current_setting('app.tenant_id', true), '')::uuid`
+expression as the mapping tables, plain tenant `WITH CHECK` — this service
+writes no platform-wide entries), `REVOKE ALL FROM PUBLIC`, `group_mapping_app`
+`SELECT, INSERT`; creates `group_mapping_audit_drainer` `NOLOGIN NOSUPERUSER
+NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION` if absent (`RAISE`: it
+refuses a drainer that is, or is a member of, a `SUPERUSER`/`BYPASSRLS` role, and any membership between `group_mapping_audit_drainer` and `group_mapping_app` in either direction), grants it `USAGE` on `public` and
+`SELECT, INSERT, UPDATE, DELETE` (`INSERT` for the runner's own purge audit
+entries), and adds `audit_drainer_all` (`FOR ALL TO group_mapping_audit_drainer
+USING (true) WITH CHECK (true)`). Its down migration drops the policies and
+grants only — RLS stays `ENABLE` + `FORCE`d (a table left without its policy
+fails closed) — and drops neither the table (the library's) nor the role.
 
 `0001_init` is the pre-deploy squash of seven original incremental
 migrations. It creates, in order: the `dept_role`/`tenant_role` enums; the
@@ -161,9 +181,10 @@ down migration drops the tables/function/types but deliberately **not** the
 role (roles are cluster-wide, its password is provisioned out of band, and it
 may hold grants in other databases).
 
-The service has never been deployed, so schema changes (such as the
+The service has never been deployed, so its own schema changes (such as the
 case-insensitive unique indexes above) are still folded into `0001_init`
-rather than added as new files. Once a real environment exists, migrations
+rather than added as new files (`0002_audit_outbox` is separate because it
+configures a library-owned table that must exist first). Once a real environment exists, migrations
 become additive only.
 
 `pgcommon.MigrationDSNFromEnv()` reads
@@ -210,10 +231,13 @@ With `PGBouncerMode: true`, `pgcommon.RunInTxWithRetryOpts` issues `SELECT set_c
 
 `processed_events` has **no RLS policy at all**, by design — it's a global idempotency ledger, not tenant data.
 
+`pending_audit_entries` is `ENABLE`d + `FORCE`d with the same fail-closed `tenant_isolation` policy (`0002_audit_outbox`): the app role enqueues under the write's own tenant GUC. The drainer role reads across tenants only through its own `audit_drainer_all` policy, never through `BYPASSRLS`.
+
 ## App role / permissions
 
-- `group_mapping_app` — created by the migration only if absent, `NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION`, **no password**. The login password is provisioned out of band (`ALTER ROLE group_mapping_app LOGIN PASSWORD '...'` — `docs/runbooks.md`, "Required before the first release"); docker-compose pre-creates it with `LOGIN` + the dev password via `deploy/local/postgres-init/01-app-role.sql` (initdb, first volume init only), and the testcontainers fixture runs the `ALTER ROLE` after migrating. `cmd/group-mapping/config.go` still refuses a production `DATABASE_URL`/`PG_PASSWORD` carrying the dev password. A pre-existing role that is `SUPERUSER` or `BYPASSRLS` makes the migration `RAISE`. The migration also revokes `CREATE` on schema `public` from `PUBLIC`. Grants: `USAGE ON SCHEMA public`, `SELECT, INSERT, UPDATE, DELETE` on all four tables (the three mapping tables plus the inbox's `processed_events`). **No DDL grants, no `TRUNCATE`/`REFERENCES`.**
-- **Standing invariant: `group_mapping_app` never has `BYPASSRLS`. No migration may grant it, at any point.** Unlike `iam-user-profile`, this service has **no second BYPASSRLS pool** for cross-tenant reads — it doesn't need one, since its only cross-tenant operation (the offboarding cascade) deletes by an explicitly-supplied `tenant_id`, not by scanning across tenants.
+- `group_mapping_app` — created by the migration only if absent, `NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION`, **no password**. The login password is provisioned out of band (`ALTER ROLE group_mapping_app LOGIN PASSWORD '...'` — `docs/runbooks.md`, "Required before the first release"); docker-compose pre-creates it with `LOGIN` + the dev password via `deploy/local/postgres-init/01-app-role.sql` (initdb, first volume init only), and the testcontainers fixture runs the `ALTER ROLE` after migrating. `cmd/group-mapping/config.go` still refuses a production `DATABASE_URL`/`PG_PASSWORD` carrying the dev password. A pre-existing role that is `SUPERUSER` or `BYPASSRLS` makes the migration `RAISE`. The migration also revokes `CREATE` on schema `public` from `PUBLIC`. Grants: `USAGE ON SCHEMA public`, `SELECT, INSERT, UPDATE, DELETE` on all four tables (the three mapping tables plus the inbox's `processed_events`), and `SELECT, INSERT` only on `pending_audit_entries` (`0002_audit_outbox` — enqueue only; it never claims, marks or deletes outbox rows). `cmd/group-mapping/main.go` runs `auditoutbox.CheckEnqueueAccess` on the app pool at startup and refuses to start if the `INSERT` grant is missing (`Enqueue` swallows that permission error so the write commits, which would silently lose every entry). **No DDL grants, no `TRUNCATE`/`REFERENCES`.**
+- `group_mapping_audit_drainer` — platform-audit's outbox runner role, on its own pool (`AUDIT_DRAINER_DATABASE_URL`, pool name `audit_drainer`, 2 connections, no tenant GUC). Created by `0002_audit_outbox` `NOLOGIN NOSUPERUSER NOBYPASSRLS` with no password if absent; the migration refuses a drainer that is, or is a member of, a `SUPERUSER`/`BYPASSRLS` role, and any membership between `group_mapping_audit_drainer` and `group_mapping_app` in either direction. Login password provisioned out of band like `group_mapping_app`'s (`docs/runbooks.md`); docker-compose pre-creates it with the dev password via `deploy/local/postgres-init/02-audit-drainer-role.sql`, and `config.go` refuses that password, or a missing `AUDIT_DRAINER_DATABASE_URL`, in production. Grants: `USAGE ON SCHEMA public`, `SELECT, INSERT, UPDATE, DELETE` on `pending_audit_entries` only — no mapping table. `postgres.VerifyDrainerRuntime` (`startup_check.go`) runs in `buildAudit` right after the drainer pool opens, before `NewClient`/`NewRunner`, and refuses to start with `ErrUnsafeDrainerRole` if that role is SUPERUSER/BYPASSRLS, a member of `group_mapping_app` or of such a role, owns `pending_audit_entries`, or has a privilege on a mapping table or `processed_events`; `auditoutbox.NewRunner` then verifies that it sees every tenant's rows. Conversely `VerifyRuntime` refuses an app role that is a member of `group_mapping_audit_drainer`, and checks `pending_audit_entries` too (RLS enabled + forced, `tenant_isolation` the only permissive policy, ownership).
+- **Standing invariant: `group_mapping_app` (and `group_mapping_audit_drainer`) never has `BYPASSRLS`. No migration may grant it, at any point.** Unlike `iam-user-profile`, this service has **no BYPASSRLS pool** for cross-tenant reads — the offboarding cascade deletes by an explicitly-supplied `tenant_id`, and the audit runner's cross-tenant drain goes through its own explicit policy on the one table it needs.
 - The migration itself must be run by a role that already has superuser/BYPASSRLS (e.g. the docker-compose `postgres` superuser, or an externally provisioned migrator role, referenced via `MIGRATION_DATABASE_URL`) — provisioned outside this repo's migration set, to avoid the chicken-and-egg problem of a migration creating the very role required to run it.
 
 ## Repository implementation notes
@@ -227,7 +251,9 @@ All three mapping repositories (`group_dept_role_repository.go`, `group_tenant_r
 5. One batched `INSERT INTO ... (tenant_id, keycloak_group_name, group_key, ...) SELECT ... FROM unnest(...)` for all of `toInsert`. Both are single statements (not one per row) because they run while the reconcile lock is held — per-row round trips for a 500-mapping PUT pushed concurrent writers past `lock_timeout` into spurious 409s.
 6. Re-`SELECT ... WHERE tenant_id = $1 ORDER BY keycloak_group_name` to build the return value — the final tenant state, computed from inside the same transaction that just wrote it.
 
-`DeleteTenantMappings(ctx, tenantID)` (all three repos) — takes the same advisory lock, then a single `DELETE FROM ... WHERE tenant_id = $1` inside `withTenantTx`; used by the offboarding cascade.
+Between steps 5 and 6, `Auditor.record` (`audit.go`) enqueues the write's `port.AuditRecord` (from the context) into `pending_audit_entries` on the same transaction — see `flows-and-concurrency.md`. Without `.WithAuditor` (repository-only tests) nothing is recorded.
+
+`TenantPurgeRepository.PurgeTenantMappings(ctx, tenantID)` (`tenant_purge_repository.go`, `port.TenantMappingsPurger`) — the offboarding cascade: ONE `withTenantTx` that, for each table in fixed order, takes the same advisory lock and runs `DELETE FROM ... WHERE tenant_id = $1`, then `Auditor.record` with the per-table counts. `DeleteTenantMappings(ctx, tenantID)` still exists on all three repos (same lock + single `DELETE` in its own `withTenantTx`) but is no longer called by the cascade.
 
 `ResolveGroups(ctx, tenantID, names)` (all three repos) — `WHERE tenant_id = $1 AND group_key = ANY($2::text[])` with the names mapped through `domain.GroupKey`. GM-I1 itself goes through `GroupResolutionRepository.ResolveGroups` (`group_resolution_repository.go`, `port.GroupResolver`), which runs the same three lookups as three statements inside **one** `withTenantTx` — one pooled connection per login instead of three.
 
@@ -239,7 +265,9 @@ platform-events' `inbox.Store` (`pkg/inbox`) does **not** use `withTenantTx` —
 
 `test/testutil/postgres.go`'s `StartPostgres(ctx)`:
 - Launches `postgres:16-alpine` via `testcontainers.GenericContainer` (`POSTGRES_DB=group_mapping`), waits for the port then `waitForPing` (polls up to 30s).
-- Applies the migrations via `postgres.RunMigrations` (the same function `cmd/group-mapping/main.go` calls in production — inbox schema, then `0001_init`) against an **admin DSN** (superuser role).
+- Applies the migrations via `postgres.RunMigrations` (the same function `cmd/group-mapping/main.go` calls in production — inbox schema, audit outbox schema, then `0001_init` and `0002_audit_outbox`) against an **admin DSN** (superuser role).
 - Then `ALTER ROLE group_mapping_app LOGIN PASSWORD 'group_mapping_app_dev_password'` (the migration creates the role `NOLOGIN` with no password) and builds an **app DSN** with those credentials — so RLS tests exercise the same restricted, `NOBYPASSRLS` role production code uses, not a superuser.
-- Returns `&PostgresFixture{AdminDSN, AppDSN}` + a `teardown func()`.
+- Likewise `ALTER ROLE group_mapping_audit_drainer LOGIN PASSWORD 'group_mapping_audit_drainer_dev_password'`, building a **drainer DSN** for the audit runner tests.
+- Returns `&PostgresFixture{AdminDSN, AppDSN, DrainerDSN}` + a `teardown func()`.
+- Audit outbox suites using it: `test/rls/audit_outbox_rls_test.go` (cross-tenant insert denied, missing/empty GUC fails closed, no GUC leak across a pooled connection, the drainer reaches only the outbox, app and drainer roles unrelated), `test/integration/audit_roles_test.go` (`VerifyRuntime` outbox drift, membership refusals incl. the migration's, `VerifyDrainerRuntime`, the down migration keeping RLS) and `test/integration/audit_fault_test.go` (an enqueue DB error rolls the write back, purge delete/lock errors, an `ApplySchema` error), besides `test/integration/audit_outbox_test.go`.
 - `StartPostgres` itself only produces DSN strings. The package also provides `NewPool(ctx, dsn)` (a `pgcommon.Pool` with `PGBouncerMode: true` and no `GUCProvider`, used for the admin role and by RLS tests that bind `app.tenant_id` themselves), `Exec` and `QueryRowScan` (through `pgcommon.RunInTx`, so test SQL never opens a raw pgxpool); suites may still open their own `pgcommon.Pool` with a `GUCProvider`.

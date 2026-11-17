@@ -15,6 +15,8 @@ func setBaseEnv(t *testing.T) {
 	t.Setenv("SQS_QUEUE_URL", "http://sqs/000000000000/q")
 	t.Setenv("ENVIRONMENT", "development")
 	t.Setenv("MIGRATION_DATABASE_URL", "postgres://migrator:pw@db:5432/group_mapping?sslmode=disable")
+	t.Setenv("AUDIT_DRAINER_DATABASE_URL", "postgres://group_mapping_audit_drainer:pw@db:5432/group_mapping?sslmode=disable")
+	t.Setenv("AUDIT_LOG_BASE_URL", "http://iam-audit-log.iam.svc.cluster.local:8080")
 }
 
 func TestLoadConfig_Defaults(t *testing.T) {
@@ -113,6 +115,11 @@ func TestLoadConfig_RejectsInvalidValues(t *testing.T) {
 		"malformed catalog URL":        {"CATALOG_SERVICE_BASE_URL": "grpc://catalog:8080"},
 		"malformed catalog SQS URL":    {"CATALOG_SQS_QUEUE_URL": "arn:aws:sqs:us-east-1:000000000000:catalog-q"},
 		"malformed audit log URL":      {"AUDIT_LOG_BASE_URL": "grpc://audit:8080"},
+		"audit log URL with a path":    {"AUDIT_LOG_BASE_URL": "http://audit:8080/api"},
+		"audit timeout out of range":   {"AUDIT_LOG_TIMEOUT": "30s"},
+		"malformed audit timeout":      {"AUDIT_LOG_TIMEOUT": "soon"},
+		"foreign audit source service": {"AUDIT_SOURCE_SERVICE": "iam-org-membership"},
+		"bad audit caller domain":      {"AUDIT_CALLER_DOMAIN": "billing"},
 		"malformed catalog visibility": {"CATALOG_SQS_VISIBILITY_TIMEOUT": "60"},
 		"catalog visibility below 1s":  {"CATALOG_SQS_VISIBILITY_TIMEOUT": "500ms"},
 		"catalog visibility above 12h": {"CATALOG_SQS_VISIBILITY_TIMEOUT": "13h"},
@@ -144,7 +151,52 @@ func TestLoadConfig_MigrateOnlyNeedsNoServiceSettings(t *testing.T) {
 	}
 }
 
+func TestLoadConfig_AuditDefaults(t *testing.T) {
+	setBaseEnv(t)
+	t.Setenv("AUDIT_LOG_BASE_URL", "") // development: empty disables delivery
+	cfg, err := loadConfig()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Audit.SourceService != "iam-group-mapping" || cfg.Audit.Timeout != 5*time.Second || cfg.Audit.CallerDomain != "iam" {
+		t.Fatalf("unexpected audit defaults: source %q timeout %s domain %q", cfg.Audit.SourceService, cfg.Audit.Timeout, cfg.Audit.CallerDomain)
+	}
+	if cfg.Audit.DeliveryEnabled() {
+		t.Fatal("an empty AUDIT_LOG_BASE_URL must disable delivery")
+	}
+	if cfg.AuditDrainerDatabaseURL == "" {
+		t.Fatal("expected AUDIT_DRAINER_DATABASE_URL to be read")
+	}
+}
+
 func TestLoadConfig_ProductionGuards(t *testing.T) {
+	t.Run("dev audit drainer password", func(t *testing.T) {
+		setBaseEnv(t)
+		t.Setenv("ENVIRONMENT", "production")
+		t.Setenv("VALKEY_ALLOW_NO_AUTH", "true")
+		t.Setenv("AUDIT_DRAINER_DATABASE_URL", "postgres://group_mapping_audit_drainer:group_mapping_audit_drainer_dev_password@db:5432/group_mapping")
+		if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "dev-only group_mapping_audit_drainer") {
+			t.Fatalf("expected a dev drainer password error, got %v", err)
+		}
+	})
+	t.Run("audit drainer DSN required", func(t *testing.T) {
+		setBaseEnv(t)
+		t.Setenv("ENVIRONMENT", "production")
+		t.Setenv("VALKEY_ALLOW_NO_AUTH", "true")
+		t.Setenv("AUDIT_DRAINER_DATABASE_URL", "")
+		if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "AUDIT_DRAINER_DATABASE_URL") {
+			t.Fatalf("expected an AUDIT_DRAINER_DATABASE_URL error, got %v", err)
+		}
+	})
+	t.Run("audit log URL required", func(t *testing.T) {
+		setBaseEnv(t)
+		t.Setenv("ENVIRONMENT", "production")
+		t.Setenv("VALKEY_ALLOW_NO_AUTH", "true")
+		t.Setenv("AUDIT_LOG_BASE_URL", "")
+		if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "AUDIT_LOG_BASE_URL") {
+			t.Fatalf("expected an AUDIT_LOG_BASE_URL error, got %v", err)
+		}
+	})
 	t.Run("docs enabled without token", func(t *testing.T) {
 		setBaseEnv(t)
 		t.Setenv("ENVIRONMENT", "production")
@@ -290,5 +342,19 @@ func TestFinalizePgConfig(t *testing.T) {
 				t.Fatal("expected an error")
 			}
 		})
+	}
+}
+
+func TestAuditStopTimeoutFor(t *testing.T) {
+	for _, tc := range []struct{ in, want time.Duration }{
+		{0, 10 * time.Second},
+		{5 * time.Second, 10 * time.Second},
+		{8 * time.Second, 13 * time.Second},
+		{25 * time.Second, 30 * time.Second},
+		{60 * time.Second, 30 * time.Second},
+	} {
+		if got := auditStopTimeoutFor(tc.in); got != tc.want {
+			t.Errorf("auditStopTimeoutFor(%s) = %s, want %s", tc.in, got, tc.want)
+		}
 	}
 }

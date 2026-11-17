@@ -54,9 +54,10 @@ podDisruptionBudget:
 
 serviceAccount:
   create: true
-  # Must match the IRSA trust policy subject in deploy/iam/policy.tf.example
-  # (system:serviceaccount:<namespace>:group-mapping-jit-config).
-  name: group-mapping-jit-config
+  # Audit Log's admitted principal (cluster.local/ns/iam/sa/iam-group-mapping);
+  # also the IRSA trust policy subject in deploy/iam/policy.tf.example
+  # (system:serviceaccount:<namespace>:iam-group-mapping).
+  name: iam-group-mapping
   annotations:
     eks.amazonaws.com/role-arn: REPLACE_ME_IRSA_ROLE_ARN   # arn:aws:iam::<account>:role/group-mapping-jit-config
 
@@ -186,6 +187,15 @@ networkPolicy:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: REPLACE_ME_CATALOG_NAMESPACE
+    auditLog:
+      port: 8080
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: iam
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: iam-audit-log
     otel:
       port: 4317
       to:

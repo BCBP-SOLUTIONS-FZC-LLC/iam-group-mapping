@@ -10,10 +10,11 @@ Registry and the shared constructors live in platform-gincommon
 |---|---|
 | **The contract**: every family `/metrics` serves, with tier, type, labels, allowed values and status | [`deploy/monitoring/metrics-inventory.yaml`](../../deploy/monitoring/metrics-inventory.yaml), rendered as [`metric-registry.md`](metric-registry.md) |
 | Local mirror of the Platform Observability Registry and the IAM Domain Metric Registry (status, label vocabulary, prohibited labels) | [`deploy/monitoring/metrics-registry.yaml`](../../deploy/monitoring/metrics-registry.yaml), synced with platform-gincommon v1.5.0's `internal/obsregistry/registry.json` |
-| Central label injection (`domain`, `service`, `environment`) | `cmd/group-mapping/telemetry.go`: `gincommon.Config`, and the same identity passed to `events.InitMetrics` and `pgmetrics.InitWithIdentity` |
+| Central label injection (`domain`, `service`, `environment`) | `cmd/group-mapping/telemetry.go`: `gincommon.Config`, and the same identity passed to `events.InitMetrics`, `pgmetrics.InitWithIdentity` and `audit.InitMetrics` |
 | Service-specific (Tier 3) collectors | `internal/observability/metrics.go`, built with `gincommon.NewCounterVec` / `NewGaugeVec` |
 | Compliance checks | `make metrics-lint` (gincommon `metricslint`), `make metrics-check` (`.github/scripts/check-metrics-standard.py`, `render-metric-registry.py --check`), `cmd/group-mapping/metrics_contract_test.go` |
 | Recording rules, SLO burn-rate alerts, alerts | `deploy/helm/group-mapping/templates/prometheusrule.yaml`, flat copies in `deploy/monitoring/{slo-rules,app-alerts}.yml` |
+| platform-audit's reference rules (outbox backlog, delivery, runner `PlatformAudit*` alerts) | `deploy/helm/group-mapping/templates/prometheusrule-platform-audit.yaml`, rendering `files/platform-audit.rules.yml` (vendored verbatim from the library; `<service>` = `APP_NAME`, `<environment>` = `APP_ENV`, `<mode>` = `outbox_deliver`). Their runbooks are the library's (`docs/observability/runbook.md` in platform-audit); service notes in [`runbooks.md`](runbooks.md#audit-delivery-platform-audit) |
 | Removed pre-standard names and their replacements | [`migration.md`](migration.md) |
 | Alert runbooks | [`runbooks.md`](runbooks.md) |
 
@@ -47,6 +48,7 @@ recorders).
 | **HTTP metrics** | `platform_http_*` — `gincommon.ObservabilityMiddlewares` on both HTTP engines (public + internal) |
 | **Message metrics** | `platform_messages_*`, `platform_dlq_*`, etc. — `events.InitMetrics(events.MetricsIdentity{...}, gincommon.MetricsRegisterer(), events.WithEventTypes(...))` |
 | **DB metrics** | `platform_db_*` — `pgmetrics.InitWithIdentity(pgmetrics.Identity{...}, gincommon.MetricsRegisterer())` |
+| **Audit metrics** | `platform_audit_*` — `audit.InitMetrics(audit.MetricsIdentity{Domain, Service, Environment}, reg)` in `initMetrics`; its `RegistrationWarning`s are logged at WARN |
 | **Served** | `gincommon.MetricsHandler()` → `observability.MetricsHandler()` on `METRICS_PORT` |
 | **Enforcement** | `depguard` denies `github.com/prometheus` in production code |
 
@@ -58,7 +60,7 @@ recorders).
 | **Service tracer** | `observability.NewTracer(scope)` → `gincommon.NewTracer` — all handlers and consumers |
 | **HTTP server spans** | `gincommon.ObservabilityMiddlewares` — extracts incoming `traceparent`, starts server span, writes correlation response headers |
 | **DB query spans** | `observability.NewPgTracer(scope)` → `gincommon.NewSpanTracer` set on `pgcommon.Config.Tracer` |
-| **Outbound HTTP propagation** | `observability.InjectTraceContext(ctx, header)` → `gincommon.InjectTraceContext` — in `catalogclient` and `auditlog` client |
+| **Outbound HTTP propagation** | `observability.InjectTraceContext(ctx, header)` → `gincommon.InjectTraceContext` — in `catalogclient`. (AL-5 delivery is platform-audit's `auditoutbox.Runner`, which builds its own requests; there is no service-owned Audit Log client any more) |
 | **Error recording** | `observability.RecordSpanError(ctx, err, status)` → `gincommon.RecordSpanError` |
 | **trace_id in logs** | `observability.TraceID(ctx)` → `gincommon.SpanTraceID` — attached by `SlogStyleLogger.*Context` methods |
 | **Consumer spans** | `c.tracer.Start(ctx, "OffboardingConsumer.Handle")` and `c.tracer.Start(ctx, "CatalogConsumer.Handle")` |
@@ -71,12 +73,13 @@ labels, values and buckets. This service emits no `platform_*` name itself.
 
 | Library | Version | Emits here | Identity |
 |---|---|---|---|
-| platform-gincommon | v1.5.0 | `platform_http_*`, `platform_build_info` | `gincommon.Config{ServiceName, Domain, Environment, BuildVersion}` |
-| platform-events | v2.0.0 | `platform_messages_*`, `platform_retry_total`, `platform_dlq_messages_total`, `platform_duplicate_messages_total`, `platform_message_*`, `platform_event_propagation_seconds`, `platform_dependency_request_seconds`, `platform_telemetry_label_overflow_total`, `platform_outbox_*` (registered, never incremented: no outbox), `platform_library_info` | `events.MetricsIdentity`, via `events.InitMetrics(..., events.WithEventTypes(consumeradapter.ConsumedEventTypes...))` |
-| platform-pgcommon | v2.0.0 | `platform_db_*`, labelled `pool` | `pgmetrics.Identity`, via `pgmetrics.InitWithIdentity` |
+| platform-gincommon | v2.1.0 | `platform_http_*`, `platform_build_info`, `platform_unclassified_errors_total` | `gincommon.Config{ServiceName, Domain, Environment, BuildVersion}` |
+| platform-events | v2.2.1 | `platform_messages_*`, `platform_retry_total`, `platform_dlq_messages_total`, `platform_duplicate_messages_total`, `platform_message_*`, `platform_event_propagation_seconds`, `platform_dependency_request_seconds`, `platform_telemetry_label_overflow_total`, `platform_outbox_*` (registered, never incremented: no outbox), `platform_library_info` | `events.MetricsIdentity`, via `events.InitMetrics(..., events.WithEventTypes(consumeradapter.ConsumedEventTypes...))` |
+| platform-pgcommon | v2.0.2 | `platform_db_*`, labelled `pool` (`audit_drainer` for the audit runner's pool) | `pgmetrics.Identity`, via `pgmetrics.InitWithIdentity` |
+| platform-audit | v0.1.0 | the 17 `platform_audit_*` families (outbox backlog gauges, `platform_audit_deliveries_total`, `platform_audit_invalid_entries_total`, runner heartbeat/up/stall-threshold, …), all governance-approved (`canonical`). Counters are pre-created at 0; the runner gauges appear once the runner starts (`AUDIT_DRAINER_DATABASE_URL` set) | `audit.MetricsIdentity`, via `audit.InitMetrics` |
 
-All three register on `gincommon.MetricsRegisterer()`, so one `/metrics`
-scrape on `METRICS_PORT` serves HTTP, business, event and database metrics.
+All four register on `gincommon.MetricsRegisterer()`, so one `/metrics`
+scrape on `METRICS_PORT` serves HTTP, business, event, database and audit metrics.
 
 ## Tiers
 
@@ -84,7 +87,7 @@ scrape on `METRICS_PORT` serves HTTP, business, event and database metrics.
 |---|---|---|
 | 1 — platform-shared | `platform_*` | Library-emitted only |
 | 2 — domain-shared | `iam_*` | None adopted |
-| 3 — service-specific | `iam_group_mapping_*` | Eleven metrics, owned by this service |
+| 3 — service-specific | `iam_group_mapping_*` | Twelve metrics, owned by this service (`iam_group_mapping_audit_write_failures_total` was removed with the platform-audit adoption) |
 
 **Namespace selection rules (decision tree):**
 
@@ -253,7 +256,7 @@ Most are `registry_status: proposed`; every alert reading one carries
 | platform-gincommon `metricslint check` + `refs` | `make metrics-lint` (`.github/scripts/metricslint.sh`), `validate-quality.yml` | The central registry's own linter: the scrape `TestMetricsContract_ScrapeMatchesInventory` writes (`METRICS_SCRAPE_OUT`) passes `check` (proposed library entries warn), and `refs deploy docs` finds no legacy or unregistered name |
 | `metrics_contract_test.go` | `make test-unit` | The real `/metrics` wiring matches the inventory: type, labels, required labels, prohibited labels |
 | promtool `check rules` + `test rules` | `validate-chart.sh` | Rules are valid; alerts and burn-rate SLOs fire as intended (`deploy/monitoring/tests/`) |
-| Monitoring drift | `validate-chart.sh` | The flat `deploy/monitoring/*.yml` equal the chart's rendered `PrometheusRule` |
+| Monitoring drift | `validate-chart.sh` | The flat `deploy/monitoring/*.yml` equal the chart's rendered service `PrometheusRule` (the `-platform-audit` one has no flat copy: `validate-chart.sh` instead checks it renders with every `<service>`/`<environment>`/`<mode>` placeholder filled and passes `promtool check rules`) |
 | Runbook anchors | `validate-chart.sh` | Every alert's `runbook_url` resolves to a heading in [`runbooks.md`](runbooks.md) |
 
 ## Changing a metric

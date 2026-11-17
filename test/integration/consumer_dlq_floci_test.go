@@ -19,6 +19,7 @@ import (
 
 	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 	consumeradapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/consumer"
+	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
 	"github.com/bcbp/group-mapping-jit-config/internal/observability"
 )
 
@@ -53,7 +54,7 @@ func (l *memLedger) Consumer() string { return consumeradapter.ConsumerName }
 // countingCascade records how many cascades ran.
 type countingCascade struct{ calls atomic.Int32 }
 
-func (c *countingCascade) HandleTenantOffboarded(context.Context, uuid.UUID) error {
+func (c *countingCascade) HandleTenantOffboarded(context.Context, uuid.UUID, port.PurgeEvent) error {
 	c.calls.Add(1)
 	return nil
 }

@@ -54,7 +54,13 @@ fullnameOverride: ""
 
 serviceAccount:
   create: true
-  name: ""
+  # Set explicitly: Audit Log admits AL-5 calls only from the principal
+  # cluster.local/ns/iam/sa/iam-group-mapping (its
+  # mesh.authorizationPolicy.internalCallerPrincipals). A name derived from
+  # the release name is a different principal, and every audit delivery gets
+  # 403 (entries wait as not_admitted). Keep the IRSA trust subject
+  # (deploy/iam/policy.tf.example) in step.
+  name: iam-group-mapping
   # Annotations added to the ServiceAccount — use for IRSA on EKS:
   #   eks.amazonaws.com/role-arn: arn:aws:iam::ACCOUNT_ID:role/group-mapping-jit-config
   # See deploy/iam/ for the reference IAM policy this role needs (SQS
@@ -236,6 +242,16 @@ env:
   LOG_LEVEL: "info"
   LOG_SAMPLING: "false"
 
+  # platform-audit (outbox mode). GM-2/4/5 and the purge cascade enqueue
+  # their AL-5 entries in their own transaction; the runner delivers them
+  # from the group_mapping_audit_drainer pool (AUDIT_DRAINER_DATABASE_URL,
+  # envFromSecret). Empty AUDIT_LOG_BASE_URL disables delivery: entries
+  # queue and PlatformAuditDeliveryDisabled fires. AUDIT_SOURCE_SERVICE
+  # defaults to, and must be, iam-group-mapping; the other AUDIT_* variables
+  # keep the library defaults (platform-audit LLD §12).
+  AUDIT_LOG_BASE_URL: "http://iam-audit-log.iam.svc.cluster.local:8080"
+  AUDIT_LOG_TIMEOUT: "5s"
+
 # Env vars whose value comes from a Kubernetes Secret. DATABASE_URL is the
 # only required key; every other key is rendered with secretKeyRef
 # optional: true, so an existingSecret without (say) VALKEY_PASSWORD still
@@ -248,6 +264,9 @@ envFromSecret:
   # ElastiCache/Valkey ACL user (empty = the default user). Optional like
   # VALKEY_PASSWORD — an existingSecret without it still starts.
   - VALKEY_USERNAME
+  # DSN of group_mapping_audit_drainer (NOBYPASSRLS; 0002_audit_outbox), the
+  # platform-audit runner's pool. Required by the app in production.
+  - AUDIT_DRAINER_DATABASE_URL
 
 # existingSecret — REQUIRED under strictProduction (production).
 # Set to the name of a pre-existing Kubernetes Secret whose keys match
@@ -274,6 +293,7 @@ secretValues:
   DATABASE_URL: ""
   VALKEY_PASSWORD: ""
   VALKEY_USERNAME: ""
+  AUDIT_DRAINER_DATABASE_URL: ""
 
 # secretResourcePolicyKeep — when true, the chart-managed Secret carries
 # helm.sh/resource-policy: keep and survives `helm uninstall` (it then has
@@ -342,9 +362,11 @@ preStopSleepSeconds: 5
 #   20s httpShutdownTimeout (HTTP + internal + metrics Shutdown)
 #   35s SQS_DRAIN_TIMEOUT (offboarding consumer Stop)
 #   12s catalogDrainTimeout (catalog consumer Stop, when started)
+#   2s  audit drainer pool DrainAndClose (runner already stopped)
 #   10s Postgres pool DrainAndClose
-#   ── 82s worst case (plus a best-effort OTel flush) ──
-# 90s gives an 8s margin so Kubernetes never SIGKILLs mid-drain, and
+#   ── 84s worst case (plus a best-effort OTel flush) ──
+# (auditRunner.Stop, ≤10s, runs in parallel with the SQS drain.)
+# 90s gives a 6s margin so Kubernetes never SIGKILLs mid-drain, and
 # exceeds mesh.proxy.terminationDrainDuration (75s) — the chart fails
 # to render if this is ≤ that value.
 terminationGracePeriodSeconds: 90
@@ -483,6 +505,10 @@ networkPolicy:
     catalog:
       port: 8080
       to: []   # e.g. [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: catalog}}}]
+    auditLog:
+      # iam-audit-log AL-5 (platform-audit outbox runner).
+      port: 8080
+      to: []   # e.g. [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: iam}}, podSelector: {matchLabels: {app.kubernetes.io/name: iam-audit-log}}}]
     otel:
       port: 4317
       to: []   # e.g. [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: observability}}}]

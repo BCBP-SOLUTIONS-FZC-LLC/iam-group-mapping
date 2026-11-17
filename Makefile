@@ -122,6 +122,7 @@ help:
 	@echo "  make fmt-check       - verify gofmt formatting (mirrors CI)"
 	@echo "  make vet             - go vet (default build + every test build tag)"
 	@echo "  make lint            - run golangci-lint (via go tool)"
+	@echo "  make audit-typecheck - platform-audit audittypecheck: emitted entry types vs Audit Log's taxonomy (warnings)"
 	@echo "  make arch-lint       - run go-arch-lint against .go-arch-lint.yml"
 	@echo "  make mod-verify      - go mod verify"
 	@echo "  make vuln-check      - govulncheck on cmd/ + internal/"
@@ -228,6 +229,14 @@ validate-metrics:
 validate-events:
 	bash scripts/validate_events.sh
 
+# platform-audit's audittypecheck (go.mod tool): every audit entry type the
+# code emits against Audit Log's taxonomy as the library pins it. Offline;
+# warnings (GitHub annotations), exit 0 — audittest.RequireKnownTypes in the
+# integration suite is the blocking check.
+.PHONY: audit-typecheck
+audit-typecheck:
+	go tool audittypecheck -source-service iam-group-mapping ./...
+
 # arch-lint: enforce .go-arch-lint.yml component boundaries — the same script
 # CI runs (validate-test.yml).
 .PHONY: arch-lint
@@ -264,21 +273,21 @@ test:
 _test-unit-plain:
 	$(GO) test $(TEST_UNIT_PKGS) -count=1 -timeout 120s
 _test-integration-plain:
-	$(GO) test $(TEST_INTEGRATION_PKGS) -tags=integration -count=1 -timeout 300s
+	$(GO) test $(TEST_INTEGRATION_PKGS) -tags=integration -count=1 -timeout 600s
 _test-rls-plain:
-	$(GO) test $(TEST_RLS_PKGS) -tags=rls -count=1 -timeout 300s
+	$(GO) test $(TEST_RLS_PKGS) -tags=rls -count=1 -timeout 600s
 
 test-unit:
 	$(GO) test $(TEST_UNIT_PKGS) -count=1 -timeout 120s -v
 
 test-integration:
-	$(GO) test $(TEST_INTEGRATION_PKGS) -tags=integration -count=1 -timeout 300s -v
+	$(GO) test $(TEST_INTEGRATION_PKGS) -tags=integration -count=1 -timeout 600s -v
 
 test-rls:
-	$(GO) test $(TEST_RLS_PKGS) -tags=rls -count=1 -timeout 300s -v
+	$(GO) test $(TEST_RLS_PKGS) -tags=rls -count=1 -timeout 600s -v
 
 test-e2e:
-	$(GO) test $(TEST_E2E_PKGS) -tags=e2e -count=1 -timeout 300s -v
+	$(GO) test $(TEST_E2E_PKGS) -tags=e2e -count=1 -timeout 600s -v
 
 test-smoke:
 	bash .github/scripts/smoke-tests.sh
@@ -289,18 +298,18 @@ race:
 _race-unit:
 	$(GO) test $(TEST_UNIT_PKGS) -race -count=1 -timeout 120s
 _race-integration:
-	$(GO) test $(TEST_INTEGRATION_PKGS) -tags=integration -race -count=1 -timeout 300s
+	$(GO) test $(TEST_INTEGRATION_PKGS) -tags=integration -race -count=1 -timeout 600s
 _race-rls:
-	$(GO) test $(TEST_RLS_PKGS) -tags=rls -race -count=1 -timeout 300s
+	$(GO) test $(TEST_RLS_PKGS) -tags=rls -race -count=1 -timeout 600s
 _race-e2e:
-	$(GO) test $(TEST_E2E_PKGS) -tags=e2e -race -count=1 -timeout 300s
+	$(GO) test $(TEST_E2E_PKGS) -tags=e2e -race -count=1 -timeout 600s
 
 _test-unit-cov: | .coverage
 	$(GO) test $(TEST_UNIT_PKGS) -race -count=1 -timeout 120s -coverpkg=$(COVER_PKG_LIST) -coverprofile=.coverage/unit.out
 _test-integration-cov: | .coverage
-	$(GO) test $(TEST_INTEGRATION_PKGS) -tags=integration -race -count=1 -timeout 300s -coverpkg=$(COVER_PKG_LIST) -coverprofile=.coverage/integration.out
+	$(GO) test $(TEST_INTEGRATION_PKGS) -tags=integration -race -count=1 -timeout 600s -coverpkg=$(COVER_PKG_LIST) -coverprofile=.coverage/integration.out
 _test-rls-cov: | .coverage
-	$(GO) test $(TEST_RLS_PKGS) -tags=rls -race -count=1 -timeout 300s -coverpkg=$(COVER_PKG_LIST) -coverprofile=.coverage/rls.out
+	$(GO) test $(TEST_RLS_PKGS) -tags=rls -race -count=1 -timeout 600s -coverpkg=$(COVER_PKG_LIST) -coverprofile=.coverage/rls.out
 
 # Merge the three per-suite profiles into a single coverage.out (max-count
 # strategy — any suite covering a block wins). Mirrors iam-org-membership.

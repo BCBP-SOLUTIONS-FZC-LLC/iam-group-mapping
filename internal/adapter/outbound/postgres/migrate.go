@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/pkg/auditoutbox"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/inbox"
 	pgmigrate "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/migrate"
 	pgcommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
@@ -49,6 +50,14 @@ func RunMigrations(ctx context.Context, dsn string, log ...port.Logger) error {
 	}
 	if err := inbox.ApplySchema(ctx, inboxRunner); err != nil {
 		return fmt.Errorf("postgres: apply platform-events inbox schema: %w", err)
+	}
+	// platform-audit's outbox schema (pending_audit_entries) next, also
+	// before this service's migrations: 0002_audit_outbox adds its RLS and
+	// grants and fails if the table is missing. Own tracking table
+	// (platform_audit_schema_migrations); never vendored, so later library
+	// migrations arrive with the library (platform-audit LLD §4.4).
+	if err := auditoutbox.ApplySchema(ctx, inboxRunner); err != nil {
+		return fmt.Errorf("postgres: apply platform-audit outbox schema: %w", err)
 	}
 	// fs.Sub on an embedded FS with a known directory path is infallible;
 	// an error here would be a build-time programming mistake.
