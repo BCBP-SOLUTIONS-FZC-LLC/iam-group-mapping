@@ -38,7 +38,6 @@ func TestNewMetricsOn_Success(t *testing.T) {
 	m.RecordOffboardingCascade(ctx, "success")
 	m.RecordUnknownEventAcknowledged("offboarding_consumer", "SomethingElse")
 	m.RecordCacheHit(CacheKeyMappings, true)
-	m.RecordAuditWriteFailure("dept_role")
 	m.RecordCatalogInvalidation("success")
 }
 
@@ -126,7 +125,6 @@ func TestNewMetricsOn_NilSafeRecord(_ *testing.T) {
 	m.SetDBUp(true)
 	m.InitDeadLetterSeries("q", "T")
 	m.RecordMessageDeadLettered("q", "T", DLQReasonStalePurge)
-	m.RecordAuditWriteFailure("dept_role")
 	m.RecordCatalogInvalidation("success")
 
 	empty := &Metrics{}
@@ -139,7 +137,6 @@ func TestNewMetricsOn_NilSafeRecord(_ *testing.T) {
 	empty.SetDBUp(true)
 	empty.InitDeadLetterSeries("q", "T")
 	empty.RecordMessageDeadLettered("q", "T", DLQReasonStalePurge)
-	empty.RecordAuditWriteFailure("dept_role")
 	empty.RecordCatalogInvalidation("success")
 }
 
