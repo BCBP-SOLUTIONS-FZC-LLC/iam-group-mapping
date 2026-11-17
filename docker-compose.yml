@@ -140,6 +140,9 @@ services:
       # none in this dev stack, but the runner's advisory lock is
       # session-scoped regardless).
       MIGRATION_DATABASE_URL: postgres://group_mapping:group_mapping@postgres:5432/group_mapping?sslmode=disable
+      # platform-audit's outbox runner, as the NOBYPASSRLS drainer role
+      # (login from deploy/local/postgres-init/02-audit-drainer-role.sql).
+      AUDIT_DRAINER_DATABASE_URL: postgres://group_mapping_audit_drainer:group_mapping_audit_drainer_dev_password@postgres:5432/group_mapping?sslmode=disable
       VALKEY_ADDR: valkey:6379
       VALKEY_PASSWORD: ""
       CATALOG_SERVICE_BASE_URL: http://catalog-service:8080

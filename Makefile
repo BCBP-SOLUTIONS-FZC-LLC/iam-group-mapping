@@ -122,6 +122,7 @@ help:
 	@echo "  make fmt-check       - verify gofmt formatting (mirrors CI)"
 	@echo "  make vet             - go vet (default build + every test build tag)"
 	@echo "  make lint            - run golangci-lint (via go tool)"
+	@echo "  make audit-typecheck - platform-audit audittypecheck: emitted entry types vs Audit Log's taxonomy (warnings)"
 	@echo "  make arch-lint       - run go-arch-lint against .go-arch-lint.yml"
 	@echo "  make mod-verify      - go mod verify"
 	@echo "  make vuln-check      - govulncheck on cmd/ + internal/"
@@ -227,6 +228,14 @@ validate-metrics:
 .PHONY: validate-events
 validate-events:
 	bash scripts/validate_events.sh
+
+# platform-audit's audittypecheck (go.mod tool): every audit entry type the
+# code emits against Audit Log's taxonomy as the library pins it. Offline;
+# warnings (GitHub annotations), exit 0 — audittest.RequireKnownTypes in the
+# integration suite is the blocking check.
+.PHONY: audit-typecheck
+audit-typecheck:
+	go tool audittypecheck -source-service iam-group-mapping ./...
 
 # arch-lint: enforce .go-arch-lint.yml component boundaries — the same script
 # CI runs (validate-test.yml).

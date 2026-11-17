@@ -113,7 +113,6 @@ REQUIRED_SHORT_NAMES=(
   "dead_lettered_messages_total"
   "request_timeouts_total"
   "catalog_invalidations_total"
-  "audit_write_failures_total"
 )
 for short in "${REQUIRED_SHORT_NAMES[@]}"; do
   if ! grep -qE "counterVec\(\"${short}\"|gaugeVec\(\"${short}\"" "${METRICS_GO}"; then

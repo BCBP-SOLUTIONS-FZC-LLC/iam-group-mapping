@@ -455,32 +455,35 @@ kubectl logs -n $NS -l app.kubernetes.io/name=group-mapping --prefix --max-log-r
 by TTL within 120s. If an admin reports a stale read inside that window, delete
 the key by hand: `valkey-cli DEL gm:mappings:<tenant>:local`.
 
-## GroupMappingAuditWriteFailing
+## Audit delivery (platform-audit)
 
-**Meaning:** in the last 15 minutes, at least one AL-5 audit log write failed
-(`iam_group_mapping_audit_write_failures_total`). Mapping changes are still
-succeeding — this is best-effort — but the compliance audit trail has gaps.
+GM-2/GM-4/GM-5 and the `TenantMembershipsPurged` cascade write their Audit
+Log (AL-5) entries into `pending_audit_entries` in the same transaction as the
+change, so an entry exists if and only if the change committed. The
+platform-audit outbox runner, on the `group_mapping_audit_drainer` pool
+(`AUDIT_DRAINER_DATABASE_URL`), delivers them to iam-audit-log with retries;
+an Audit Log outage only grows the backlog and never fails a write.
 
-**Likely causes:** Audit Log service unreachable, returning 5xx, or rate-limiting
-(429). Less commonly: a non-UUID `x-user-id` from the gateway (actor validation
-rejects it before the HTTP call).
+The `PlatformAudit*` alerts (chart `templates/prometheusrule-platform-audit.yaml`,
+vendored from the library) link to platform-audit's own runbook
+(`docs/observability/runbook.md` in platform-audit). Service-specific notes:
 
-**Diagnosis:**
-
-```sh
-# Check recent warn logs from the audit goroutine
-kubectl logs -n $NS -l app.kubernetes.io/name=group-mapping --prefix --since=30m \
-  | grep -i "audit log write failed\|audit write"
-
-# Check the failure counter directly
-kubectl port-forward -n $NS svc/group-mapping 9090 &
-curl -s localhost:9090/metrics | grep iam_group_mapping_audit_write_failures_total
-```
-
-**Mitigation:** restore the Audit Log service. No mapping data is lost — only
-the audit trail is affected. Once AL-5 is healthy, subsequent writes will resume
-producing audit entries; there is no automatic backfill for the missed window
-(audit writes are fire-and-forget with no retry).
+- **Every delivery waits as `not_admitted` (401/403):** the pod's
+  ServiceAccount is not `iam-group-mapping`, or Audit Log's
+  `internalCallerPrincipals` / `networkPolicy.internalCallers` do not admit it.
+  Check `serviceAccount.name` in the release values.
+- **`config.group_mapping.purged` waits as `skew`:** the type is
+  producer-restricted to `iam-group-mapping`; `AUDIT_SOURCE_SERVICE` must not
+  be overridden (the service refuses any other value at startup).
+- **Runner absent:** `AUDIT_DRAINER_DATABASE_URL` is unset (refused in
+  production) or the drainer role cannot log in; the startup log says which.
+  Entries keep queueing and are delivered once the runner runs.
+- **`platform_audit_invalid_entries_total{reason="actor"}`:** a write's
+  `x-user-id` was empty or not a UUID (it is never attributed to the system
+  actor); that write committed without its audit entry.
+- **Parked rows** (`PlatformAuditEntriesParked`): owned by the IAM platform
+  team, who requeue, discard or resolve them with the library's operator
+  helpers. Parked rows keep the full entry (group names, actor) until then.
 
 ## GroupMappingCatalogInvalidationFailing
 

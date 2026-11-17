@@ -24,9 +24,16 @@ import (
 
 func newTestService(t *testing.T, catalogSrv *httptest.Server) *service.GroupMappingService {
 	t.Helper()
-	deptRoleRepo := postgres.NewGroupDeptRoleRepository(pgPool)
-	tenantRoleRepo := postgres.NewGroupTenantRoleRepository(pgPool)
-	deptRepo := postgres.NewGroupDeptRepository(pgPool)
+	return newAuditedTestService(t, catalogSrv, nil)
+}
+
+// newAuditedTestService is newTestService with the repositories recording
+// audit entries through auditor (nil: none).
+func newAuditedTestService(t *testing.T, catalogSrv *httptest.Server, auditor *postgres.Auditor) *service.GroupMappingService {
+	t.Helper()
+	deptRoleRepo := postgres.NewGroupDeptRoleRepository(pgPool).WithAuditor(auditor)
+	tenantRoleRepo := postgres.NewGroupTenantRoleRepository(pgPool).WithAuditor(auditor)
+	deptRepo := postgres.NewGroupDeptRepository(pgPool).WithAuditor(auditor)
 	cache := valkey.NewCache(redisC)
 	var logger port.Logger
 	tracer := nooptrace.NewTracerProvider().Tracer("test")

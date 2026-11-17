@@ -12,17 +12,20 @@ import (
 
 	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/consumer"
+	"github.com/bcbp/group-mapping-jit-config/internal/core/port"
 )
 
 // fakeOffboardingService records how many times it was invoked, and for
 // which tenants, so tests can assert on idempotency/retry behavior.
 type fakeOffboardingService struct {
-	calls []uuid.UUID
-	err   error
+	calls  []uuid.UUID
+	events []port.PurgeEvent
+	err    error
 }
 
-func (f *fakeOffboardingService) HandleTenantOffboarded(_ context.Context, tenantID uuid.UUID) error {
+func (f *fakeOffboardingService) HandleTenantOffboarded(_ context.Context, tenantID uuid.UUID, event port.PurgeEvent) error {
 	f.calls = append(f.calls, tenantID)
+	f.events = append(f.events, event)
 	return f.err
 }
 
@@ -108,6 +111,21 @@ func TestHandle_ProcessesNewEvent(t *testing.T) {
 	}
 	if !store.processed[eventID] {
 		t.Fatal("expected event to be marked processed after successful cascade")
+	}
+}
+
+// The purge's audit entry is keyed by the event id and dated by the
+// envelope's time, so the consumer hands both to the service.
+func TestHandle_PassesTheEventToTheCascade(t *testing.T) {
+	svc := &fakeOffboardingService{}
+	c := newTestConsumer(svc, newFakeIdempotencyStore())
+	eventID := uuid.New()
+	env := envelope(eventID.String(), "TenantMembershipsPurged", uuid.NewString())
+	if err := c.Handle(context.Background(), env); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(svc.events) != 1 || svc.events[0].ID != eventID || !svc.events[0].OccurredAt.Equal(env.Timestamp) {
+		t.Fatalf("expected the event id and time, got %+v", svc.events)
 	}
 }
 

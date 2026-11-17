@@ -13,7 +13,7 @@ variable "group_mapping_namespace" {
 
 variable "group_mapping_service_account" {
   type        = string
-  default     = "group-mapping-jit-config"
+  default     = "iam-group-mapping"
   description = "ServiceAccount name (= serviceAccount.name in values-production.yaml)."
 }
 

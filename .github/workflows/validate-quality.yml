@@ -150,6 +150,12 @@ jobs:
       - name: Validate events
         run: make validate-events
 
+      # platform-audit's entry-type check against Audit Log's taxonomy
+      # (iam-adopters guide §4.5): warnings only, as the library recommends;
+      # audittest.RequireKnownTypes (integration suite) is the blocking check.
+      - name: Audit entry-type check (audittypecheck)
+        run: make audit-typecheck
+
       - name: Vulnerability check
         run: |
           if ! make vuln-check; then

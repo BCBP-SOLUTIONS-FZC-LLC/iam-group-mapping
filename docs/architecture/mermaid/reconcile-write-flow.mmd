@@ -27,7 +27,8 @@ sequenceDiagram
         end
     end
 
-    SVC ->>+ Repo: ReplaceMappings(ctx, tenantID, desired)
+    SVC ->> SVC: withWriteAudit — port.WithAuditRecord(ctx, config.group_mapping.*.changed,<br/>actor x-user-id, group_names + mapping_count)
+    SVC ->>+ Repo: ReplaceMappings(auditCtx, tenantID, desired)
     Repo ->>+ TX: withTenantTx(ctx, pool, tenantID, fn)
     TX ->>+ DB: SELECT set_config('app.tenant_id', $1, true)
     TX ->>+ DB: set_config('statement_timeout', …, true), set_config('lock_timeout', …, true)
@@ -42,8 +43,9 @@ sequenceDiagram
     TX ->>+ DB: DELETE ... WHERE id = ANY(toDelete ids)
     TX ->>+ DB: UPDATE ... FROM unnest(...) (one statement: retained rows whose spelling/role_code changed)
     TX ->>+ DB: INSERT INTO ... SELECT FROM unnest(...) (one statement for all of toInsert)
+    TX ->>+ DB: Auditor.record — INSERT INTO pending_audit_entries (platform-audit Enqueuer)<br/>the AuditRecord the service put on ctx; key = (entry_type, tenant, reconcile id minted here)
     TX ->>+ DB: SELECT ... WHERE tenant_id=$1 (reselect final state)
-    Note over DB: delete+insert+reselect commit or roll back together.<br/>Re-submitting the same desired set twice is a no-op the second<br/>time (toInsert/toDelete both empty) — PUT is idempotent.
+    Note over DB: delete+insert+audit entry+reselect commit or roll back together<br/>(one audit entry per committed PUT, even an empty diff; none on rollback).<br/>Re-submitting the same desired set twice is a no-op the second<br/>time (toInsert/toDelete both empty) — PUT is idempotent.
     DB -->>- TX: final rows
     TX -->>- Repo: nil
     Repo -->>- SVC: updated mapping set

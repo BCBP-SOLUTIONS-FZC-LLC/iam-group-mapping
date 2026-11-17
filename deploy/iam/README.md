@@ -16,12 +16,24 @@ serviceAccount:
     eks.amazonaws.com/role-arn: arn:aws:iam::ACCOUNT_ID:role/group-mapping-jit-config
 ```
 
+The ServiceAccount is named **`iam-group-mapping`** — `serviceAccount.name` is
+set explicitly in both `values.yaml` and `values-production.yaml`, because
+Audit Log admits AL-5 calls (platform-audit's outbox runner) only from the
+principal `cluster.local/ns/iam/sa/iam-group-mapping`. The IRSA trust subject
+in `policy.tf.example` follows it: `group_mapping_service_account` defaults to
+`iam-group-mapping`, giving
+`system:serviceaccount:<namespace>:iam-group-mapping`. The IAM role's own name
+(`group-mapping-jit-config`) is unchanged. Change the ServiceAccount name and
+the trust subject together, or STS denies `AssumeRoleWithWebIdentity` and the
+SQS consumer fails every receive.
+
 ## What group-mapping-jit-config needs (and does NOT need)
 
 This service is the system of record for three group-mapping tables and a
 receive-only consumer of `TenantMembershipsPurged`. It does **not** publish any
-event (there is no outbox, no SNS producer, and no Glue schema
-registration anywhere in this codebase), does **not** store binary blobs,
+event (there is no event outbox, no SNS producer, and no Glue schema
+registration anywhere in this codebase; its audit entries go to Audit Log over
+in-cluster HTTP, which needs no AWS permission), does **not** store binary blobs,
 does **not** encrypt anything with a service-owned KMS key (RDS handles
 at-rest encryption transparently), and does **not** touch S3. If you find
 yourself adding `sns:Publish`, `s3:*`, `glue:*`, SQS actions on any queue but

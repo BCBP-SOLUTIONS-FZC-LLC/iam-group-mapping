@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/pkg/auditoutbox"
 	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/inbox"
 	gincommonlogger "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/logger"
@@ -26,7 +27,6 @@ import (
 	httpadapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/http"
 
 	consumeradapter "github.com/bcbp/group-mapping-jit-config/internal/adapter/inbound/consumer"
-	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/auditlog"
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/catalogclient"
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/postgres"
 	"github.com/bcbp/group-mapping-jit-config/internal/adapter/outbound/valkey"
@@ -192,9 +192,19 @@ func run() error {
 
 	catalogClient := catalogclient.NewClient(cfg.CatalogServiceBaseURL, nil, cache, metrics, logger, tracer)
 
-	deptRoleRepo := postgres.NewGroupDeptRoleRepository(pgPool)
-	tenantRoleRepo := postgres.NewGroupTenantRoleRepository(pgPool)
-	deptRepo := postgres.NewGroupDeptRepository(pgPool)
+	// platform-audit outbox mode: GM-2/4/5 and the purge cascade enqueue
+	// their AL-5 entries into pending_audit_entries on their own
+	// transaction (app pool, RLS-scoped); auditRunner delivers them to
+	// iam-audit-log from the group_mapping_audit_drainer pool.
+	auditor, auditRunner, closeAudit, err := buildAudit(baseCtx, cfg, pgCfg, pgPool, logger)
+	if err != nil {
+		return err
+	}
+	defer closeAudit()
+
+	deptRoleRepo := postgres.NewGroupDeptRoleRepository(pgPool).WithAuditor(auditor)
+	tenantRoleRepo := postgres.NewGroupTenantRoleRepository(pgPool).WithAuditor(auditor)
+	deptRepo := postgres.NewGroupDeptRepository(pgPool).WithAuditor(auditor)
 	resolver := postgres.NewGroupResolutionRepository(pgPool)
 	// platform-events' inbox: the processed_events dedup ledger for the SQS
 	// consumer (schema applied by postgres.RunMigrations via
@@ -206,19 +216,20 @@ func run() error {
 
 	groupMappingService := service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, resolver, cache, catalogClient, metrics, logger, tracer)
 	groupMappingService.SetWriteConcurrency(cfg.WriteConcurrency)
-	offboardingService := service.NewOffboardingService(deptRoleRepo, tenantRoleRepo, deptRepo, cache, metrics, logger, tracer)
+	offboardingService := service.NewOffboardingService(postgres.NewTenantPurgeRepository(pgPool, auditor), cache, metrics, logger, tracer)
 
-	// AL-5 audit client — best-effort; nil when AUDIT_LOG_BASE_URL is unset.
-	var auditClient port.AuditLogClient
-	if cfg.AuditLogBaseURL != "" {
-		auditClient = auditlog.New(cfg.AuditLogBaseURL, cfg.AuditLogTimeout)
+	// The audit runner is in liveness (/healthz), never readiness: an Audit
+	// Log outage only grows the backlog (platform-audit §11.6).
+	var auditLiveness func() error
+	if auditRunner != nil {
+		auditLiveness = auditRunner.Alive
 	}
 
 	router := httpadapter.NewRouter(groupMappingService, newDBReadiness(pgPool, metrics), cache, catalogClient, logger, tracer, metrics, ginCfg.BuildVersion, httpadapter.DocsConfig{
 		Environment: cfg.Environment,
 		Enabled:     cfg.DocsEnabled,
 		AuthToken:   cfg.DocsAuthToken,
-	}, auditClient)
+	}, auditLiveness)
 	httpServer := &http.Server{
 		Addr:              ":" + cfg.HTTPPort,
 		Handler:           router.Handler(),
@@ -378,6 +389,17 @@ func run() error {
 		return nil
 	})
 
+	if auditRunner != nil {
+		group.Go(func() error {
+			// A loop that exits on its own fails /healthz (Runner.Alive), so
+			// the kubelet restarts the pod; it does not stop serving here.
+			if err := auditRunner.Start(gctx); err != nil && !errors.Is(err, auditoutbox.ErrRunnerStopped) && !errors.Is(err, context.Canceled) {
+				logger.Error("audit outbox runner stopped", map[string]any{"error": err.Error()})
+			}
+			return nil
+		})
+	}
+
 	group.Go(func() error { //nolint:contextcheck // shutdown deliberately uses a fresh context; see below
 		<-gctx.Done()
 		// Deliberately derived from context.Background(), not gctx: gctx
@@ -398,9 +420,26 @@ func run() error {
 		if err := metricsServer.Shutdown(shutdownCtx); err != nil { //nolint:contextcheck // see above
 			logger.Error("metrics server shutdown failed", map[string]any{"error": err.Error()})
 		}
+		// The audit runner stops alongside the SQS consumer: the row in
+		// flight finishes within AUDIT_LOG_TIMEOUT, claimed rows are
+		// released for the next pod, and nothing is lost — undelivered rows
+		// stay in pending_audit_entries.
+		auditStopped := make(chan struct{})
+		go func() { //nolint:contextcheck // shutdown uses a fresh context; see above
+			defer close(auditStopped)
+			if auditRunner == nil {
+				return
+			}
+			auditCtx, cancelAudit := context.WithTimeout(context.Background(), auditStopTimeout)
+			defer cancelAudit()
+			if err := auditRunner.Stop(auditCtx); err != nil {
+				logger.Error("audit outbox runner stop failed", map[string]any{"error": err.Error()})
+			}
+		}()
 		if err := eventsConsumer.Stop(); err != nil {
 			logger.Error("events consumer stop failed", map[string]any{"error": err.Error()})
 		}
+		<-auditStopped
 		if catalogConsumer != nil {
 			if err := catalogConsumer.Stop(); err != nil {
 				logger.Error("catalog events consumer stop failed", map[string]any{"error": err.Error()})
@@ -430,16 +469,97 @@ const processedEventRetention = 8 * 24 * time.Hour
 //
 //	5s  preStop sleep (Kubernetes lifecycle hook, within grace period)
 //	20s this constant            (HTTP + internal + metrics Shutdown)
-//	35s SQS_DRAIN_TIMEOUT        (eventsConsumer.Stop)
+//	35s SQS_DRAIN_TIMEOUT        (eventsConsumer.Stop, in parallel with
+//	                              auditRunner.Stop, ≤ auditStopTimeout 10s)
 //	12s catalogDrainTimeout      (catalogConsumer.Stop, when started)
+//	2s  audit drainer pool DrainAndClose (auditDrainerCloseTimeout)
 //	10s pool DrainAndClose
-//	── total ≤ 82s ──
+//	── total ≤ 84s ──
 //
 // terminationGracePeriodSeconds=90s (values.yaml) leaves 85s after the 5s
-// preStop sleep. Sequential worst-case is 20+35+12+10=77s, safely inside
+// preStop sleep. Sequential worst-case is 20+35+12+2+10=79s, inside
 // the 85s available. In practice HTTP drains in ≤15s, SQS in <5s between
 // deploys, and the catalog consumer in <1s — actual p99 is well under 60s.
 const httpShutdownTimeout = 20 * time.Second
+
+// auditStopTimeout bounds the audit outbox runner's Stop: the row in flight
+// (≤ AUDIT_LOG_TIMEOUT, 5s default) plus releasing the rest of its claim.
+// It runs in parallel with the SQS consumer's drain, so it adds nothing to
+// the worst case above.
+const auditStopTimeout = 10 * time.Second
+
+// auditDrainerCloseTimeout bounds the drainer pool's DrainAndClose, after
+// the runner has stopped.
+const auditDrainerCloseTimeout = 2 * time.Second
+
+// auditDrainerMaxConns sizes the drainer pool: the runner holds one
+// connection per claim or mark, never more than a couple at once.
+const auditDrainerMaxConns = 2
+
+// buildAudit wires platform-audit's outbox mode (iam-adopters guide §4.3):
+//
+//   - fails startup when the app role cannot INSERT into
+//     pending_audit_entries — Enqueue swallows that permission error so the
+//     write commits, so without the check every entry would be lost;
+//   - the Auditor (over one Enqueuer) the repositories record through;
+//   - the delivery Runner, on its own pool as group_mapping_audit_drainer
+//     (AUDIT_DRAINER_DATABASE_URL, NOBYPASSRLS, sees every tenant's rows
+//     through its audit_drainer_all policy). NewRunner verifies that access
+//     from the catalog. When the URL is unset (refused in production) the
+//     runner is nil: entries queue, and a WARN says why.
+//
+// AUDIT_LOG_BASE_URL empty disables delivery but keeps the runner (backlog
+// gauges, PlatformAuditDeliveryDisabled). The returned close func drains the
+// drainer pool; call it after the runner has stopped.
+func buildAudit(ctx context.Context, cfg config, pgCfg pgcommon.Config, appPool *pgcommon.Pool, logger port.Logger) (*postgres.Auditor, *auditoutbox.Runner, func(), error) {
+	noop := func() {}
+	if err := auditoutbox.CheckEnqueueAccess(ctx, appPool); err != nil {
+		return nil, nil, noop, fmt.Errorf("audit enqueue access check (0002_audit_outbox grants group_mapping_app INSERT): %w", err)
+	}
+	enq, err := auditoutbox.NewEnqueuer(cfg.Audit.EnqueueConfig(logger))
+	if err != nil {
+		return nil, nil, noop, fmt.Errorf("audit enqueuer: %w", err)
+	}
+	auditor := postgres.NewAuditor(enq, cfg.Audit.MaxMetadataBytes)
+	if cfg.AuditDrainerDatabaseURL == "" {
+		logger.Warn("AUDIT_DRAINER_DATABASE_URL not set — audit delivery runner not started; audit entries queue in pending_audit_entries", nil)
+		return auditor, nil, noop, nil
+	}
+	drainerCfg := pgCfg
+	drainerCfg.DSN = cfg.AuditDrainerDatabaseURL
+	drainerCfg.PoolName = "audit_drainer"
+	drainerCfg.MaxConns = auditDrainerMaxConns
+	drainerCfg.MinConns = 0
+	drainerCfg.GUCProvider = nil // drains across tenants; no tenant GUC
+	drainerPool, err := pgcommon.NewPool(ctx, drainerCfg)
+	if err != nil {
+		return nil, nil, noop, fmt.Errorf("connect audit drainer pool (AUDIT_DRAINER_DATABASE_URL, role group_mapping_audit_drainer): %w", err)
+	}
+	closePool := func() { //nolint:contextcheck // runs at shutdown, after ctx is done: needs its own deadline
+		// The runner has stopped by now, so nothing is in flight: a short
+		// bound (counted in httpShutdownTimeout's worst-case sum).
+		drainCtx, cancel := context.WithTimeout(context.Background(), auditDrainerCloseTimeout)
+		defer cancel()
+		if drainErr := drainerPool.DrainAndClose(drainCtx); drainErr != nil {
+			logger.Error("audit drainer pool drain failed", map[string]any{"error": drainErr.Error()})
+		}
+	}
+	if verifyErr := postgres.VerifyDrainerRuntime(ctx, drainerPool); verifyErr != nil {
+		closePool()
+		return nil, nil, noop, verifyErr
+	}
+	client, err := cfg.Audit.NewClient(logger) // nil when AUDIT_LOG_BASE_URL is empty: delivery disabled
+	if err != nil {
+		closePool()
+		return nil, nil, noop, fmt.Errorf("audit client: %w", err)
+	}
+	runner, err := auditoutbox.NewRunner(cfg.Audit.RunnerConfig(drainerPool, client, enq, logger))
+	if err != nil {
+		closePool()
+		return nil, nil, noop, fmt.Errorf("audit runner: %w", err)
+	}
+	return auditor, runner, closePool, nil
+}
 
 // cleanupStartupJitterMax spreads the first processed_events sweep across
 // replicas that start together (a rollout).

@@ -26,6 +26,9 @@ import (
 type PostgresFixture struct {
 	AdminDSN string
 	AppDSN   string
+	// DrainerDSN is group_mapping_audit_drainer's (0002_audit_outbox): the
+	// platform-audit runner's NOBYPASSRLS role.
+	DrainerDSN string
 }
 
 // StartPostgres launches a postgres:16-alpine container and applies every
@@ -91,7 +94,14 @@ func StartPostgres(ctx context.Context) (*PostgresFixture, func(), error) {
 
 	appDSN := fmt.Sprintf("postgres://group_mapping_app:group_mapping_app_dev_password@%s:%s/group_mapping?sslmode=disable", host, port.Port())
 
-	return &PostgresFixture{AdminDSN: adminDSN, AppDSN: appDSN}, teardown, nil
+	// Likewise the audit drainer role (0002_audit_outbox).
+	if err := execAdmin(ctx, adminDSN, `ALTER ROLE group_mapping_audit_drainer LOGIN PASSWORD 'group_mapping_audit_drainer_dev_password'`); err != nil {
+		teardown()
+		return nil, nil, fmt.Errorf("provision audit drainer role login: %w", err)
+	}
+	drainerDSN := fmt.Sprintf("postgres://group_mapping_audit_drainer:group_mapping_audit_drainer_dev_password@%s:%s/group_mapping?sslmode=disable", host, port.Port())
+
+	return &PostgresFixture{AdminDSN: adminDSN, AppDSN: appDSN, DrainerDSN: drainerDSN}, teardown, nil
 }
 
 // NewPool opens a pgcommon pool against dsn with no GUCProvider. Used by

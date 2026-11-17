@@ -36,8 +36,9 @@ graph LR
         db1["pgx pool (platform-pgcommon)\n· withTenantTx wraps every tenant-scoped query\n· connection pooling safe under PgBouncer\n  transaction-pooling mode\n· Config.Tracer emits db.query spans\n· pgmetrics: platform_db_* {pool}, e.g.\n  platform_db_queries_total, platform_db_query_duration_seconds\n· Config.Logger (LoggerAdapter) routes slow-query\n  WARNs through the same Zap sink as everything else"]
     end
 
-    subgraph bg["Background goroutine (cmd/group-mapping/main.go)"]
+    subgraph bg["Background goroutines (cmd/group-mapping/main.go)"]
         cleanup["runProcessedEventsCleanup\n· DELETE FROM processed_events WHERE processed_at < now() - retention\n· first sweep at startup after ≤1m jitter, then hourly\n  (ProcessedEventsCleanupInterval), 8-day retention\n· keeps the idempotency table from growing unbounded"]
+        auditrunner["auditoutbox.Runner (platform-audit, started only with AUDIT_DRAINER_DATABASE_URL)\n· drains pending_audit_entries on the audit_drainer pool\n  (group_mapping_audit_drainer, NOBYPASSRLS) → Audit Log AL-5, with retries\n· platform_audit_* backlog / delivery / heartbeat metrics\n· Runner.Alive in /healthz (liveness), never /readyz"]
     end
 
     obs_mw --> ot1

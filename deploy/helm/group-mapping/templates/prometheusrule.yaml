@@ -414,23 +414,6 @@ spec:
               failed in the last 15 minutes — admin reads for the affected tenants may
               be stale for up to 120s. Usually Valkey is unreachable or timing out.
             runbook_url: "{{ $rb }}#groupmappingcacheinvalidationfailures"
-        - alert: GroupMappingAuditWriteFailing
-          # AL-5 audit writes are best-effort, but a sustained failure rate
-          # means the compliance audit trail has gaps.
-          expr: |
-            sum(increase(iam_group_mapping_audit_write_failures_total{ {{- $sel -}} }[15m])) > 0
-          for: 5m
-          labels:
-            severity: warning
-            team: platform
-          annotations:
-            summary: group-mapping audit log writes are failing
-            description: >-
-              {{ "{{ $value | humanize }}" }} AL-5 audit write failure(s) in
-              the last 15 minutes. Mapping changes are succeeding but their
-              audit trail may have gaps. Check AUDIT_LOG_BASE_URL and the
-              Audit Log service.
-            runbook_url: "{{ $rb }}#groupmappingauditwritefailing"
         - alert: GroupMappingCatalogInvalidationFailing
           # DepartmentCatalogChanged events are arriving but gm:departments
           # is not being invalidated — GM-4 validations stay stale until the

@@ -55,6 +55,9 @@ def main():
         d
         for d in yaml.safe_load_all(open(rendered))
         if d and d.get("kind") == "PrometheusRule"
+        # platform-audit's vendored rules have no flat copy here: the
+        # library's own file is the source (validate-chart.sh checks them).
+        and not d["metadata"]["name"].endswith("-platform-audit")
     ]
     if len(rules) != 1:
         sys.exit("expected exactly one PrometheusRule in %s, got %d" % (rendered, len(rules)))

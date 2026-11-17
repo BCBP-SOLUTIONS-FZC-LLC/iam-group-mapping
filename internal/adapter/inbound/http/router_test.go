@@ -491,6 +491,25 @@ func TestReadyz_CatalogDown_StaysReady(t *testing.T) {
 	}
 }
 
+// /healthz fails while the platform-audit runner is stalled (liveness) and
+// recovers with it; /readyz never looks at it.
+func TestHealthz_FollowsTheAuditRunner(t *testing.T) {
+	tracer := nooptrace.NewTracerProvider().Tracer("test")
+	stalled := errors.New("auditoutbox: runner heartbeat is 2m old")
+	router := httpadapter.NewRouter(&fakeService{}, fakePinger{}, fakePinger{}, fakePinger{}, nil, tracer, nil, "test-version",
+		httpadapter.DocsConfig{Environment: "test"}, func() error { return stalled })
+	if rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, "/healthz"); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 while the runner is stalled, got %d", rec.Code)
+	}
+	if rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, "/readyz"); rec.Code != http.StatusOK {
+		t.Fatalf("the runner must not gate readiness, got %d", rec.Code)
+	}
+	stalled = nil
+	if rec := doUnauthenticatedRequest(router.Handler(), http.MethodGet, "/healthz"); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 once the runner is alive, got %d", rec.Code)
+	}
+}
+
 func TestHealthz_AlwaysOk(t *testing.T) {
 	handler := newTestRouter(t, &fakeService{})
 	rec := doUnauthenticatedRequest(handler, http.MethodGet, "/healthz")

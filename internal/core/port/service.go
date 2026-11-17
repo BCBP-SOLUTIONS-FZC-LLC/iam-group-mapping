@@ -33,8 +33,10 @@ type GroupMappingService interface {
 // offboarded.
 type TenantOffboardingService interface {
 	// HandleTenantOffboarded deletes all rows scoped to tenantID from the
-	// three mapping tables and invalidates that tenant's mappings cache
-	// entry. It must be idempotent: calling it twice for the same tenant
-	// is safe and the second call simply deletes zero rows.
-	HandleTenantOffboarded(ctx context.Context, tenantID uuid.UUID) error
+	// three mapping tables, records one config.group_mapping.purged audit
+	// entry for event in the same transaction, and invalidates that
+	// tenant's mappings cache entry. It must be idempotent: calling it
+	// twice for the same tenant is safe and the second call simply deletes
+	// zero rows (and enqueues the same audit key, a no-op or a replay).
+	HandleTenantOffboarded(ctx context.Context, tenantID uuid.UUID, event PurgeEvent) error
 }

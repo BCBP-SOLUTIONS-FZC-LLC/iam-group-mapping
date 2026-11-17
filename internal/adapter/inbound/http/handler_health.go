@@ -20,21 +20,35 @@ type healthHandlers struct {
 	postgres Pinger
 	cache    Pinger
 	catalog  Pinger
+	// liveness, when set, is the platform-audit outbox runner's Alive: a
+	// stalled delivery loop restarts the pod. It is never part of /readyz —
+	// an Audit Log outage only grows the backlog (platform-audit §11.6).
+	liveness func() error
 
 	cacheCheck   softCheck
 	catalogCheck softCheck
 }
 
-// healthz is a pure liveness check: if the process can answer HTTP at all,
-// it reports ok. It never inspects dependencies.
+// healthz is the liveness check: ok if the process can answer HTTP and its
+// in-process audit delivery loop (platform-audit's outbox runner) is not
+// stalled. It never inspects external dependencies: the runner's Alive
+// stays true through an Audit Log or database outage, and fails only when
+// the loop itself has stopped making progress.
 //
 // @Summary      Liveness probe
-// @Description  Always returns ok if the process can answer HTTP at all. Never inspects dependencies — see /readyz for that.
+// @Description  Returns ok if the process can answer HTTP and its audit delivery loop is not stalled. Never inspects external dependencies — see /readyz for those.
 // @Tags         infra
 // @Produce      json
 // @Success      200  {object}  map[string]string
+// @Failure      503  {object}  map[string]string
 // @Router       /healthz [get]
 func (h *healthHandlers) healthz(c *gin.Context) {
+	if h.liveness != nil {
+		if err := h.liveness(); err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "unhealthy", "audit_runner": "stalled"})
+			return
+		}
+	}
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
 

@@ -26,7 +26,9 @@ var (
 	adminDB  *pgcommon.Pool
 	appDSN   string
 	adminDSN string
-	redisC   *redis.Client
+	// drainerDSN is group_mapping_audit_drainer's (platform-audit runner).
+	drainerDSN string
+	redisC     *redis.Client
 )
 
 func TestMain(m *testing.M) {
@@ -70,6 +72,7 @@ func runTestMain(m *testing.M) int {
 	pgPool = pool
 	appDSN = pg.AppDSN
 	adminDSN = pg.AdminDSN
+	drainerDSN = pg.DrainerDSN
 	defer pgPool.Close()
 
 	admin, err := testutil.NewPool(ctx, pg.AdminDSN)

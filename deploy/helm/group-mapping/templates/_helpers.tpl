@@ -262,7 +262,7 @@ strictProduction (values-production.yaml) additionally — see values.yaml.
 {{- if not .Values.networkPolicy.enabled }}
 {{- fail "strictProduction: networkPolicy.enabled must be true." }}
 {{- end }}
-{{- range $dep := list "dns" "postgres" "valkey" "catalog" "otel" "aws" }}
+{{- range $dep := list "dns" "postgres" "valkey" "catalog" "auditLog" "otel" "aws" }}
 {{- if not (index $.Values.networkPolicy.egress $dep).to }}
 {{- fail (printf "strictProduction: networkPolicy.egress.%s.to is empty — an empty \"to\" leaves that port open to every destination. List the peer(s)." $dep) }}
 {{- end }}

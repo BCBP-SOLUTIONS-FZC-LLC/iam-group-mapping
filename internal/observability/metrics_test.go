@@ -101,9 +101,9 @@ func TestNewMetricsOn_DuplicateRegistration(t *testing.T) {
 }
 
 func TestNewMetricsOn_PropagatesEachInstrumentError(t *testing.T) {
-	// 13 Tier 3 metrics (12 counters/gauges + 1 histogram); the Tier 1
-	// message metrics are platform-events'.
-	const instruments = 13
+	// 12 Tier 3 metrics (11 counters/gauges + 1 histogram); the Tier 1
+	// message metrics are platform-events', the audit ones platform-audit's.
+	const instruments = 12
 	for failOn := 1; failOn <= instruments; failOn++ {
 		_, err := NewMetricsOn(&failNthRegisterer{failOn: failOn})
 		if err == nil {

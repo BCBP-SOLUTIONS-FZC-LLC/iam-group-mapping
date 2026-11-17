@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/pkg/audit"
 	events "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 	gincommon "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	pgmetrics "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgmetrics"
@@ -93,8 +94,8 @@ func setupTelemetry(logger port.Logger, environment string) (cfg gincommon.Confi
 
 // initMetrics registers every collector /metrics serves beyond gincommon's
 // own: the business metrics (observability.NewMetrics), then
-// platform-events' Tier 1 consumer metrics and platform-pgcommon's
-// platform_db_* collectors. All of them share gincommon's registerer, so one
+// platform-events' Tier 1 consumer metrics, platform-pgcommon's
+// platform_db_* collectors and platform-audit's platform_audit_* ones. All of them share gincommon's registerer, so one
 // scrape on METRICS_PORT serves HTTP + business + events + pg together.
 // The libraries get gincommon.MetricsRegisterer() itself, not a labeling
 // wrapper: they apply the same {domain, service, environment} identity
@@ -125,7 +126,18 @@ func initMetrics(cfg gincommon.Config, logger port.Logger) (*observability.Metri
 	if err != nil {
 		return nil, fmt.Errorf("platform-pgcommon metrics: %w", err)
 	}
+	// platform-audit's platform_audit_* collectors (outbox backlog,
+	// deliveries, invalid entries), with the same identity.
+	auditWarnings, err := audit.InitMetrics(audit.MetricsIdentity{
+		Domain: cfg.Domain, Service: cfg.ServiceName, Environment: cfg.Environment,
+	}, reg)
+	if err != nil {
+		return nil, fmt.Errorf("platform-audit metrics: %w", err)
+	}
 	if logger != nil {
+		for _, w := range auditWarnings {
+			logger.Warn("platform-audit metric not registered", map[string]any{"error": w.Error()})
+		}
 		for _, w := range eventsWarnings {
 			logger.Warn("platform-events metric not registered", map[string]any{"error": w.Error()})
 		}

@@ -8,22 +8,6 @@ import (
 	"github.com/bcbp/group-mapping-jit-config/internal/core/domain"
 )
 
-// deptMappingGroupNames returns a deduplicated slice of group names from
-// mappings. A group can appear more than once in a GM-4 desired set (mapped
-// to multiple departments), so deduplication is required to avoid reporting
-// the same group multiple times in the audit entry metadata.
-func deptMappingGroupNames(mappings []domain.GroupDeptMapping) []string {
-	seen := make(map[string]struct{}, len(mappings))
-	names := make([]string, 0, len(mappings))
-	for _, m := range mappings {
-		if _, ok := seen[m.KeycloakGroupName]; !ok {
-			seen[m.KeycloakGroupName] = struct{}{}
-			names = append(names, m.KeycloakGroupName)
-		}
-	}
-	return names
-}
-
 // getDeptMappings implements GM-3.
 //
 // @Summary      List department mappings
@@ -108,5 +92,4 @@ func (h *handlers) putDeptMappings(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, DeptMappingListResponse{Mappings: toDeptMappingDTOs(result)})
-	h.auditGroupMappingWrite(c.Request.Context(), tenantID, "config.group_mapping.departments.changed", actor.UserID, deptMappingGroupNames(desired))
 }

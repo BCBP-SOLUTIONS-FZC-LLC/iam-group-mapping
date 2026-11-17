@@ -25,7 +25,7 @@
 #   8. GlueDecodeCodec is used in both consumer option sets (offboarding via
 #      options.go, catalog via catalog_consumer.go) — no local Codec impl.
 #
-#   9. No outbound event publishing (no SNS publish, no events.Publisher, no outbox).
+#   9. No outbound event publishing (no SNS publish, no events.Publisher, no platform-events event outbox — platform-audit's auditoutbox is allowed).
 #
 # Exit codes:
 #   0 — all checks passed
@@ -150,11 +150,15 @@ echo "Check 9: No outbound event publishing (this service publishes zero events 
 FORBIDDEN_PUBLISH_PATTERNS=(
   "events\.NewSNSPublisher"
   "events\.NewRoutingPublisher"
-  "outbox\.NewRunner"
-  "outbox\.ApplySchema"
+  # platform-events' event outbox (package outbox). platform-audit's
+  # auditoutbox.* is an Audit Log (AL-5, HTTP) outbox, not an event
+  # producer, so the patterns must not match it.
+  "(^|[^a-z])outbox\.NewRunner"
+  "(^|[^a-z])outbox\.ApplySchema"
+  "platform-events/v2/pkg/outbox"
 )
 for pattern in "${FORBIDDEN_PUBLISH_PATTERNS[@]}"; do
-  if grep -rn "${pattern}" "${PROD_SRC}" "${CMD_SRC}" 2>/dev/null \
+  if grep -rnE "${pattern}" "${PROD_SRC}" "${CMD_SRC}" 2>/dev/null \
       | grep -v '_test\.go' | grep -v '// '; then
     fail "Outbound event publish pattern '${pattern}' found — this service publishes zero events (GM-EVT-1)"
   fi
