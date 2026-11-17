@@ -295,7 +295,8 @@ func TestAudit_PurgeEnqueuesOneEntryPerEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	purger := postgres.NewTenantPurgeRepository(pgPool, postgres.NewAuditor(newTestEnqueuer(t), 0))
+	enq := newTestEnqueuer(t)
+	purger := postgres.NewTenantPurgeRepository(pgPool, postgres.NewAuditor(enq, 0))
 	eventID := uuid.New()
 	eventTime := time.Date(2026, 11, 1, 9, 30, 0, 0, time.UTC)
 	rec := port.AuditRecord{
@@ -312,6 +313,14 @@ func TestAudit_PurgeEnqueuesOneEntryPerEvent(t *testing.T) {
 	rows := pendingAuditRows(t, tenantID)
 	if len(rows) != 1 {
 		t.Fatalf("expected 1 row, got %d", len(rows))
+	}
+	// The strict key form (platform-audit LLD §5.3): fixed from the first
+	// release, since switching forms later would change every key.
+	if want := enq.NewKeyStrict("purged", eventID.String()); rows[0].key != want {
+		t.Fatalf("purge key = %s, want NewKeyStrict(purged, event id) = %s", rows[0].key, want)
+	}
+	if rows[0].key == enq.NewKey("purged", eventID.String()) {
+		t.Fatal("purge key must not be the non-strict NewKey form")
 	}
 	e := rows[0].entry
 	if e.EntryType != port.AuditEntryPurged || e.Actor != audit.SystemActor() || !e.OccurredAt.Equal(eventTime) ||

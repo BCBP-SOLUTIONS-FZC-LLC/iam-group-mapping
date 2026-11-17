@@ -47,7 +47,11 @@ func NewAuditor(enq *auditoutbox.Enqueuer, maxMetadataBytes int) *Auditor {
 // The key is the record's KeyParts, or entry type + tenant + a reconcile id
 // minted here, inside the transaction: a retried transaction (40001/40P01,
 // withTenantTx) rolled the earlier attempt's row back, so each committed
-// reconcile has exactly one key (platform-audit LLD §18.4). OccurredAt, when
+// reconcile has exactly one key (platform-audit LLD §18.4). Keys are
+// NewKeyStrict, the library's form for new call sites (LLD §5.3): parts are
+// length-prefixed, so distinct part lists never share a key. Guide §5.4
+// writes NewKey; this service never shipped a key, so it uses the strict
+// form from its first release and must keep it. OccurredAt, when
 // the record leaves it zero, is likewise taken inside the transaction.
 //
 // Only a database error on tx is returned. An entry that fails the
@@ -67,7 +71,7 @@ func (a *Auditor) record(ctx context.Context, tx pgcommon.Tx, tenantID uuid.UUID
 	if parts == nil {
 		parts = []string{rec.EntryType, tenantID.String(), uuid.NewString()}
 	}
-	if err := a.enq.Enqueue(ctx, tx, entry, a.enq.NewKey(parts...)); err != nil {
+	if err := a.enq.Enqueue(ctx, tx, entry, a.enq.NewKeyStrict(parts...)); err != nil {
 		return fmt.Errorf("enqueue %s audit entry: %w", rec.EntryType, err)
 	}
 	return nil
