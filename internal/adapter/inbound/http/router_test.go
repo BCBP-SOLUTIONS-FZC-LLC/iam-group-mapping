@@ -1089,3 +1089,35 @@ func TestRouter_RejectedRequestIsAuditLogged(t *testing.T) {
 	}
 	t.Fatalf("no \"auth: request rejected\" audit entry; warns = %v", log.warns)
 }
+
+// TestWrites_NonUUIDCaller_Returns401: GM-2/4/5 record an audit entry whose
+// actor is the caller, so a non-UUID or nil x-user-id is refused before the
+// transaction; otherwise the change would commit with no audit entry.
+func TestWrites_NonUUIDCaller_Returns401(t *testing.T) {
+	tenantID := uuid.New()
+	bodies := map[string]any{
+		"department-roles": httpadapter.DeptRoleMappingListRequest{Mappings: []httpadapter.DeptRoleMappingInput{{KeycloakGroupName: "reviewers", RoleCode: "approver"}}},
+		"tenant-roles":     httpadapter.TenantRoleMappingListRequest{Mappings: []httpadapter.TenantRoleMappingInput{}},
+		"departments":      map[string]any{"mappings": []any{}},
+	}
+	for path, payload := range bodies {
+		for _, caller := range []string{"iam-system", uuid.Nil.String()} {
+			svc := &fakeService{err: errors.New("service must not be called")}
+			handler := newTestRouter(t, svc)
+			body, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatalf("marshal body: %v", err)
+			}
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/"+path, bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-User-Id", caller)
+			req.Header.Set("X-Tenant-Id", tenantID.String())
+			req.Header.Set("X-Tenant-Roles", "tenant_owner")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Errorf("PUT %s as %q: expected 401, got %d: %s", path, caller, rec.Code, rec.Body.String())
+			}
+		}
+	}
+}

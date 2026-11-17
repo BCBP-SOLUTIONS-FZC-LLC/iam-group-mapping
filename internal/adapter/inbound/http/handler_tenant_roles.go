@@ -55,7 +55,10 @@ func (h *handlers) putTenantRoleMappings(c *gin.Context) {
 		return
 	}
 
-	actor := actorFrom(c)
+	actor, ok := writeActor(c)
+	if !ok {
+		return
+	}
 	result, err := h.svc.ReplaceTenantRoleMappings(c.Request.Context(), tenantID, actor, desired)
 	if err != nil {
 		h.respondDomainError(c, err)

@@ -109,7 +109,8 @@ func (a *Auditor) entry(rec port.AuditRecord, tenantID uuid.UUID, extra map[stri
 // MAX_MAPPINGS groups of up to 255 characters, far past Audit Log's 8 KiB,
 // and an oversized entry would be dropped as invalid — losing the record of
 // the write. So group_names is cut to the longest prefix that fits, and
-// group_names_truncated is set; mapping_count still carries the full count.
+// group_names_truncated is set; mapping_count still carries the untruncated
+// number of distinct names.
 func (a *Auditor) fitMetadata(md map[string]any) (json.RawMessage, error) {
 	raw, err := audit.Metadata(md)
 	if err != nil || len(raw) <= a.maxMetadataBytes {

@@ -172,11 +172,13 @@ spec:
                 secretKeyRef:
                   name: {{ $secretName }}
                   key: {{ . }}
-                  {{- /* Required: DATABASE_URL always, and MIGRATION_DATABASE_URL when the
-                         pods run migrations themselves (migration.enabled=false) —
-                         a missing key then stops the pod at container creation
-                         (CreateContainerConfigError) instead of crash-looping. */}}
-                  {{- if and (ne . "DATABASE_URL") (not (and (eq . "MIGRATION_DATABASE_URL") (not $.Values.migration.enabled))) }}
+                  {{- /* Required: DATABASE_URL always, MIGRATION_DATABASE_URL when the
+                         pods run migrations themselves (migration.enabled=false), and
+                         AUDIT_DRAINER_DATABASE_URL under strictProduction (without it
+                         no audit entry is ever delivered) — a missing key then stops
+                         the pod at container creation (CreateContainerConfigError)
+                         instead of crash-looping. */}}
+                  {{- if and (ne . "DATABASE_URL") (not (and (eq . "MIGRATION_DATABASE_URL") (not $.Values.migration.enabled))) (not (and (eq . "AUDIT_DRAINER_DATABASE_URL") $.Values.strictProduction)) }}
                   # Optional: an existingSecret without this key still starts.
                   optional: true
                   {{- end }}

@@ -4,13 +4,18 @@ pending_audit_entries outbox Runner, platform-audit LLD §11.4), loaded
 alongside this service's own PrometheusRule. The rule bodies are vendored
 verbatim in files/platform-audit.rules.yml; only the template parameters are
 filled here: <service> = env.APP_NAME (the `service` const label the metrics
-carry — never the release fullname), <environment> = env.APP_ENV, <mode> =
+carry — never the release fullname), <environment> = env.ENVIRONMENT
+normalized exactly as observability.NormalizeEnvironment does (the metrics'
+`environment` label comes from ENVIRONMENT, not APP_ENV), <mode> =
 outbox_deliver (this service runs the outbox Runner only). Runbooks are the
 library's (docs/observability/runbook.md in platform-audit).
 */ -}}
 {{- if .Values.serviceMonitor.enabled }}
 {{- $service := .Values.env.APP_NAME | default "group-mapping" }}
-{{- $rules := .Files.Get "files/platform-audit.rules.yml" | replace "<service>" $service | replace "<environment>" (.Values.env.APP_ENV | default "prod") | replace "<mode>" "outbox_deliver" }}
+{{- $rawEnv := .Values.env.ENVIRONMENT | default "production" }}
+{{- $environment := dict "dev" "dev" "development" "dev" "local" "dev" "test" "test" "staging" "staging" "production" "prod" "prod" "prod" | dig $rawEnv "" }}
+{{- if not $environment }}{{ fail (printf "env.ENVIRONMENT=%q is not one of dev, development, local, test, staging, production, prod" $rawEnv) }}{{ end }}
+{{- $rules := .Files.Get "files/platform-audit.rules.yml" | replace "<service>" $service | replace "<environment>" $environment | replace "<mode>" "outbox_deliver" }}
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:

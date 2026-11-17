@@ -16,6 +16,7 @@ func setBaseEnv(t *testing.T) {
 	t.Setenv("ENVIRONMENT", "development")
 	t.Setenv("MIGRATION_DATABASE_URL", "postgres://migrator:pw@db:5432/group_mapping?sslmode=disable")
 	t.Setenv("AUDIT_DRAINER_DATABASE_URL", "postgres://group_mapping_audit_drainer:pw@db:5432/group_mapping?sslmode=disable")
+	t.Setenv("AUDIT_LOG_BASE_URL", "http://iam-audit-log.iam.svc.cluster.local:8080")
 }
 
 func TestLoadConfig_Defaults(t *testing.T) {
@@ -152,6 +153,7 @@ func TestLoadConfig_MigrateOnlyNeedsNoServiceSettings(t *testing.T) {
 
 func TestLoadConfig_AuditDefaults(t *testing.T) {
 	setBaseEnv(t)
+	t.Setenv("AUDIT_LOG_BASE_URL", "") // development: empty disables delivery
 	cfg, err := loadConfig()
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -184,6 +186,15 @@ func TestLoadConfig_ProductionGuards(t *testing.T) {
 		t.Setenv("AUDIT_DRAINER_DATABASE_URL", "")
 		if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "AUDIT_DRAINER_DATABASE_URL") {
 			t.Fatalf("expected an AUDIT_DRAINER_DATABASE_URL error, got %v", err)
+		}
+	})
+	t.Run("audit log URL required", func(t *testing.T) {
+		setBaseEnv(t)
+		t.Setenv("ENVIRONMENT", "production")
+		t.Setenv("VALKEY_ALLOW_NO_AUTH", "true")
+		t.Setenv("AUDIT_LOG_BASE_URL", "")
+		if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "AUDIT_LOG_BASE_URL") {
+			t.Fatalf("expected an AUDIT_LOG_BASE_URL error, got %v", err)
 		}
 	})
 	t.Run("docs enabled without token", func(t *testing.T) {
@@ -331,5 +342,19 @@ func TestFinalizePgConfig(t *testing.T) {
 				t.Fatal("expected an error")
 			}
 		})
+	}
+}
+
+func TestAuditStopTimeoutFor(t *testing.T) {
+	for _, tc := range []struct{ in, want time.Duration }{
+		{0, 10 * time.Second},
+		{5 * time.Second, 10 * time.Second},
+		{8 * time.Second, 13 * time.Second},
+		{25 * time.Second, 30 * time.Second},
+		{60 * time.Second, 30 * time.Second},
+	} {
+		if got := auditStopTimeoutFor(tc.in); got != tc.want {
+			t.Errorf("auditStopTimeoutFor(%s) = %s, want %s", tc.in, got, tc.want)
+		}
 	}
 }

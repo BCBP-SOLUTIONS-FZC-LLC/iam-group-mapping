@@ -40,6 +40,14 @@ import (
 var buildVersion = "dev"
 
 func main() {
+	// `group-mapping audit-admin …`: the operator tool for parked audit
+	// entries (auditadmin.go); it never starts the service.
+	if len(os.Args) > 1 && os.Args[1] == "audit-admin" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		code := runAuditAdmin(ctx, os.Args[2:], os.Stdout, os.Stderr)
+		stop()
+		os.Exit(code)
+	}
 	if err := run(); err != nil {
 		// Through gincommon's logger even when run() failed before building
 		// its own (a config error): never a second logging stack.
@@ -393,7 +401,11 @@ func run() error {
 		group.Go(func() error {
 			// A loop that exits on its own fails /healthz (Runner.Alive), so
 			// the kubelet restarts the pod; it does not stop serving here.
-			if err := auditRunner.Start(gctx); err != nil && !errors.Is(err, auditoutbox.ErrRunnerStopped) && !errors.Is(err, context.Canceled) {
+			// The loop does not stop on SIGTERM: it keeps delivering what the
+			// HTTP drain commits, and the shutdown goroutine's Stop (after
+			// the HTTP servers have shut down) ends it. WithoutCancel keeps
+			// gctx's values but not its cancellation.
+			if err := auditRunner.Start(context.WithoutCancel(gctx)); err != nil && !errors.Is(err, auditoutbox.ErrRunnerStopped) && !errors.Is(err, context.Canceled) {
 				logger.Error("audit outbox runner stopped", map[string]any{"error": err.Error()})
 			}
 			return nil
@@ -430,7 +442,7 @@ func run() error {
 			if auditRunner == nil {
 				return
 			}
-			auditCtx, cancelAudit := context.WithTimeout(context.Background(), auditStopTimeout)
+			auditCtx, cancelAudit := context.WithTimeout(context.Background(), auditStopTimeoutFor(cfg.Audit.Timeout))
 			defer cancelAudit()
 			if err := auditRunner.Stop(auditCtx); err != nil {
 				logger.Error("audit outbox runner stop failed", map[string]any{"error": err.Error()})
@@ -470,7 +482,7 @@ const processedEventRetention = 8 * 24 * time.Hour
 //	5s  preStop sleep (Kubernetes lifecycle hook, within grace period)
 //	20s this constant            (HTTP + internal + metrics Shutdown)
 //	35s SQS_DRAIN_TIMEOUT        (eventsConsumer.Stop, in parallel with
-//	                              auditRunner.Stop, ≤ auditStopTimeout 10s)
+//	                              auditRunner.Stop, ≤ auditStopTimeoutFor ≤ 30s)
 //	12s catalogDrainTimeout      (catalogConsumer.Stop, when started)
 //	2s  audit drainer pool DrainAndClose (auditDrainerCloseTimeout)
 //	10s pool DrainAndClose
@@ -482,11 +494,15 @@ const processedEventRetention = 8 * 24 * time.Hour
 // deploys, and the catalog consumer in <1s — actual p99 is well under 60s.
 const httpShutdownTimeout = 20 * time.Second
 
-// auditStopTimeout bounds the audit outbox runner's Stop: the row in flight
-// (≤ AUDIT_LOG_TIMEOUT, 5s default) plus releasing the rest of its claim.
-// It runs in parallel with the SQS consumer's drain, so it adds nothing to
-// the worst case above.
-const auditStopTimeout = 10 * time.Second
+// auditStopTimeoutFor bounds the audit outbox runner's Stop: the row in
+// flight (≤ AUDIT_LOG_TIMEOUT, 5s default, at most 25s) plus 5s to release
+// the rest of its claim, at least 10s. At most 30s, it runs in parallel with
+// the SQS consumer's 35s drain, so it adds nothing to the worst case above.
+// A fixed 10s would time out under a long AUDIT_LOG_TIMEOUT and leave the
+// claimed rows waiting for their lease.
+func auditStopTimeoutFor(auditLogTimeout time.Duration) time.Duration {
+	return min(max(auditLogTimeout+5*time.Second, 10*time.Second), 30*time.Second)
+}
 
 // auditDrainerCloseTimeout bounds the drainer pool's DrainAndClose, after
 // the runner has stopped.

@@ -40,3 +40,17 @@ func parseTenantID(c *gin.Context) (uuid.UUID, bool) {
 	}
 	return id, true
 }
+
+// writeActor is actorFrom for a write (GM-2/4/5), which records an audit
+// entry whose actor is the caller: a missing, nil or non-UUID x-user-id is
+// refused (401) before the transaction. Otherwise platform-audit would skip
+// the invalid entry and the change would commit unaudited (PA-INV-3).
+func writeActor(c *gin.Context) (domain.Actor, bool) {
+	actor := actorFrom(c)
+	id, err := uuid.Parse(actor.UserID)
+	if err != nil || id == uuid.Nil {
+		gincommon.AbortWithProblem(c, errNoIdentity())
+		return domain.Actor{}, false
+	}
+	return actor, true
+}

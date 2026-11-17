@@ -332,20 +332,38 @@ In the cluster, before the first release:
   otherwise return 503 `catalog_service_unavailable`.
 - **Audit Log must admit this workload (blocks go-live).** platform-audit's
   outbox runner delivers AL-5 entries to iam-audit-log as the principal
-  `cluster.local/ns/iam/sa/iam-group-mapping`. Audit Log's owners must add it
-  to its `mesh.authorizationPolicy.internalCallerPrincipals` and
-  `networkPolicy.internalCallers` in every environment, and this chart's
+  `cluster.local/ns/iam/sa/iam-group-mapping`. It is present in iam-audit-log's
+  chart values (`mesh.authorizationPolicy.internalCallerPrincipals` and
+  `networkPolicy.internalCallers`); verify it is deployed in every
+  environment, and that this chart's
   `networkPolicy.egress.auditLog` (port 8080) must allow the Audit Log pods.
   Until then every delivery is answered 401/403 and waits as `not_admitted`
   (`PlatformAuditNotAdmitted`); writes are unaffected, entries queue. Verify
   from a pod in each environment that platform-audit's `Client.Probe` returns
   `ProbeAdmitted` (not `ProbeAdmittedUnverified`).
-- **A named owner for parked audit rows.** Entries the runner gives up on
-  (`failed`, `skew`, `not_admitted`) stay in `pending_audit_entries` with the
-  full entry (group names, actor) until an operator requeues, discards or
-  resolves them with platform-audit's operator helpers. The IAM platform team
-  owns them; `PlatformAuditEntriesParked` and the oldest-failed alert must
-  route to someone who acts on them. See
+- **A named owner for parked audit rows.** Entries the runner gives up on are
+  parked as `failed` (Audit Log rejected them, or their attempt budget ran
+  out) and stay in `pending_audit_entries` with the full entry (group names,
+  actor) until an operator requeues, discards or resolves them. Rows waiting
+  on `skew` or `not_admitted` are not parked: they deliver on their own once
+  Audit Log knows the type or admits this service. The IAM platform team owns
+  parked rows and uses the binary's operator tool, run from a pod with the
+  drainer DSN (every change writes its own audit entry):
+
+  ```
+  group-mapping audit-admin list
+  group-mapping audit-admin list-waiting
+  group-mapping audit-admin requeue -id <row-id> -operator <your-user-uuid> -reason "<why, no personal data>"
+  group-mapping audit-admin discard|resolve … (same flags)
+  ```
+
+  Known issue (platform-audit v0.1.0): `-id`, `requeue`, `discard` and
+  `resolve` fail with `PG_BOUNCER_MODE=true` ("unable to encode
+  []uuid.UUID"). Until the library fix, run them with `PG_BOUNCER_MODE=false`
+  and a DSN that reaches Postgres directly. `PlatformAuditEntriesParked` and
+  the oldest-failed alert must route to the owner: Alertmanager matches
+  `alertname=~"PlatformAudit.*", service="group-mapping"` (the governed
+  alerts carry no `team` label). See
   [observability/runbooks.md](observability/runbooks.md#audit-delivery-platform-audit).
 - **The tenant-admin API route** (`/api/v1`). `strictProduction` requires one
   of two options:

@@ -307,6 +307,9 @@ func loadConfig() (config, error) {
 		if strings.Contains(cfg.AuditDrainerDatabaseURL, devAuditDrainerPassword) {
 			errs = append(errs, errors.New("AUDIT_DRAINER_DATABASE_URL uses the dev-only group_mapping_audit_drainer password in production; provision the role's password out of band"))
 		}
+		if !cfg.MigrateOnly && strings.TrimSpace(cfg.Audit.BaseURL) == "" {
+			errs = append(errs, errors.New("AUDIT_LOG_BASE_URL is required in production: without it the runner delivers nothing and every audit entry queues in pending_audit_entries (http://iam-audit-log.iam.svc.cluster.local:8080)"))
+		}
 		if !cfg.MigrateOnly && cfg.AuditDrainerDatabaseURL == "" {
 			errs = append(errs, errors.New("AUDIT_DRAINER_DATABASE_URL is required in production: without the group_mapping_audit_drainer pool no audit entry is ever delivered to Audit Log"))
 		}

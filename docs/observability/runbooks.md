@@ -478,12 +478,15 @@ vendored from the library) link to platform-audit's own runbook
 - **Runner absent:** `AUDIT_DRAINER_DATABASE_URL` is unset (refused in
   production) or the drainer role cannot log in; the startup log says which.
   Entries keep queueing and are delivered once the runner runs.
-- **`platform_audit_invalid_entries_total{reason="actor"}`:** a write's
-  `x-user-id` was empty or not a UUID (it is never attributed to the system
-  actor); that write committed without its audit entry.
+- **`platform_audit_invalid_entries_total{reason="actor"}`:** should stay 0:
+  GM-2/4/5 refuse a write whose `x-user-id` is empty or not a UUID (401)
+  before the transaction, so such a write never commits unaudited. A
+  non-zero value means an entry was built some other way; find it from the
+  WARN log line.
 - **Parked rows** (`PlatformAuditEntriesParked`): owned by the IAM platform
-  team, who requeue, discard or resolve them with the library's operator
-  helpers. Parked rows keep the full entry (group names, actor) until then.
+  team, who requeue, discard or resolve them with `group-mapping audit-admin`
+  (see [../runbooks.md](../runbooks.md)). Parked rows keep the full entry
+  (group names, actor) until then.
 
 ## GroupMappingCatalogInvalidationFailing
 
