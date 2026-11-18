@@ -357,10 +357,7 @@ In the cluster, before the first release:
   group-mapping audit-admin discard|resolve … (same flags)
   ```
 
-  Known issue (platform-audit v0.1.0): `-id`, `requeue`, `discard` and
-  `resolve` fail with `PG_BOUNCER_MODE=true` ("unable to encode
-  []uuid.UUID"). Until the library fix, run them with `PG_BOUNCER_MODE=false`
-  and a DSN that reaches Postgres directly. `PlatformAuditEntriesParked` and
+  `PlatformAuditEntriesParked` and
   the oldest-failed alert must route to the owner: Alertmanager matches
   `alertname=~"PlatformAudit.*", service="group-mapping"` (the governed
   alerts carry no `team` label). See
