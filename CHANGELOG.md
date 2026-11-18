@@ -14,6 +14,7 @@ This service has never been deployed and no version has ever been tagged —
 everything to date lives here under `[Unreleased]`.
 
 ### Fixed (2026-11-18 — platform-audit adoption review)
+- **`group-mapping audit-admin` usage text** re-wrapped: the PgBouncer known-issue note had run into the operator-flags paragraph. The note now says the bug is fixed in platform-audit v0.1.1 and how to work around it until the upgrade. Help text only.
 - **CI `metrics-lint`:** `platform-gincommon` v2.1.0 → v2.6.1 and `platform-events` v2.2.1 → v2.3.0. The central Platform Observability Registry knows the `platform_audit_*` families and `library="platform-audit"` only from gincommon v2.6.0 (v2.6.1 carries the corrected help texts); the other IAM adopters moved first.
 - **GM-2/GM-4/GM-5 refuse a non-UUID caller with 401** (`writeActor`) before the transaction. Previously the write committed and platform-audit skipped its invalid entry, so the change was unaudited (PA-INV-3) and `PlatformAuditInvalidEntries` paged.
 - **The audit runner keeps delivering through the shutdown drain:** it is started on `context.WithoutCancel(gctx)`, so SIGTERM no longer ends it; the existing `Stop` after the HTTP shutdown is the real stop. Its timeout is `AUDIT_LOG_TIMEOUT` + 5 s (10–30 s, `auditStopTimeoutFor`), still in parallel with the 35 s SQS drain, so the 84 s worst case is unchanged.
