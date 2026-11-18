@@ -10,6 +10,10 @@ matching `## [X.Y.Z]` section before a version tag can be released.
 
 ## [Unreleased]
 
+### Changed (2026-11-18 — platform-audit v0.1.2)
+
+- **`platform-audit` and `cmd/audittypecheck` v0.1.1 → v0.1.2.** The PATCH pins iam-audit-log v0.2.0 (one new entry type, Catalog's `config.plan.trial_profile.updated`); no API, schema or behaviour change here.
+
 This service has never been deployed and no version has ever been tagged —
 everything to date lives here under `[Unreleased]`.
 
