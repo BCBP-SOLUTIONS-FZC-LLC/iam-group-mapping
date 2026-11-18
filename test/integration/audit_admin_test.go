@@ -23,9 +23,10 @@ import (
 )
 
 // TestAuditAdmin_ListsAndRequeuesParkedRows runs the real binary's
-// `audit-admin` against the drainer role: a row Audit Log rejected is
-// parked, `list` shows it, `requeue` replays it and writes its own
-// config.audit_delivery.requeued entry.
+// `audit-admin` against the drainer role in PgBouncer mode, as production
+// runs it: a row Audit Log rejected is parked, `list -id` shows it,
+// `requeue` replays it and writes its own config.audit_delivery.requeued
+// entry.
 func TestAuditAdmin_ListsAndRequeuesParkedRows(t *testing.T) {
 	ctx := context.Background()
 	bin := filepath.Join(t.TempDir(), "group-mapping")
@@ -62,14 +63,7 @@ func TestAuditAdmin_ListsAndRequeuesParkedRows(t *testing.T) {
 	if _, drainErr := runner.DrainOnce(ctx); drainErr != nil {
 		t.Fatalf("drain: %v", drainErr)
 	}
-	// A direct (non-PgBouncer) pool for the checks: platform-audit v0.1.0's
-	// id filter cannot be encoded in PgBouncer mode (see auditadmin.go).
-	direct, err := pgcommon.NewPool(ctx, pgcommon.Config{DSN: drainerDSN, MaxConns: 1, PoolName: "audit_admin_check"})
-	if err != nil {
-		t.Fatalf("direct pool: %v", err)
-	}
-	defer direct.Close()
-	parked, err := auditoutbox.ListFailed(ctx, direct, auditoutbox.Filter{EntryType: port.AuditEntryTenantRolesChanged}, 100)
+	parked, err := auditoutbox.ListFailed(ctx, drainer, auditoutbox.Filter{EntryType: port.AuditEntryTenantRolesChanged}, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +80,7 @@ func TestAuditAdmin_ListsAndRequeuesParkedRows(t *testing.T) {
 	run := func(args ...string) string {
 		t.Helper()
 		cmd := exec.Command(bin, append([]string{"audit-admin"}, args...)...)
-		cmd.Env = append(os.Environ(), "AUDIT_DRAINER_DATABASE_URL="+drainerDSN, "PG_BOUNCER_MODE=false")
+		cmd.Env = append(os.Environ(), "AUDIT_DRAINER_DATABASE_URL="+drainerDSN, "PG_BOUNCER_MODE=true")
 		out, runErr := cmd.CombinedOutput()
 		if runErr != nil {
 			t.Fatalf("audit-admin %v: %v\n%s", args, runErr, out)
@@ -101,7 +95,7 @@ func TestAuditAdmin_ListsAndRequeuesParkedRows(t *testing.T) {
 	if out := run("requeue", "-id", rowID, "-operator", operator, "-reason", "fixed upstream"); !strings.Contains(out, "requeue: 1 row(s)") {
 		t.Fatalf("requeue did not replay the row:\n%s", out)
 	}
-	left, err := auditoutbox.ListFailed(ctx, direct, auditoutbox.Filter{IDs: []uuid.UUID{uuid.MustParse(rowID)}}, 10)
+	left, err := auditoutbox.ListFailed(ctx, drainer, auditoutbox.Filter{IDs: []uuid.UUID{uuid.MustParse(rowID)}}, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,19 +113,17 @@ func TestAuditAdmin_ListsAndRequeuesParkedRows(t *testing.T) {
 	}
 }
 
-// TestAuditAdmin_IDFilterInPgBouncerMode_KnownLibraryIssue pins the
-// platform-audit v0.1.0 bug: the operator helpers' id filter cannot be
-// encoded on a PgBouncer-mode pool. When the library fix lands this test
-// fails; delete it and the "Known issue" note in auditadmin.go.
-func TestAuditAdmin_IDFilterInPgBouncerMode_KnownLibraryIssue(t *testing.T) {
+// TestAuditAdmin_IDFilterInPgBouncerMode: the operator helpers' id filter
+// works on a PgBouncer-mode pool (platform-audit v0.1.1; on v0.1.0 it failed
+// with "unable to encode []uuid.UUID").
+func TestAuditAdmin_IDFilterInPgBouncerMode(t *testing.T) {
 	ctx := context.Background()
 	bouncer, err := pgcommon.NewPool(ctx, pgcommon.Config{DSN: drainerDSN, PGBouncerMode: true, MaxConns: 1, PoolName: "audit_admin_bouncer"})
 	if err != nil {
 		t.Fatalf("pool: %v", err)
 	}
 	defer bouncer.Close()
-	_, err = auditoutbox.ListFailed(ctx, bouncer, auditoutbox.Filter{IDs: []uuid.UUID{uuid.New()}}, 1)
-	if err == nil || !strings.Contains(err.Error(), "unable to encode") {
-		t.Fatalf("expected the v0.1.0 encode error, got %v: the library is fixed — remove this test and the known-issue note", err)
+	if _, err := auditoutbox.ListFailed(ctx, bouncer, auditoutbox.Filter{IDs: []uuid.UUID{uuid.New()}}, 1); err != nil {
+		t.Fatalf("ListFailed by id in PgBouncer mode: %v", err)
 	}
 }
