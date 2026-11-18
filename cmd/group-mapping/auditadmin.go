@@ -30,7 +30,7 @@ Commands:
   list          parked (failed) rows
   list-waiting  rows waiting on skew or not_admitted (never parked)
   requeue       replay parked rows (failed -> pending)
-  discard       give up on parked rows (kept, scrubbed after AUDIT_DISPOSED_RETENTION)
+  discard       give up on parked rows (scrubbed at once, purged after AUDIT_DISPOSED_RETENTION)
   resolve       mark parked rows as delivered out of band
 
 Connects with AUDIT_DRAINER_DATABASE_URL (role group_mapping_audit_drainer,
