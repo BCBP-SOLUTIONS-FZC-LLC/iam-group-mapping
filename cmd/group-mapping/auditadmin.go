@@ -35,12 +35,15 @@ Commands:
 
 Connects with AUDIT_DRAINER_DATABASE_URL (role group_mapping_audit_drainer,
 which sees every tenant's rows), in PgBouncer mode when PG_BOUNCER_MODE=true.
-Known issue (platform-audit v0.1.0): -id, requeue, discard and resolve fail
-in PgBouncer mode ("unable to encode []uuid.UUID"); until the library fix,
-run them with PG_BOUNCER_MODE=false and a DSN that reaches Postgres directly. requeue/discard/resolve need -operator (your
-user UUID) and -reason (1..512 bytes, no personal data: the entry it writes
-is never redacted), and at least one selector (-id, -entry-type,
--last-outcome or -failed-before).
+Known issue (platform-audit v0.1.0, fixed in v0.1.1): -id, requeue, discard
+and resolve fail in PgBouncer mode ("unable to encode []uuid.UUID"); until
+the upgrade, run them with PG_BOUNCER_MODE=false and a DSN that reaches
+Postgres directly.
+
+requeue/discard/resolve need -operator (your user UUID) and -reason
+(1..512 bytes, no personal data: the entry it writes is never redacted),
+and at least one selector (-id, -entry-type, -last-outcome or
+-failed-before).
 
 Flags:
 `
