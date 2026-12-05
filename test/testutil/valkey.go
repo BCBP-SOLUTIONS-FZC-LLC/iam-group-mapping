@@ -10,12 +10,12 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-// StartValkey launches a valkey/valkey:7-alpine container and returns its
+// StartValkey launches a valkey/valkey:9.2.1-alpine container and returns its
 // host:port address and a teardown function that must be called
 // (typically via defer in TestMain) to terminate the container.
 func StartValkey(ctx context.Context) (addr string, teardown func(), err error) {
 	req := testcontainers.ContainerRequest{
-		Image:        "valkey/valkey:7-alpine",
+		Image:        "valkey/valkey:9.2.1-alpine",
 		ExposedPorts: []string{"6379/tcp"},
 		WaitingFor:   wait.ForListeningPort("6379/tcp").WithStartupTimeout(30 * time.Second),
 	}

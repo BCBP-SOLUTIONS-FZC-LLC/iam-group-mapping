@@ -13,8 +13,8 @@ dev data:
 ```bash
 docker run -d --rm --name gm-load-pg -e POSTGRES_DB=group_mapping \
   -e POSTGRES_USER=group_mapping -e POSTGRES_PASSWORD=group_mapping \
-  -p 5545:5432 postgres:16-alpine
-docker run -d --rm --name gm-load-valkey -p 6389:6379 valkey/valkey:7-alpine
+  -p 5545:5432 postgres:19-alpine
+docker run -d --rm --name gm-load-valkey -p 6389:6379 valkey/valkey:9.2.1-alpine
 make docker-up   # floci (SQS) only needs to exist for startup
 
 set -a; . ./.env.example; set +a

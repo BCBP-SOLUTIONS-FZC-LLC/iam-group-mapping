@@ -542,10 +542,10 @@ make run             # run against the local stack, sourcing .env (migrations ru
 
 | Container | Image | Host port(s) | Purpose |
 |---|---|---|---|
-| `postgres` | `postgres:16-alpine` | `5535 → 5432` | Primary store (offset from sibling services' ports so stacks can coexist) |
-| `valkey` | `valkey/valkey:7-alpine` | `6379` | Advisory cache |
-| `floci` | `floci/floci:2.1.0-compat` | `4568 → 4566` | AWS emulator — only SQS is provisioned (`init-floci.sh`); no SNS/Glue, since this service publishes zero events |
-| `floci-ui` | `floci/floci-ui:0.5.0` | `4501 → 4500` | Web console for `floci` — http://localhost:4501 |
+| `postgres` | `postgres:19-alpine` | `5535 → 5432` | Primary store (offset from sibling services' ports so stacks can coexist) |
+| `valkey` | `valkey/valkey:9.2.1-alpine` | `6379` | Advisory cache |
+| `floci` | `floci/floci:2.6.0-compat` | `4568 → 4566` | AWS emulator — only SQS is provisioned (`init-floci.sh`); no SNS/Glue, since this service publishes zero events |
+| `floci-ui` | `floci/floci-ui:0.10.0` | `4501 → 4500` | Web console for `floci` — http://localhost:4501 |
 | `group-mapping` | built from local `Dockerfile` | `8080` (HTTP), `8081` (internal, GM-I1), `9090` (metrics) | The service itself, only via `make compose-up`, not `make docker-up` |
 
 To run the whole stack containerized, including the service itself:
