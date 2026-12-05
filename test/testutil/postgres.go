@@ -31,12 +31,12 @@ type PostgresFixture struct {
 	DrainerDSN string
 }
 
-// StartPostgres launches a postgres:16-alpine container and applies every
+// StartPostgres launches a postgres:19-alpine container and applies every
 // migration in migrations/. The returned teardown function must be called
 // (typically via defer in TestMain) to terminate the container.
 func StartPostgres(ctx context.Context) (*PostgresFixture, func(), error) {
 	req := testcontainers.ContainerRequest{
-		Image:        "postgres:16-alpine",
+		Image:        "postgres:19-alpine",
 		ExposedPorts: []string{"5432/tcp"},
 		Env: map[string]string{
 			"POSTGRES_DB":       "group_mapping",

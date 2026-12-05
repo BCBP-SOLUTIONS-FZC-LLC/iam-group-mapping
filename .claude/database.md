@@ -264,7 +264,7 @@ platform-events' `inbox.Store` (`pkg/inbox`) does **not** use `withTenantTx` —
 ## Testcontainers / RLS test setup
 
 `test/testutil/postgres.go`'s `StartPostgres(ctx)`:
-- Launches `postgres:16-alpine` via `testcontainers.GenericContainer` (`POSTGRES_DB=group_mapping`), waits for the port then `waitForPing` (polls up to 30s).
+- Launches `postgres:19-alpine` via `testcontainers.GenericContainer` (`POSTGRES_DB=group_mapping`), waits for the port then `waitForPing` (polls up to 30s).
 - Applies the migrations via `postgres.RunMigrations` (the same function `cmd/group-mapping/main.go` calls in production — inbox schema, audit outbox schema, then `0001_init` and `0002_audit_outbox`) against an **admin DSN** (superuser role).
 - Then `ALTER ROLE group_mapping_app LOGIN PASSWORD 'group_mapping_app_dev_password'` (the migration creates the role `NOLOGIN` with no password) and builds an **app DSN** with those credentials — so RLS tests exercise the same restricted, `NOBYPASSRLS` role production code uses, not a superuser.
 - Likewise `ALTER ROLE group_mapping_audit_drainer LOGIN PASSWORD 'group_mapping_audit_drainer_dev_password'`, building a **drainer DSN** for the audit runner tests.
