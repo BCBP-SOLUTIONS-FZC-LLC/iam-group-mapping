@@ -122,7 +122,7 @@ func runTestMain(m *testing.M) int {
 	deptRepo := postgres.NewGroupDeptRepository(pgPool)
 	catalogClient := catalogclient.NewClient(catalogSrv.URL, catalogSrv.Client(), cache, metrics, logger, tracer)
 
-	groupMappingService := service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, postgres.NewGroupResolutionRepository(pgPool), cache, catalogClient, metrics, logger, tracer)
+	groupMappingService := service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, postgres.NewGroupResolutionRepository(pgPool), cache, catalogClient, nil, metrics, logger, tracer)
 
 	router := httpadapter.NewRouter(groupMappingService, pgPool, cache, catalogClient, logger, tracer, nil, observability.TestBuildVersion, httpadapter.DocsConfig{Environment: "test"}, nil)
 	// One handler spanning both listeners (public + internal GM-I1 port).

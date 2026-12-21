@@ -142,7 +142,7 @@ var repoTargets = []repoTarget{
 		cols:      "id, tenant_id, keycloak_group_name, role_code, record_version, created_at, updated_at",
 		updateMsg: "update group_tenant_role_mappings",
 		replace: func(ctx context.Context, pool *pgcommon.Pool, tenantID uuid.UUID, name string) error {
-			_, _, err := postgres.NewGroupTenantRoleRepository(pool).ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{{KeycloakGroupName: name, RoleCode: domain.TenderAdmin}})
+			_, _, err := postgres.NewGroupTenantRoleRepository(pool).ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{{KeycloakGroupName: name, RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000003"), RoleName: domain.TenderAdminRoleName}})
 			return err
 		},
 		get: func(ctx context.Context, pool *pgcommon.Pool, tenantID uuid.UUID) (int, error) {

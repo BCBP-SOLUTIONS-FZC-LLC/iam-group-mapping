@@ -29,6 +29,7 @@ type GroupMappingService struct {
 	resolver       port.GroupResolver
 	cache          port.Cache
 	catalog        port.CatalogClient
+	rolesCatalog   port.RolesCatalogClient // ADR-0009: dynamic role validation
 	metrics        *observability.Metrics
 	logger         observability.SlogStyleLogger
 	tracer         observability.Tracer
@@ -60,6 +61,7 @@ func NewGroupMappingService(
 	resolver port.GroupResolver,
 	cache port.Cache,
 	catalog port.CatalogClient,
+	rolesCatalog port.RolesCatalogClient,
 	metrics *observability.Metrics,
 	logger port.Logger,
 	tracer observability.Tracer,
@@ -71,6 +73,7 @@ func NewGroupMappingService(
 		resolver:       resolver,
 		cache:          cache,
 		catalog:        catalog,
+		rolesCatalog:   rolesCatalog,
 		metrics:        metrics,
 		logger:         observability.NewSlogStyleLogger(logger),
 		tracer:         tracer,
@@ -124,6 +127,10 @@ func (s *GroupMappingService) ReplaceDeptRoleMappings(ctx context.Context, tenan
 		return nil, err
 	}
 
+	// writeStart is captured before acquireWrite so the histogram includes
+	// write-slot queue time (bounded by the request deadline). This matches
+	// the tenant-admin's end-to-end experience of a PUT request.
+	writeStart := time.Now()
 	release, err := s.acquireWrite(ctx)
 	if err != nil {
 		s.metrics.RecordWrite(ctx, "dept_role", writeResult(ctx, err))
@@ -133,8 +140,13 @@ func (s *GroupMappingService) ReplaceDeptRoleMappings(ctx context.Context, tenan
 
 	auditCtx := withWriteAudit(ctx, port.AuditEntryDeptRolesChanged, actor, groupNames(desired, func(m domain.GroupDeptRoleMapping) string { return m.KeycloakGroupName }))
 	result, summary, err := s.deptRoleRepo.ReplaceMappings(auditCtx, tenantID, desired)
+	res := writeResult(ctx, err)
+	if err == nil {
+		res = "success"
+	}
+	s.metrics.RecordWriteDuration(ctx, "dept_role", res, time.Since(writeStart).Seconds())
 	if err != nil {
-		s.metrics.RecordWrite(ctx, "dept_role", writeResult(ctx, err))
+		s.metrics.RecordWrite(ctx, "dept_role", res)
 		s.afterUncertainWrite(ctx, tenantID, actor, "dept_role", err)
 		return nil, fmt.Errorf("replace dept role mappings: %w", err)
 	}
@@ -176,6 +188,7 @@ func (s *GroupMappingService) ReplaceDeptMappings(ctx context.Context, tenantID 
 		return nil, err
 	}
 
+	writeStart := time.Now()
 	release, err := s.acquireWrite(ctx)
 	if err != nil {
 		s.metrics.RecordWrite(ctx, "dept", writeResult(ctx, err))
@@ -185,8 +198,13 @@ func (s *GroupMappingService) ReplaceDeptMappings(ctx context.Context, tenantID 
 
 	auditCtx := withWriteAudit(ctx, port.AuditEntryDeptsChanged, actor, groupNames(desired, func(m domain.GroupDeptMapping) string { return m.KeycloakGroupName }))
 	result, summary, err := s.deptRepo.ReplaceMappings(auditCtx, tenantID, desired)
+	res := writeResult(ctx, err)
+	if err == nil {
+		res = "success"
+	}
+	s.metrics.RecordWriteDuration(ctx, "dept", res, time.Since(writeStart).Seconds())
 	if err != nil {
-		s.metrics.RecordWrite(ctx, "dept", writeResult(ctx, err))
+		s.metrics.RecordWrite(ctx, "dept", res)
 		s.afterUncertainWrite(ctx, tenantID, actor, "dept", err)
 		return nil, fmt.Errorf("replace dept mappings: %w", err)
 	}
@@ -245,12 +263,112 @@ func (s *GroupMappingService) GetTenantRoleMappings(ctx context.Context, tenantI
 	return snapshot.TenantRoleMappings, nil
 }
 
+// lookupOwnerRoleID returns the uuid of the platform-default tenant_owner role
+// from the gm:roles cache. Returns uuid.Nil when rolesCatalog is nil (test
+// mode); uuid.Nil is then passed to CheckOwnerMappingsUnchanged, which treats
+// it as a no-op guard so unit tests are unaffected.
+func (s *GroupMappingService) lookupOwnerRoleID(ctx context.Context, tenantID uuid.UUID) (uuid.UUID, error) {
+	if s.rolesCatalog == nil {
+		return uuid.Nil, nil
+	}
+	roles, err := s.rolesCatalog.GetRoles(ctx, tenantID)
+	if err != nil {
+		if isCanceled(ctx, err) {
+			return uuid.Nil, err
+		}
+		return uuid.Nil, domain.WithCause(domain.ErrCodeCatalogUnavailable, domain.ErrCatalogUnavailable.Message, err)
+	}
+	for _, r := range roles {
+		if r.Name == domain.TenantOwnerRoleName {
+			return r.ID, nil
+		}
+	}
+	// Owner role not found in catalog — this is a catalog seeding gap.
+	// Fail closed: return an error rather than silently allowing the write.
+	return uuid.Nil, domain.NewError(domain.ErrCodeCatalogUnavailable,
+		"tenant_owner role not found in Catalog roles — ensure platform default roles are seeded")
+}
+
+// validateRoles checks each role_id in desired against the Catalog roles API
+// (gm:roles cache). It also enriches each mapping's RoleName from the cache
+// so the owner-guard check and GM-I1 response carry the correct role name.
+// All errors, invalids, and enrichments are logged and traced through
+// platform-gincommon — no direct logger or OTel import.
+func (s *GroupMappingService) validateRoles(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupTenantRoleMapping) ([]domain.GroupTenantRoleMapping, error) {
+	if s.rolesCatalog == nil || len(desired) == 0 {
+		return desired, nil
+	}
+
+	ctx, span := s.tracer.Start(ctx, "GroupMappingService.validateRoles")
+	defer span.End()
+
+	ids := make([]uuid.UUID, len(desired))
+	for i, m := range desired {
+		ids[i] = m.RoleID
+	}
+
+	invalid, nonAssignable, err := s.rolesCatalog.ValidateRoles(ctx, tenantID, ids)
+	if err != nil {
+		if isCanceled(ctx, err) {
+			observability.RecordSpanError(ctx, err, "canceled")
+			return nil, err
+		}
+		observability.RecordSpanError(ctx, err, "catalog_unavailable")
+		s.logger.WarnContext(ctx, "group mapping: roles catalog unavailable during GM-5 validation",
+			observability.LogFieldTenantID, tenantID.String(),
+			"error", err.Error(),
+		)
+		return nil, domain.WithCause(domain.ErrCodeCatalogUnavailable, domain.ErrCatalogUnavailable.Message, err)
+	}
+
+	if len(invalid) > 0 {
+		strs := make([]string, len(invalid))
+		for i, id := range invalid {
+			strs[i] = id.String()
+		}
+		s.logger.InfoContext(ctx, "group mapping: GM-5 rejected unknown or inactive role_id(s)",
+			observability.LogFieldTenantID, tenantID.String(),
+			"invalid_role_ids", strings.Join(strs, ","),
+		)
+		return nil, domain.NewError(domain.ErrCodeInvalidRequest,
+			fmt.Sprintf("role_id(s) not found or inactive in catalog: %s", strings.Join(strs, ", ")))
+	}
+
+	if len(nonAssignable) > 0 {
+		s.logger.InfoContext(ctx, "group mapping: GM-5 rejected non-assignable role_id (e.g. member)",
+			observability.LogFieldTenantID, tenantID.String(),
+			"non_assignable_count", len(nonAssignable),
+		)
+		return nil, domain.ErrInvalidRole
+	}
+
+	// Enrich RoleName for owner-guard and GM-I1 response.
+	enriched := make([]domain.GroupTenantRoleMapping, len(desired))
+	for i, m := range desired {
+		name, nameErr := s.rolesCatalog.RoleNameByID(ctx, tenantID, m.RoleID)
+		if nameErr != nil {
+			s.logger.WarnContext(ctx, "group mapping: role name enrichment failed — RoleName will be empty",
+				observability.LogFieldTenantID, tenantID.String(),
+				"role_id", m.RoleID.String(),
+				"error", nameErr.Error(),
+			)
+		} else {
+			m.RoleName = name
+		}
+		enriched[i] = m
+	}
+	return enriched, nil
+}
+
 // ReplaceTenantRoleMappings implements GM-5: full-replacement reconcile of
-// group_tenant_role_mappings. role_code == "member" is rejected with
-// invalid_role (enforced by domain.GroupTenantRoleMapping.Validate). A
-// caller without tenant_owner must leave the tenant's tenant_owner
-// mappings exactly as they are (domain.CheckOwnerMappingsUnchanged, run
-// under the reconcile lock) — otherwise role_assignment_forbidden.
+// group_tenant_role_mappings. The member role ID is rejected with
+// invalid_role (enforced by validateRoles via CatalogRole.IsAssignable). A
+// caller without tenant_owner must leave the tenant_owner mappings exactly
+// as they are (domain.CheckOwnerMappingsUnchanged, run under the reconcile
+// lock) — otherwise role_assignment_forbidden.
+//
+// ADR-0009: role_id (UUID from Catalog) replaces role_code (fixed enum).
+// Role existence and assignability are validated against gm:roles cache.
 func (s *GroupMappingService) ReplaceTenantRoleMappings(ctx context.Context, tenantID uuid.UUID, actor domain.Actor, desired []domain.GroupTenantRoleMapping) ([]domain.GroupTenantRoleMapping, error) {
 	ctx, span := s.tracer.Start(ctx, "GroupMappingService.ReplaceTenantRoleMappings")
 	defer span.End()
@@ -264,13 +382,33 @@ func (s *GroupMappingService) ReplaceTenantRoleMappings(ctx context.Context, ten
 		return nil, err
 	}
 
+	var err error
+	desired, err = s.validateRoles(ctx, tenantID, desired)
+	if err != nil {
+		return nil, err
+	}
+
+	// The owner guard is only needed for non-owner actors. Skip lookupOwnerRoleID
+	// entirely when the actor already holds tenant_owner — otherwise an unseeded
+	// or temporarily unavailable Catalog would cause a 503 even for a tenant_owner
+	// doing a simple PUT that has nothing to do with owner mappings.
+	//
+	// For non-owners: look up the tenant_owner role UUID from the gm:roles cache
+	// BEFORE taking the reconcile lock. CheckOwnerMappingsUnchanged now compares
+	// by RoleID (uuid), not by RoleName, because current[] rows fetched from the
+	// DB have RoleName="" — the column is not stored. (ADR-0009 security fix.)
 	var guards []func([]domain.GroupTenantRoleMapping) error
 	if !domain.CanManageOwnerMappings(actor) {
+		ownerRoleID, lookupErr := s.lookupOwnerRoleID(ctx, tenantID)
+		if lookupErr != nil {
+			return nil, lookupErr
+		}
 		guards = append(guards, func(current []domain.GroupTenantRoleMapping) error {
-			return domain.CheckOwnerMappingsUnchanged(current, desired)
+			return domain.CheckOwnerMappingsUnchanged(current, desired, ownerRoleID)
 		})
 	}
 
+	writeStart := time.Now()
 	release, err := s.acquireWrite(ctx)
 	if err != nil {
 		s.metrics.RecordWrite(ctx, "tenant_role", writeResult(ctx, err))
@@ -280,8 +418,13 @@ func (s *GroupMappingService) ReplaceTenantRoleMappings(ctx context.Context, ten
 
 	auditCtx := withWriteAudit(ctx, port.AuditEntryTenantRolesChanged, actor, groupNames(desired, func(m domain.GroupTenantRoleMapping) string { return m.KeycloakGroupName }))
 	result, summary, err := s.tenantRoleRepo.ReplaceMappings(auditCtx, tenantID, desired, guards...)
+	res := writeResult(ctx, err)
+	if err == nil {
+		res = "success"
+	}
+	s.metrics.RecordWriteDuration(ctx, "tenant_role", res, time.Since(writeStart).Seconds())
 	if err != nil {
-		s.metrics.RecordWrite(ctx, "tenant_role", writeResult(ctx, err))
+		s.metrics.RecordWrite(ctx, "tenant_role", res)
 		s.afterUncertainWrite(ctx, tenantID, actor, "tenant_role", err)
 		if code, _ := domain.CodeOf(err); code == domain.ErrCodeRoleAssignmentDenied {
 			s.logger.WarnContext(ctx, "group mapping write denied: tenant_owner mappings changed by a non-owner",
@@ -340,17 +483,21 @@ func (s *GroupMappingService) ResolveGroups(ctx context.Context, tenantID uuid.U
 	// One transaction on one connection for all three tables, each
 	// filtered in SQL on its (tenant_id, group_key) unique index — this is
 	// the login-time hot path.
+	resolveStart := time.Now()
 	result, err := s.resolver.ResolveGroups(ctx, tenantID, names)
+	elapsed := time.Since(resolveStart).Seconds()
 	if err != nil {
 		outcome := "error"
 		if isCanceled(ctx, err) {
 			outcome = "canceled"
 		}
 		s.metrics.RecordResolutionCall(ctx, outcome)
+		s.metrics.RecordResolutionDuration(ctx, outcome, elapsed)
 		return domain.GroupResolution{}, fmt.Errorf("resolve groups: %w", err)
 	}
 
 	s.metrics.RecordResolutionCall(ctx, "success")
+	s.metrics.RecordResolutionDuration(ctx, "success", elapsed)
 	return result, nil
 }
 

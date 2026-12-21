@@ -100,9 +100,19 @@ func TestNewMetricsOn_DuplicateRegistration(t *testing.T) {
 }
 
 func TestNewMetricsOn_PropagatesEachInstrumentError(t *testing.T) {
-	// 12 Tier 3 metrics (11 counters/gauges + 1 histogram); the Tier 1
-	// message metrics are platform-events', the audit ones platform-audit's.
-	const instruments = 12
+	// Tier 3 instrument count — update this whenever newMetrics registers a
+	// new collector. Current breakdown (16 total):
+	//   counters (8): writes_total, resolution_calls_total,
+	//     tenant_offboarding_cascade_total, cache_requests_total,
+	//     cache_invalidation_failures_total, unknown_event_acknowledged_total,
+	//     dead_lettered_messages_total, request_timeouts_total,
+	//     catalog_invalidations_total, roles_invalidations_total (ADR-0009)
+	//   gauges (2): cache_hit_ratio, db_up
+	//   histograms (4): catalog_request_seconds, roles_catalog_request_seconds
+	//     (ADR-0009), write_duration_seconds, resolution_duration_seconds
+	// Total: 10 counters + 2 gauges + 4 histograms = 16
+	// (platform_* message metrics are platform-events'; audit ones platform-audit's.)
+	const instruments = 16
 	for failOn := 1; failOn <= instruments; failOn++ {
 		_, err := NewMetricsOn(&failNthRegisterer{failOn: failOn})
 		if err == nil {
@@ -126,6 +136,8 @@ func TestNewMetricsOn_NilSafeRecord(_ *testing.T) {
 	m.InitDeadLetterSeries("q", "T")
 	m.RecordMessageDeadLettered("q", "T", DLQReasonStalePurge)
 	m.RecordCatalogInvalidation("success")
+	m.RecordWriteDuration(context.Background(), "dept_role", "success", 0.1)
+	m.RecordResolutionDuration(context.Background(), "success", 0.01)
 
 	empty := &Metrics{}
 	empty.RecordWrite(context.Background(), "dept_role", "success")
@@ -135,6 +147,8 @@ func TestNewMetricsOn_NilSafeRecord(_ *testing.T) {
 	empty.RecordCacheHit(CacheKeyMappings, true)
 	empty.RecordCacheInvalidationFailure()
 	empty.SetDBUp(true)
+	empty.RecordWriteDuration(context.Background(), "dept_role", "success", 0.1)
+	empty.RecordResolutionDuration(context.Background(), "success", 0.01)
 	empty.InitDeadLetterSeries("q", "T")
 	empty.RecordMessageDeadLettered("q", "T", DLQReasonStalePurge)
 	empty.RecordCatalogInvalidation("success")

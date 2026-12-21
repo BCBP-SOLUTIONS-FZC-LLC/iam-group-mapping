@@ -46,16 +46,25 @@ env:
   BUILDKIT_PROGRESS: plain
 
 jobs:
-  # ── runs in parallel with validate-quality + build-image ─────────────────
+  # ── runs in parallel with validate-quality + validate-dependencies + build-image ──
   validate-test:
     name: Validate / Test
     uses: ./.github/workflows/validate-test.yml
     secrets: inherit
 
-  # ── runs in parallel with validate-test + build-image ────────────────────
+  # ── runs in parallel with validate-test + validate-dependencies + build-image ──
   validate-quality:
     name: Validate / Quality
     uses: ./.github/workflows/validate-quality.yml
+    secrets: inherit
+
+  # ── OWASP Dependency-Check (second opinion after govulncheck + Trivy) ────
+  # Runs in parallel with the other quality jobs. Blocks on CVSS >= 7.0.
+  # Needs the secret NVD_API_KEY; the job is skipped when the secret is absent
+  # (Dependabot / fork PRs). govulncheck and Trivy remain the primary gates.
+  validate-dependencies:
+    name: Validate / Dependencies
+    uses: ./.github/workflows/validate-dependencies.yml
     secrets: inherit
 
   # ── runs in parallel with validate-test + validate-quality ───────────────
@@ -258,7 +267,7 @@ jobs:
   pr-summary:
     name: PR summary
     runs-on: ubuntu-latest
-    needs: [validate-test, validate-quality, build-image, trivy, smoke]
+    needs: [validate-test, validate-quality, validate-dependencies, build-image, trivy, smoke]
     if: github.event_name == 'pull_request'
     timeout-minutes: 5
     permissions:
@@ -287,7 +296,7 @@ jobs:
   push:
     name: Push image → GHCR
     runs-on: ubuntu-latest
-    needs: [validate-test, trivy, smoke, validate-quality]
+    needs: [validate-test, trivy, smoke, validate-quality, validate-dependencies]
     if: github.event_name == 'push'
     # amd64-only publish with provenance/SBOM attestations can exceed 10 minutes.
     timeout-minutes: 25

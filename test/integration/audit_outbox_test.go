@@ -135,7 +135,7 @@ func TestAudit_ReconcileEnqueuesOneEntryPerCommittedPUT(t *testing.T) {
 		}, []string{"finance-team"}},
 		{port.AuditEntryTenantRolesChanged, func(tenantID uuid.UUID) error {
 			_, err := svc.ReplaceTenantRoleMappings(ctx, tenantID, auditActor, []domain.GroupTenantRoleMapping{
-				{KeycloakGroupName: "admins", RoleCode: domain.TenantAdmin},
+				{KeycloakGroupName: "admins", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName},
 			})
 			return err
 		}, []string{"admins"}},
@@ -195,7 +195,7 @@ func TestAudit_RolledBackWriteEnqueuesNothing(t *testing.T) {
 		SourceEventType: port.AuditSourceEventGroupMappingChanged, ActorUserID: auditActor.UserID,
 	})
 	_, _, err := repo.ReplaceMappings(ctx, tenantID,
-		[]domain.GroupTenantRoleMapping{{KeycloakGroupName: "owners", RoleCode: domain.TenantOwner}},
+		[]domain.GroupTenantRoleMapping{{KeycloakGroupName: "owners", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), RoleName: domain.TenantOwnerRoleName}},
 		func([]domain.GroupTenantRoleMapping) error { return domain.ErrRoleAssignmentForbidden })
 	if err == nil {
 		t.Fatal("expected the guard to fail the write")
@@ -291,7 +291,7 @@ func TestAudit_PurgeEnqueuesOneEntryPerEvent(t *testing.T) {
 	if _, _, err := postgres.NewGroupDeptRoleRepository(pgPool).ReplaceMappings(tctx, tenantID, []domain.GroupDeptRoleMapping{{KeycloakGroupName: "a", RoleCode: domain.Reviewer}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := postgres.NewGroupTenantRoleRepository(pgPool).ReplaceMappings(tctx, tenantID, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "b", RoleCode: domain.TenantAdmin}, {KeycloakGroupName: "c", RoleCode: domain.TenderAdmin}}); err != nil {
+	if _, _, err := postgres.NewGroupTenantRoleRepository(pgPool).ReplaceMappings(tctx, tenantID, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "b", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName}, {KeycloakGroupName: "c", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000003"), RoleName: domain.TenderAdminRoleName}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -410,7 +410,7 @@ func TestAudit_RunnerDeliversFromTheDrainerRole(t *testing.T) {
 			SourceEventType: port.AuditSourceEventGroupMappingChanged, ActorUserID: auditActor.UserID,
 			Metadata: map[string]any{"group_names": []string{"admins"}, "mapping_count": 1},
 		})
-		if _, _, err := repo.ReplaceMappings(wctx, tenantID, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "admins", RoleCode: domain.TenantAdmin}}); err != nil {
+		if _, _, err := repo.ReplaceMappings(wctx, tenantID, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "admins", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName}}); err != nil {
 			t.Fatal(err)
 		}
 	}

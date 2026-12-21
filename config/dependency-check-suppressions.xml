@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  OWASP Dependency-Check suppressions for iam-group-mapping.
+
+  Every suppression MUST include:
+    - <notes> with:  reason (why it is not exploitable here), owner (who added it), expiry (YYYY-MM-DD)
+    - A narrow scope: use <packageUrl> (PURL) or <cve> + <packageUrl>, never a bare <cve> alone.
+
+  Review and remove suppressions on or before their expiry date.
+  An expired suppression that the CI cannot match is a warning, not an error —
+  but the CVE it suppressed re-enters the failing set.
+
+  Example format (do not remove — it is the template for new suppressions):
+
+  <suppress>
+    <notes>
+      reason: CVE-YYYY-NNNNNN applies only to the foo-server component, which this binary never imports.
+      owner: @username
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/example/lib@.*$</packageUrl>
+    <cve>CVE-YYYY-NNNNNN</cve>
+  </suppress>
+-->
+<suppressions xmlns="https://jeremylong.github.io/DependencyCheck/dependency-suppression.1.3.xsd">
+
+  <!--
+    No suppressions at this time.
+    Add new entries only when a CVE is confirmed not exploitable in this service,
+    and always include reason + owner + expiry in <notes>.
+  -->
+
+</suppressions>

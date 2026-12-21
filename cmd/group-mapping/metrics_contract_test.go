@@ -129,6 +129,11 @@ func TestMetricsContract_ScrapeMatchesInventory(t *testing.T) {
 	metrics.InitDeadLetterSeries(consumeradapter.QueueName, "TenantMembershipsPurged")
 	metrics.RecordMessageDeadLettered(consumeradapter.QueueName, "TenantMembershipsPurged", observability.DLQReasonRetriesExhausted)
 	metrics.RecordCatalogRequest(0.042, true)
+	// ADR-0009 metrics — must be touched so the histograms appear in the scrape.
+	metrics.RecordRolesCatalogRequest(0.025, true)
+	metrics.RecordRolesInvalidation("success")
+	metrics.RecordWriteDuration(ctx, "dept_role", "success", 0.1)
+	metrics.RecordResolutionDuration(ctx, "success", 0.012)
 	engine.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/probe", http.NoBody))
 
 	// METRICS_SCRAPE_OUT=<file> saves this scrape in the exposition format,

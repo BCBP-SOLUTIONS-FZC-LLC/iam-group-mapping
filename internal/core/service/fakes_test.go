@@ -279,7 +279,72 @@ func (f *fakeCache) InvalidateMappings(ctx context.Context, tenantID uuid.UUID) 
 
 func (f *fakeCache) InvalidateDepartments(context.Context) error { return nil }
 
+// GetRoles, SetRoles, InvalidateRoles — ADR-0009 stubs for unit tests.
+// Role validation in tests is bypassed by setting a nil RolesCatalogClient
+// (service.validateRoles no-ops when rolesCatalog == nil).
+func (f *fakeCache) GetRoles(_ context.Context, _ uuid.UUID) ([]domain.CatalogRole, bool, error) {
+	return nil, false, nil
+}
+func (f *fakeCache) SetRoles(_ context.Context, _ uuid.UUID, _ []domain.CatalogRole) error {
+	return nil
+}
+func (f *fakeCache) InvalidateRoles(_ context.Context, _ uuid.UUID) error { return nil }
+
 func (f *fakeCache) Ping(context.Context) error { return nil }
+
+// fakeRolesCatalogClient is an in-memory port.RolesCatalogClient.
+// By default it accepts any role UUID (all roles valid and assignable).
+type fakeRolesCatalogClient struct {
+	roles       map[uuid.UUID]domain.CatalogRole
+	unavailable bool
+}
+
+func newFakeRolesCatalogClient(roles ...domain.CatalogRole) *fakeRolesCatalogClient {
+	m := make(map[uuid.UUID]domain.CatalogRole, len(roles))
+	for _, r := range roles {
+		m[r.ID] = r
+	}
+	return &fakeRolesCatalogClient{roles: m}
+}
+
+func (f *fakeRolesCatalogClient) GetRoles(_ context.Context, _ uuid.UUID) ([]domain.CatalogRole, error) {
+	if f.unavailable {
+		return nil, fmt.Errorf("roles catalog unavailable")
+	}
+	out := make([]domain.CatalogRole, 0, len(f.roles))
+	for _, r := range f.roles {
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func (f *fakeRolesCatalogClient) ValidateRoles(_ context.Context, _ uuid.UUID, ids []uuid.UUID) (invalid, nonAssignable []uuid.UUID, err error) {
+	if f.unavailable {
+		return nil, nil, fmt.Errorf("roles catalog unavailable")
+	}
+	if len(f.roles) == 0 {
+		// no roles configured — accept everything (bypass validation in tests)
+		return nil, nil, nil
+	}
+	for _, id := range ids {
+		r, found := f.roles[id]
+		if !found || !r.IsActive {
+			invalid = append(invalid, id)
+			continue
+		}
+		if !r.IsAssignable() {
+			nonAssignable = append(nonAssignable, id)
+		}
+	}
+	return invalid, nonAssignable, nil
+}
+
+func (f *fakeRolesCatalogClient) RoleNameByID(_ context.Context, _, roleID uuid.UUID) (string, error) {
+	if r, ok := f.roles[roleID]; ok {
+		return r.Name, nil
+	}
+	return "", nil
+}
 
 // fakeCatalogClient is an in-memory port.CatalogClient.
 type fakeCatalogClient struct {

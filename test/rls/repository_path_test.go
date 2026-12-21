@@ -44,10 +44,10 @@ func TestRLS_RepositoryPath_IsolatesTenants(t *testing.T) {
 	resolver := postgres.NewGroupResolutionRepository(pool)
 	tenantA, tenantB := uuid.New(), uuid.New()
 
-	if _, _, err := repo.ReplaceMappings(ctx, tenantA, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "Owners", RoleCode: domain.TenantOwner}}); err != nil {
+	if _, _, err := repo.ReplaceMappings(ctx, tenantA, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "Owners", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), RoleName: domain.TenantOwnerRoleName}}); err != nil {
 		t.Fatalf("write tenant A: %v", err)
 	}
-	if _, _, err := repo.ReplaceMappings(ctx, tenantB, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "Owners", RoleCode: domain.TenantAdmin}}); err != nil {
+	if _, _, err := repo.ReplaceMappings(ctx, tenantB, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "Owners", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName}}); err != nil {
 		t.Fatalf("write tenant B: %v", err)
 	}
 
@@ -55,7 +55,7 @@ func TestRLS_RepositoryPath_IsolatesTenants(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read tenant B: %v", err)
 	}
-	if len(got) != 1 || got[0].TenantID != tenantB || got[0].RoleCode != domain.TenantAdmin {
+	if len(got) != 1 || got[0].TenantID != tenantB || got[0].RoleName != domain.TenantAdminRoleName {
 		t.Fatalf("tenant B saw %+v", got)
 	}
 

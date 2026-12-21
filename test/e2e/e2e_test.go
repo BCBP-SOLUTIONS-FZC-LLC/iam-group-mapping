@@ -188,20 +188,20 @@ func TestE2E_OnlyOwnerManagesOwnerMappings(t *testing.T) {
 	body := func(entries ...httpadapter.TenantRoleMappingInput) httpadapter.TenantRoleMappingListRequest {
 		return httpadapter.TenantRoleMappingListRequest{Mappings: entries}
 	}
-	owners := httpadapter.TenantRoleMappingInput{KeycloakGroupName: "owners", RoleCode: "tenant_owner"}
-	admins := httpadapter.TenantRoleMappingInput{KeycloakGroupName: "admins", RoleCode: "tenant_admin"}
+	owners := httpadapter.TenantRoleMappingInput{KeycloakGroupName: "owners", RoleID: "00000001-0000-0000-0000-000000000001"}
+	admins := httpadapter.TenantRoleMappingInput{KeycloakGroupName: "admins", RoleID: "00000001-0000-0000-0000-000000000002"}
 
 	if rec := doJSON(t, http.MethodPut, path, body(owners, admins), tenantID, "tenant_owner"); rec.Code != http.StatusOK {
 		t.Fatalf("owner seeding owner mapping: expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
-	escalate := httpadapter.TenantRoleMappingInput{KeycloakGroupName: "admins", RoleCode: "tenant_owner"}
+	escalate := httpadapter.TenantRoleMappingInput{KeycloakGroupName: "admins", RoleID: "00000001-0000-0000-0000-000000000001"}
 	if rec := doJSON(t, http.MethodPut, path, body(owners, escalate), tenantID, "tenant_admin"); rec.Code != http.StatusForbidden {
 		t.Fatalf("admin promoting a group to owner: expected 403, got %d: %s", rec.Code, rec.Body.String())
 	}
 	if rec := doJSON(t, http.MethodPut, path, body(admins), tenantID, "tenant_admin"); rec.Code != http.StatusForbidden {
 		t.Fatalf("admin dropping the owner mapping: expected 403, got %d: %s", rec.Code, rec.Body.String())
 	}
-	ops := httpadapter.TenantRoleMappingInput{KeycloakGroupName: "ops", RoleCode: "tender_admin"}
+	ops := httpadapter.TenantRoleMappingInput{KeycloakGroupName: "ops", RoleID: "00000001-0000-0000-0000-000000000003"}
 	if rec := doJSON(t, http.MethodPut, path, body(owners, admins, ops), tenantID, "tenant_admin"); rec.Code != http.StatusOK {
 		t.Fatalf("admin changing non-owner mappings: expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}

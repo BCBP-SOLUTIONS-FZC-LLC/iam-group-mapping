@@ -91,6 +91,7 @@ func TestConsumedEventTypesRegistered(t *testing.T) {
 	required := []string{
 		"TenantMembershipsPurged",  // offboarding_consumer.go
 		"DepartmentCatalogChanged", // catalog_consumer.go
+		"RoleCatalogChanged",       // roles_consumer.go (ADR-0009)
 	}
 	for _, et := range required {
 		if !registered[et] {
@@ -165,8 +166,9 @@ func TestGlueDecodeCodecOnBothConsumers(t *testing.T) {
 		return nil
 	})
 
-	// Options() for the offboarding consumer + CatalogOptions() for the catalog consumer.
-	const want = 2
+	// Options() for the offboarding consumer + CatalogOptions() for the catalog
+	// consumer + RolesOptions() for the roles consumer (ADR-0009).
+	const want = 3
 	if glueCount != want {
 		t.Errorf("events.GlueDecodeCodec{} usages: got %d, want %d — "+
 			"every SQS consumer must configure GlueDecodeCodec so Glue-framed messages "+

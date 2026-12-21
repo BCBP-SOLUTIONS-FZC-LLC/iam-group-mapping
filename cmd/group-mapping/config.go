@@ -92,6 +92,20 @@ type config struct {
 	// independently if the queues are configured differently.
 	CatalogSQSVisibilityTimeout time.Duration
 
+	// CatalogRolesSQSQueueURL (CATALOG_ROLES_SQS_QUEUE_URL) is the SQS URL
+	// for catalog-groupmap-roles-q, the queue that receives RoleCatalogChanged
+	// events from iam-catalog-admin (ADR-0009 Option C — dynamic tenant roles).
+	// When empty the roles consumer is not started and gm:roles is invalidated
+	// only by its 600s TTL. Optional: the queue may not be provisioned in all
+	// environments.
+	CatalogRolesSQSQueueURL string
+
+	// CatalogRolesSQSVisibilityTimeout (CATALOG_ROLES_SQS_VISIBILITY_TIMEOUT)
+	// is the VisibilityTimeout of catalog-groupmap-roles-q. Defaults to
+	// SQSVisibilityTimeout (60s) when unset. Same rationale as
+	// CatalogSQSVisibilityTimeout.
+	CatalogRolesSQSVisibilityTimeout time.Duration
+
 	// Audit is platform-audit's configuration, read from the AUDIT_*
 	// variables by the library (platform-audit LLD §12): AUDIT_LOG_BASE_URL
 	// (empty disables delivery — entries queue in pending_audit_entries and
@@ -172,6 +186,7 @@ func loadConfig() (config, error) {
 		AWSRegion:                      getEnv("AWS_REGION", getEnv("AWS_DEFAULT_REGION", "us-east-1")),
 		AWSEndpointURL:                 os.Getenv("AWS_ENDPOINT_URL"),
 		CatalogSQSQueueURL:             os.Getenv("CATALOG_SQS_QUEUE_URL"),
+		CatalogRolesSQSQueueURL:        os.Getenv("CATALOG_ROLES_SQS_QUEUE_URL"),
 		AuditDrainerDatabaseURL:        os.Getenv("AUDIT_DRAINER_DATABASE_URL"),
 		Environment:                    getEnv("ENVIRONMENT", "production"),
 		DocsAuthToken:                  os.Getenv("DOCS_AUTH_TOKEN"),
@@ -242,6 +257,14 @@ func loadConfig() (config, error) {
 	} else if cfg.CatalogSQSVisibilityTimeout < time.Second || cfg.CatalogSQSVisibilityTimeout > maxSQSVisibilityTimeout {
 		errs = append(errs, fmt.Errorf("CATALOG_SQS_VISIBILITY_TIMEOUT must be between 1s and %s, got %s", maxSQSVisibilityTimeout, cfg.CatalogSQSVisibilityTimeout))
 	}
+	// CATALOG_ROLES_SQS_VISIBILITY_TIMEOUT follows the same pattern as
+	// CATALOG_SQS_VISIBILITY_TIMEOUT — defaults to catalogVTDefault (60s)
+	// when unset, same guard. ADR-0009.
+	if cfg.CatalogRolesSQSVisibilityTimeout, err = getEnvDuration("CATALOG_ROLES_SQS_VISIBILITY_TIMEOUT", catalogVTDefault); err != nil {
+		errs = append(errs, err)
+	} else if cfg.CatalogRolesSQSVisibilityTimeout < time.Second || cfg.CatalogRolesSQSVisibilityTimeout > maxSQSVisibilityTimeout {
+		errs = append(errs, fmt.Errorf("CATALOG_ROLES_SQS_VISIBILITY_TIMEOUT must be between 1s and %s, got %s", maxSQSVisibilityTimeout, cfg.CatalogRolesSQSVisibilityTimeout))
+	}
 	if cfg.SQSHandlerTimeout, err = getEnvDuration("SQS_HANDLER_TIMEOUT", defaultSQSHandlerTimeout); err != nil {
 		errs = append(errs, err)
 	} else if cfg.SQSHandlerTimeout <= 0 {
@@ -291,6 +314,14 @@ func loadConfig() (config, error) {
 			!strings.HasPrefix(cfg.CatalogSQSQueueURL, "https://") &&
 			!strings.HasPrefix(cfg.CatalogSQSQueueURL, "http://") {
 			errs = append(errs, errors.New("CATALOG_SQS_QUEUE_URL must start with https:// or http://"))
+		}
+		// Same URL-format validation for the roles queue (ADR-0009). Without
+		// this guard a malformed CATALOG_ROLES_SQS_QUEUE_URL passes NewSQSConsumer,
+		// the service starts successfully, and the first SQS poll crashes the process.
+		if cfg.CatalogRolesSQSQueueURL != "" &&
+			!strings.HasPrefix(cfg.CatalogRolesSQSQueueURL, "https://") &&
+			!strings.HasPrefix(cfg.CatalogRolesSQSQueueURL, "http://") {
+			errs = append(errs, errors.New("CATALOG_ROLES_SQS_QUEUE_URL must start with https:// or http://"))
 		}
 		if cfg.Audit, err = loadAuditConfig(); err != nil {
 			errs = append(errs, err)

@@ -18,6 +18,9 @@ const (
 	departmentsKey = "gm:departments"
 	departmentsTTL = 600 * time.Second
 
+	rolesKeyPrefix = "gm:roles:"
+	rolesTTL       = 600 * time.Second
+
 	mappingsKeyPrefix = "gm:mappings:"
 	mappingsKeySuffix = ":local"
 	mappingsTTL       = 120 * time.Second
@@ -90,6 +93,49 @@ func (c *Cache) SetDepartments(ctx context.Context, departments []domain.Departm
 	}
 	if err := c.client.Set(ctx, departmentsKey, payload, departmentsTTL).Err(); err != nil {
 		return fmt.Errorf("valkey: set %s: %w", departmentsKey, err)
+	}
+	return nil
+}
+
+func rolesKey(tenantID uuid.UUID) string { return rolesKeyPrefix + tenantID.String() }
+
+// GetRoles implements the read side of the gm:roles:{tenant} Cache-Aside region.
+// ADR-0009: roles are dynamic — cached from CAT-I3 with a 600s TTL.
+func (c *Cache) GetRoles(ctx context.Context, tenantID uuid.UUID) ([]domain.CatalogRole, bool, error) {
+	key := rolesKey(tenantID)
+	raw, err := c.client.Get(ctx, key).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("valkey: get %s: %w", key, err)
+	}
+	var roles []domain.CatalogRole
+	if err := json.Unmarshal(raw, &roles); err != nil {
+		return nil, false, fmt.Errorf("valkey: unmarshal %s: %w", key, err)
+	}
+	return roles, true, nil
+}
+
+// SetRoles populates gm:roles:{tenantID} with the 600s TTL.
+func (c *Cache) SetRoles(ctx context.Context, tenantID uuid.UUID, roles []domain.CatalogRole) error {
+	key := rolesKey(tenantID)
+	payload, err := json.Marshal(roles)
+	if err != nil {
+		return fmt.Errorf("valkey: marshal %s: %w", key, err)
+	}
+	if err := c.client.Set(ctx, key, payload, rolesTTL).Err(); err != nil {
+		return fmt.Errorf("valkey: set %s: %w", key, err)
+	}
+	return nil
+}
+
+// InvalidateRoles evicts gm:roles:{tenantID}. Called by the roles consumer
+// on RoleCatalogChanged events.
+func (c *Cache) InvalidateRoles(ctx context.Context, tenantID uuid.UUID) error {
+	key := rolesKey(tenantID)
+	if err := c.client.Del(ctx, key).Err(); err != nil {
+		return fmt.Errorf("valkey: invalidate %s: %w", key, err)
 	}
 	return nil
 }

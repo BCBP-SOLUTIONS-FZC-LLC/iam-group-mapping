@@ -242,6 +242,22 @@ def check_inventory(reg, inv):
                 err(w, "is a registry shared metric; classify it as that tier")
             if status != "active":
                 err(w, "service metric status must be active")
+            # NAMING RULE 9 / IMPLEMENTATION REQUIREMENT: every Tier 3 metric
+            # must carry a tier_rationale so the classification decision is
+            # documented and future reviewers can verify it against the standard's
+            # decision tree without reading the code.
+            if not m.get("tier_rationale"):
+                err(w, "service metric must carry tier_rationale (required by NAMING RULE 9 / IMPLEMENTATION REQUIREMENT)")
+            # migration_candidate, when present, must have name + governance_ref.
+            mc = m.get("migration_candidate")
+            if mc:
+                if not isinstance(mc, dict):
+                    err(w, "migration_candidate must be a mapping with name and governance_ref")
+                else:
+                    if not mc.get("name"):
+                        err(w, "migration_candidate must specify name (the target registry metric)")
+                    if not mc.get("governance_ref"):
+                        err(w, "migration_candidate must specify governance_ref (tracking reference for ratification)")
         elif tier == "legacy":
             if status != "deprecated":
                 err(w, "legacy metric status must be deprecated")

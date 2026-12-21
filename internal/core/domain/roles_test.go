@@ -1,7 +1,6 @@
 package domain_test
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -48,34 +47,32 @@ func TestDeptRole_ExhaustiveSet(t *testing.T) {
 	}
 }
 
-// TestTenantRole_ExhaustiveSet pins the complete set of tenant_role values.
-// See TestDeptRole_ExhaustiveSet for the GM-Q5 rationale and update protocol.
-func TestTenantRole_ExhaustiveSet(t *testing.T) {
-	wantStrings := map[domain.TenantRole]string{
-		domain.TenantOwner: "tenant_owner",
-		domain.TenantAdmin: "tenant_admin",
-		domain.TenderAdmin: "tender_admin",
-		domain.Member:      "member",
+// TestCatalogRoleNames_ExhaustiveSet pins the platform default tenant-level role
+// name constants (ADR-0009). These string values must stay byte-identical to
+// the names seeded by Catalog / Admin Config at startup. If a constant value
+// changes here it is a breaking change — coordinate with Catalog first.
+func TestCatalogRoleNames_ExhaustiveSet(t *testing.T) {
+	cases := map[string]string{
+		"TenantOwnerRoleName":      domain.TenantOwnerRoleName,
+		"TenantAdminRoleName":      domain.TenantAdminRoleName,
+		"TenderAdminRoleName":      domain.TenderAdminRoleName,
+		"MemberRoleName":           domain.MemberRoleName,
+		"DirectorRoleName":         domain.DirectorRoleName,
+		"ManagingDirectorRoleName": domain.ManagingDirectorRoleName,
 	}
-	all := domain.AllTenantRoles()
-	if got, want := len(all), len(wantStrings); got != want {
-		t.Errorf("AllTenantRoles() has %d values, wantStrings has %d — keep them in sync", got, want)
+	want := map[string]string{
+		"TenantOwnerRoleName":      "tenant_owner",
+		"TenantAdminRoleName":      "tenant_admin",
+		"TenderAdminRoleName":      "tender_admin",
+		"MemberRoleName":           "member",
+		"DirectorRoleName":         "director",
+		"ManagingDirectorRoleName": "managing_director",
 	}
-	for _, role := range all {
-		str, ok := wantStrings[role]
-		if !ok {
-			t.Errorf("AllTenantRoles() contains %q which is not in wantStrings — add it", role)
-			continue
-		}
-		if string(role) != str {
-			t.Errorf("TenantRole constant string value: got %q, want %q", role, str)
-		}
-		if !role.Valid() {
-			t.Errorf("TenantRole(%q).Valid() = false — update Valid()'s switch", role)
+	for name, got := range cases {
+		if got != want[name] {
+			t.Errorf("domain.%s = %q, want %q — do not change seeded role names without coordinating with Catalog", name, got, want[name])
 		}
 	}
-	// member is present in the enum for DB/query purposes but is never
-	// assignable via a group mapping (ValidateAssignableTenantRole rejects it).
 }
 
 func TestDeptRole_Valid(t *testing.T) {
@@ -106,30 +103,6 @@ func TestParseDeptRole(t *testing.T) {
 	}
 }
 
-func TestParseTenantRole(t *testing.T) {
-	role, err := domain.ParseTenantRole("tenant_admin")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if role != domain.TenantAdmin {
-		t.Fatalf("expected TenantAdmin, got %q", role)
-	}
-
-	_, err = domain.ParseTenantRole("ceo")
-	if err == nil {
-		t.Fatal("expected error for invalid role_code")
-	}
-	if code, ok := domain.CodeOf(err); !ok || code != domain.ErrCodeInvalidRequest {
-		t.Fatalf("expected invalid_request code, got %q (ok=%v)", code, ok)
-	}
-}
-
-func TestTenantRole_String(t *testing.T) {
-	if got := domain.TenantAdmin.String(); got != "tenant_admin" {
-		t.Fatalf("expected %q, got %q", "tenant_admin", got)
-	}
-}
-
 func TestDeptRole_String(t *testing.T) {
 	if got := domain.Reviewer.String(); got != "reviewer" {
 		t.Fatalf("expected %q, got %q", "reviewer", got)
@@ -146,63 +119,18 @@ func TestNewGroupResolution_AllSlicesNonNil(t *testing.T) {
 	}
 }
 
-func TestTenantRole_Valid(t *testing.T) {
-	cases := map[domain.TenantRole]bool{
-		domain.TenantOwner: true,
-		domain.TenantAdmin: true,
-		domain.TenderAdmin: true,
-		domain.Member:      true,
-		"bogus":            false,
-	}
-	for role, want := range cases {
-		if got := role.Valid(); got != want {
-			t.Errorf("TenantRole(%q).Valid() = %v, want %v", role, got, want)
-		}
-	}
-}
-
-func TestValidateAssignableTenantRole_RejectsMember(t *testing.T) {
-	err := domain.ValidateAssignableTenantRole(domain.Member)
-	if err == nil {
-		t.Fatal("expected error assigning member role via group mapping")
-	}
-	if !errors.Is(err, domain.ErrInvalidRole) {
-		t.Fatalf("expected ErrInvalidRole, got %v", err)
-	}
-	code, ok := domain.CodeOf(err)
-	if !ok || code != domain.ErrCodeInvalidRole {
-		t.Fatalf("expected invalid_role code, got %q (ok=%v)", code, ok)
-	}
-}
-
-func TestValidateAssignableTenantRole_AllowsNonMember(t *testing.T) {
-	for _, role := range []domain.TenantRole{domain.TenantOwner, domain.TenantAdmin, domain.TenderAdmin} {
-		if err := domain.ValidateAssignableTenantRole(role); err != nil {
-			t.Errorf("unexpected error for role %q: %v", role, err)
-		}
-	}
-}
-
-func TestGroupTenantRoleMapping_Validate_RejectsMember(t *testing.T) {
-	m := domain.GroupTenantRoleMapping{KeycloakGroupName: "tender-admins", RoleCode: domain.Member}
-	err := m.Validate()
-	if !errors.Is(err, domain.ErrInvalidRole) {
-		t.Fatalf("expected ErrInvalidRole, got %v", err)
-	}
-}
-
 func TestGroupTenantRoleMapping_Validate_RequiresGroupName(t *testing.T) {
-	m := domain.GroupTenantRoleMapping{KeycloakGroupName: "  ", RoleCode: domain.TenantAdmin}
+	m := domain.GroupTenantRoleMapping{KeycloakGroupName: "  ", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002")}
 	if err := m.Validate(); err == nil {
 		t.Fatal("expected error for blank keycloak_group_name")
 	}
 }
 
-func TestGroupTenantRoleMapping_Validate_RejectsInvalidRole(t *testing.T) {
-	m := domain.GroupTenantRoleMapping{KeycloakGroupName: "everyone", RoleCode: "ceo"}
+func TestGroupTenantRoleMapping_Validate_RequiresRoleID(t *testing.T) {
+	m := domain.GroupTenantRoleMapping{KeycloakGroupName: "everyone"}
 	err := m.Validate()
 	if err == nil {
-		t.Fatal("expected error for an unrecognized tenant role")
+		t.Fatal("expected error for a nil role_id")
 	}
 	if code, ok := domain.CodeOf(err); !ok || code != domain.ErrCodeInvalidRequest {
 		t.Fatalf("expected invalid_request code, got %q (ok=%v)", code, ok)

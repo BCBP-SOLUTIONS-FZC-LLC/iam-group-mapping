@@ -13,11 +13,26 @@
 #     wiring and checks it against this file (type, labels, required labels,
 #     prohibited labels).
 #
+# Tier decision tree (Enterprise Platform Observability Standard):
+#
+#   1. Can the metric be emitted by services across multiple domains
+#      with identical semantics?            → platform_*  (Tier 1)
+#   2. Can it be emitted by multiple services within this domain?
+#                                           → <domain>_*  (Tier 2)
+#   3. Otherwise:                           → <domain>_<service>_*  (Tier 3)
+#
 # tier:    platform | domain | service | legacy | library
 # status:  active | deprecated (legacy, still emitted until sunset) | library
 # registry_status (library platform_* metrics): canonical | proposed, as in
 #          metrics-registry.yaml. Every alert reading a proposed metric
 #          carries the label metric_status: proposed (CI enforces it).
+# tier_rationale: (required on tier: service) explains why the metric is
+#          Tier 3 and not Tier 1 or 2 — prevents accidental misclassification.
+# migration_candidate: (optional) the registry-approved name this metric
+#          could migrate to after governance ratification, and the tracking
+#          reference. Never rename without following the backward-compatibility
+#          migration process (emit both names in parallel, migrate dashboards
+#          and alerts, then sunset the old name).
 # labels:  the metric's own labels. The required labels (domain, service,
 #          environment) are const labels, injected centrally for every
 #          metric (see const_labels). version exists only on
@@ -38,93 +53,187 @@ const_labels: [domain, environment, service]
 
 # Stricter than the registry for this service: identifiers it handles that
 # must never become a label.
-additional_prohibited_labels: [actor_id, group_name, group_key, department_id, trace_id, span_id]
+additional_prohibited_labels: [actor_id, group_name, group_key, department_id, trace_id, span_id, role_id]
+
+# ── Tier 1 (platform_*) ────────────────────────────────────────────────────
+# This service emits NO platform_* metrics itself — platform-gincommon refuses
+# platform_* names from application code. Every platform_* family on /metrics
+# is a shared library's (see Library-owned section below).
+# platform_dependency_request_seconds is a proposed Tier 1 metric that COULD
+# replace iam_group_mapping_catalog_request_seconds and
+# iam_group_mapping_roles_catalog_request_seconds after governance ratification.
+# See migration_candidate fields below.
+
+# ── Tier 2 (iam_*) ─────────────────────────────────────────────────────────
+# No IAM domain-shared metrics adopted yet. Candidates require governance
+# approval (docs/observability/README.md, "Proposals for governance"):
+#   - iam_group_mapping_unknown_event_acknowledged_total could become
+#     iam_unknown_event_acknowledged_total if other IAM services emit the same
+#     concept. Blocked on domain metric registry entry.
 
 metrics:
-  # Tier 1 (platform_*): none emitted by this service itself. Every
-  # platform_* family on /metrics is a shared library's (see Library-owned
-  # below): platform-gincommon refuses platform_* names from a service, and
-  # platform-events' consumer counts the message family itself.
+  # ── Tier 3: iam_group_mapping_* ─────────────────────────────────────────
 
-  # Tier 2: none adopted. No IAM domain metric in the registry has this
-  # service's semantics (group-mapping writes, GM-I1 group resolution,
-  # offboarding cascade). A candidate needs governance approval first
-  # (docs/observability/README.md, "Proposals for governance").
+  # -- Write path --
 
-  # Tier 3: iam_group_mapping_*
   - name: iam_group_mapping_writes_total
     tier: service
+    tier_rationale: >-
+      Tier 3: reconcile writes (GM-2/GM-4/GM-5) are specific to this service's
+      full-replacement reconcile algorithm. No other IAM service shares this
+      semantics. platform_messages_processed_total covers SQS messages, not
+      Postgres writes. iam_* domain metrics do not include write-path concepts.
     type: counter
     labels: [mapping_type, result]
     label_values:
       mapping_type: [dept_role, dept, tenant_role]
       result: [success, rejected, canceled, error]
     status: active
-    description: Reconcile writes (GM-2/GM-4/GM-5) by mapping type and result.
+    description: >-
+      GM-2/GM-4/GM-5 reconcile writes by mapping type and result.
+      result="rejected" covers 4xx outcomes (validation, role_assignment_forbidden,
+      mapping_conflict, department_not_in_catalog) — the caller's error,
+      excluded from the write-path error-rate SLO denominator.
+
+  - name: iam_group_mapping_write_duration_seconds
+    tier: service
+    tier_rationale: >-
+      Tier 3: write end-to-end latency (advisory-lock wait + DB write). No shared
+      platform or domain metric covers Postgres write latency with this label set.
+      Complements writes_total for p99 alerting and the SLO-2 write-latency SLO.
+    type: histogram
+    labels: [mapping_type, result]
+    label_values:
+      mapping_type: [dept_role, dept, tenant_role]
+      result: [success, rejected, canceled, error]
+    status: active
+    source: internal/core/service/group_mapping_service.go (ReplaceDeptRoleMappings, ReplaceDeptMappings, ReplaceTenantRoleMappings)
+    description: >-
+      GM-2/GM-4/GM-5 reconcile write end-to-end latency (write-slot queue time
+      + advisory-lock wait inside withTenantTx + DB write), by mapping type and
+      result. Measured from before acquireWrite to after the repository returns,
+      so it captures slot contention under load. Buckets: .025 .05 .1 .25 .5 1
+      2.5 5 (seconds). Feeds p99 write-latency alerts and SLO-4.
+
+  # -- Resolution path --
+
   - name: iam_group_mapping_resolution_calls_total
     tier: service
+    tier_rationale: >-
+      Tier 3: GM-I1 is a service-specific endpoint (live Postgres read, all
+      three mapping tables in one transaction, no equivalent in other IAM
+      services). platform_http_requests_total covers the HTTP hop;
+      this counter covers the internal resolution outcome independently.
     type: counter
     labels: [result]
     label_values: {result: [success, canceled, error]}
     status: active
     description: GM-I1 JIT group-resolution calls by result.
+
+  - name: iam_group_mapping_resolution_duration_seconds
+    tier: service
+    tier_rationale: >-
+      Tier 3: GM-I1 live Postgres read latency is specific to this service's
+      JIT resolution hot path. The HTTP layer's
+      platform_http_request_duration_seconds covers the outer transport but not
+      the inner DB transaction. This histogram feeds the latency SLO (SLO-1
+      currently uses the HTTP metric; this provides a DB-layer complement).
+    type: histogram
+    labels: [result]
+    label_values: {result: [success, canceled, error]}
+    status: active
+    source: internal/core/service/group_mapping_service.go (ResolveGroups)
+    description: >-
+      GM-I1 live Postgres group-resolution latency (all three mapping tables in
+      one transaction), by result. Buckets: .005 .01 .025 .05 .1 .2 .5 1
+      (seconds). SLO target: p99 ≤ 50 ms, p99.9 ≤ 200 ms.
+
+  # -- Offboarding --
+
   - name: iam_group_mapping_tenant_offboarding_cascade_total
     tier: service
+    tier_rationale: >-
+      Tier 3: the cascade (delete all three mapping tables in one transaction)
+      is specific to this service's TenantMembershipsPurged consumer. No other
+      IAM service runs the same cascade. platform_messages_processed_total
+      covers the SQS delivery; this counter covers the cascade's DB outcome.
     type: counter
     labels: [result]
     label_values: {result: [success, error]}
     status: active
-    description: TenantMembershipsPurged cascades by result. Pre-initialized at 0.
+    description: >-
+      TenantMembershipsPurged cascades by result. Pre-initialized at 0 so
+      GroupMappingOffboardingCascadeFailing fires on the first sustained error.
+
+  # -- Cache --
+
   - name: iam_group_mapping_cache_requests_total
     tier: service
+    tier_rationale: >-
+      Tier 3: the cache regions (gm:departments, gm:mappings, gm:roles) are
+      specific to this service's cache-aside layers. A shared iam_cache_requests_total
+      would need identical semantics across IAM services — which is not the case
+      (Org & Membership uses different regions). The standard's
+      platform_dependency_request_seconds would not capture hit/miss.
     type: counter
     labels: [key, result]
     label_values:
-      key: ['gm:departments', 'gm:mappings']
+      key: ['gm:departments', 'gm:mappings', 'gm:roles']
       result: [hit, miss]
     status: active
-    description: Cache lookups by region and result.
+    description: >-
+      Cache lookups by region (gm:departments for GM-4 department validation,
+      gm:mappings for GM-1/GM-3/GM-6 admin reads, gm:roles for GM-5 role
+      validation — ADR-0009) and result.
+
   - name: iam_group_mapping_cache_hit_ratio
     tier: service
+    tier_rationale: >-
+      Tier 3: derived gauge from cache_requests_total, service-specific cache
+      regions. See cache_requests_total rationale. The gauge makes hit rate
+      instantly readable without a PromQL rate() calculation.
     type: gauge
     labels: [key]
-    label_values: {key: ['gm:departments', 'gm:mappings']}
+    label_values: {key: ['gm:departments', 'gm:mappings', 'gm:roles']}
     status: active
-    description: Hit ratio since process start, by cache region.
+    description: Hit ratio since process start, by cache region. gm:roles added ADR-0009.
+
   - name: iam_group_mapping_cache_invalidation_failures_total
     tier: service
+    tier_rationale: >-
+      Tier 3: post-commit gm:mappings cache invalidation failure specific to this
+      service's SetNX/fence invalidation pattern. Not a shared concept.
     type: counter
     labels: []
     status: active
-    description: Post-commit gm:mappings invalidations that failed after retry.
+    description: >-
+      Post-commit gm:mappings invalidations that failed after retry — admin reads
+      for that tenant may be stale for up to the 120 s TTL.
+
+  # -- Consumer metrics --
+
   - name: iam_group_mapping_unknown_event_acknowledged_total
     tier: service
+    tier_rationale: >-
+      Tier 3: event-type label values are specific to this service's consumers.
+      A potential Tier 2 candidate (iam_unknown_event_acknowledged_total) requires
+      a domain metric registry entry and governance approval first. The bounded
+      event_type label (capped at 20 values) is a service-specific design choice.
     type: counter
     labels: [consumer, event_type]
-    label_values: {consumer: [offboarding_consumer, catalog_consumer]}
+    label_values: {consumer: [offboarding_consumer, catalog_consumer, roles_consumer]}
     status: active
-    description: Events acked with no wired handler. event_type is capped at 20 values plus "other".
-  - name: iam_group_mapping_db_up
-    tier: service
-    type: gauge
-    labels: []
-    status: active
-    description: 1 if the last real Postgres readiness ping succeeded, else 0.
-  - name: iam_group_mapping_request_timeouts_total
-    tier: service
-    type: counter
-    labels: [route]
-    status: active
-    source: internal/adapter/inbound/http (respondDomainError)
     description: >-
-      Requests this service's handlers answered 503 request_timeout (the 15s
-      request deadline or a statement timeout expired), by gin route
-      template. Pre-initialized at 0 for every /api and /internal route.
-      gincommon's platform_http_request_timeouts_total counts only timeouts
-      no handler answered, which these handlers never leave;
-      GroupMappingRequestTimeouts reads both.
+      Events acked with no wired handler, by consumer and event_type (capped at
+      20 values + "other" to bound cardinality). roles_consumer added in ADR-0009.
+
   - name: iam_group_mapping_catalog_invalidations_total
     tier: service
+    tier_rationale: >-
+      Tier 3: gm:departments cache invalidation triggered by DepartmentCatalogChanged
+      events from catalog-groupmap-q. Specific to this service's cache-aside
+      layer for department validation. No shared platform or domain metric covers
+      this concept.
     type: counter
     labels: [result]
     label_values: {result: [success, error]}
@@ -133,39 +242,124 @@ metrics:
     description: >-
       gm:departments cache invalidations triggered by DepartmentCatalogChanged
       events from catalog-groupmap-q, by result. Pre-initialized at 0 so
-      GroupMappingCatalogInvalidationFailing fires on the first sustained
-      error without needing a prior success sample.
+      GroupMappingCatalogInvalidationFailing fires on the first sustained error.
+
+  - name: iam_group_mapping_roles_invalidations_total
+    tier: service
+    tier_rationale: >-
+      Tier 3 (ADR-0009): gm:roles cache invalidation specific to this service's
+      dynamic role validation cache (catalog-groupmap-roles-q consumer). Same
+      rationale as catalog_invalidations_total. Pre-initialized at 0.
+    type: counter
+    labels: [result]
+    label_values: {result: [success, error]}
+    status: active
+    source: internal/adapter/inbound/consumer/roles_consumer.go (RolesConsumer.Handle)
+    description: >-
+      gm:roles cache invalidations triggered by RoleCatalogChanged events from
+      catalog-groupmap-roles-q, by result. ADR-0009 (Option C — dynamic roles).
+
+  - name: iam_group_mapping_dead_lettered_messages_total
+    tier: service
+    tier_rationale: >-
+      Tier 3: this metric carries service-specific reason vocabulary
+      (malformed_envelope, payload_mismatch, stale_purge, schema_violation,
+      retries_exhausted) which platform_dlq_messages_total (Tier 1) does not.
+      platform_dlq_messages_total records platform-events' own reasons
+      (max_receive_count, explicit). Both are present on /metrics; alerts read
+      this one because only it carries the service's reason codes.
+    type: counter
+    labels: [queue, event_type, reason]
+    label_values:
+      queue: [tenant-lifecycle-groupmap-q, catalog-groupmap-roles-q]
+      reason: [retries_exhausted, malformed_envelope, payload_mismatch, stale_purge, schema_violation]
+    status: active
+    source: internal/adapter/inbound/consumer (DeadLetterHandler, routeRejectsToDLQ)
+    description: >-
+      Messages on their way to the DLQ, under this service's reason.
+      retries_exhausted = 5th and last delivery (platform-events then forwards
+      as platform_dlq_messages_total{reason=max_receive_count}). Other reasons
+      are permanent rejects forwarded on first delivery (platform counts them
+      as reason=explicit only). Pre-initialized at 0 for TenantMembershipsPurged.
+
+  # -- Catalog dependency latency --
+
   - name: iam_group_mapping_catalog_request_seconds
     tier: service
+    tier_rationale: >-
+      Tier 3: CAT-I1 HTTP latency for the departments catalog dependency. The
+      proposed platform_dependency_request_seconds{dependency="catalog-departments"}
+      (Tier 1, registry_status: proposed) would be the canonical replacement
+      after governance ratification — see migration_candidate.
+    migration_candidate:
+      name: platform_dependency_request_seconds
+      labels: {dependency: catalog-departments, operation: get_departments, outcome: success|error}
+      governance_ref: pending-ratification
+      notes: >-
+        Cannot rename unilaterally (REGISTRY RATIFICATION REQUIREMENT). Submit
+        platform_dependency_request_seconds with the dependency label to governance.
+        When ratified: emit both names in parallel, migrate alerts and dashboards,
+        then sunset this metric after the approved compatibility period.
     type: histogram
     labels: [outcome]
     label_values: {outcome: [success, error]}
     status: active
     source: internal/adapter/outbound/catalogclient/client.go (fetchDepartments)
     description: >-
-      Per-call latency for CAT-I1 GET /api/v1/internal/departments, by
-      outcome (success, error). Feeds the p99 latency alert for the
-      Catalog Service dependency (GM-GAP-005).
-  - name: iam_group_mapping_dead_lettered_messages_total
+      Per-call latency for CAT-I1 GET /api/v1/internal/departments, by outcome.
+      Feeds the p99 latency alert for the Catalog Service dependency (GM-GAP-005).
+
+  - name: iam_group_mapping_roles_catalog_request_seconds
     tier: service
-    type: counter
-    labels: [queue, event_type, reason]
-    label_values:
-      queue: [tenant-lifecycle-groupmap-q]
-      reason: [retries_exhausted, malformed_envelope, payload_mismatch, stale_purge, schema_violation]
+    tier_rationale: >-
+      Tier 3 (ADR-0009): CAT-I3 HTTP latency for the roles catalog dependency.
+      Same rationale as catalog_request_seconds — candidate for
+      platform_dependency_request_seconds{dependency="catalog-roles"} after
+      governance ratification. See migration_candidate.
+    migration_candidate:
+      name: platform_dependency_request_seconds
+      labels: {dependency: catalog-roles, operation: get_roles, outcome: success|error}
+      governance_ref: pending-ratification
+      notes: >-
+        Same governance requirement as catalog_request_seconds. Both catalog
+        dependency histograms would converge on platform_dependency_request_seconds
+        with distinct dependency label values.
+    type: histogram
+    labels: [outcome]
+    label_values: {outcome: [success, error]}
     status: active
-    source: internal/adapter/inbound/consumer (DeadLetterHandler, routeRejectsToDLQ)
+    source: internal/adapter/outbound/catalogclient/roles_client.go (fetchFromCatalog)
     description: >-
-      Messages on their way to the DLQ, under this service's reason.
-      retries_exhausted is the 5th and last delivery (DeadLetterHandler),
-      which platform-events then forwards (platform_dlq_messages_total{
-      reason="max_receive_count"}). The other reasons are permanent rejects
-      the consumer forwarded to the DLQ on first delivery through
-      platform-events' DLQPublisher, which platform-events counts only as
-      reason="explicit". The alerts read this metric because only it carries
-      the service's reason. Pre-initialized
-      at 0 for TenantMembershipsPurged; event_type is capped at 20 values
-      plus "other".
+      Per-call latency for CAT-I3 GET /api/v1/internal/roles, by outcome.
+      ADR-0009. Feeds latency alerting for the Catalog roles dependency.
+
+  # -- Infrastructure --
+
+  - name: iam_group_mapping_db_up
+    tier: service
+    tier_rationale: >-
+      Tier 3: Postgres readiness ping result, specific to this service's pool.
+      A shared iam_db_up would need identical semantics — but this gauge is
+      about a specific pool (group_mapping), not a shared IAM-wide concept.
+    type: gauge
+    labels: []
+    status: active
+    description: 1 if the last real Postgres readiness ping succeeded, else 0.
+
+  - name: iam_group_mapping_request_timeouts_total
+    tier: service
+    tier_rationale: >-
+      Tier 3: handler-answered 503 request_timeout, by gin route template.
+      Complements platform_http_request_timeouts_total (Tier 1) which only
+      counts timeouts no handler answered; both are needed for complete coverage.
+    type: counter
+    labels: [route]
+    status: active
+    source: internal/adapter/inbound/http (respondDomainError)
+    description: >-
+      Requests this service's handlers answered 503 request_timeout (the 15 s
+      request deadline or a Postgres statement timeout expired), by gin route
+      template. Pre-initialized at 0 for every /api and /internal route.
 
   # Library-owned. These are emitted by shared libraries on this service's
   # /metrics under the libraries' own identity (the same domain, service and

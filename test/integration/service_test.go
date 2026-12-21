@@ -42,7 +42,7 @@ func newAuditedTestService(t *testing.T, catalogSrv *httptest.Server, auditor *p
 		t.Fatalf("metrics: %v", err)
 	}
 	catalog := catalogclient.NewClient(catalogSrv.URL, catalogSrv.Client(), cache, metrics, logger, tracer)
-	return service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, postgres.NewGroupResolutionRepository(pgPool), cache, catalog, metrics, logger, tracer)
+	return service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, postgres.NewGroupResolutionRepository(pgPool), cache, catalog, nil, metrics, logger, tracer)
 }
 
 // catalogDepartmentsBody mirrors CAT-I1's exact wire shape (Catalog Service

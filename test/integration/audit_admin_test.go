@@ -44,7 +44,7 @@ func TestAuditAdmin_ListsAndRequeuesParkedRows(t *testing.T) {
 		SourceEventType: port.AuditSourceEventGroupMappingChanged, ActorUserID: auditActor.UserID,
 		Metadata: map[string]any{"group_names": []string{"admins"}, "mapping_count": 1},
 	})
-	if _, _, err := repo.ReplaceMappings(wctx, tenantID, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "admins", RoleCode: domain.TenantAdmin}}); err != nil {
+	if _, _, err := repo.ReplaceMappings(wctx, tenantID, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "admins", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName}}); err != nil {
 		t.Fatal(err)
 	}
 	drainer, err := pgcommon.NewPool(ctx, pgcommon.Config{DSN: drainerDSN, PGBouncerMode: true, MaxConns: 2, PoolName: "audit_drainer"})

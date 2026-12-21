@@ -40,7 +40,14 @@ func (f *catalogCache) InvalidateDepartments(_ context.Context) error {
 	f.invalidateCalls++
 	return f.invalidateErr
 }
-func (f *catalogCache) Ping(context.Context) error { return nil }
+func (f *catalogCache) GetRoles(_ context.Context, _ uuid.UUID) ([]domain.CatalogRole, bool, error) {
+	return nil, false, nil
+}
+func (f *catalogCache) SetRoles(_ context.Context, _ uuid.UUID, _ []domain.CatalogRole) error {
+	return nil
+}
+func (f *catalogCache) InvalidateRoles(_ context.Context, _ uuid.UUID) error { return nil }
+func (f *catalogCache) Ping(context.Context) error                           { return nil }
 
 func catalogEnv(id, eventType string) events.Envelope[json.RawMessage] {
 	return events.Envelope[json.RawMessage]{

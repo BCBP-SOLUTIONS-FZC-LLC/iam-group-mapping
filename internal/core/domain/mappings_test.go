@@ -37,7 +37,7 @@ func TestValidate_RejectsNullByteAndOverlongGroupNames(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			for kind, err := range map[string]error{
 				"dept_role":   domain.GroupDeptRoleMapping{KeycloakGroupName: groupName, RoleCode: domain.Reviewer}.Validate(),
-				"tenant_role": domain.GroupTenantRoleMapping{KeycloakGroupName: groupName, RoleCode: domain.TenantAdmin}.Validate(),
+				"tenant_role": domain.GroupTenantRoleMapping{KeycloakGroupName: groupName, RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002")}.Validate(),
 				"dept":        domain.GroupDeptMapping{KeycloakGroupName: groupName, DepartmentID: dept}.Validate(),
 			} {
 				if code, _ := domain.CodeOf(err); code != domain.ErrCodeInvalidRequest {

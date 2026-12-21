@@ -323,13 +323,13 @@ func TestGroupTenantRoleRepository_FullReplacementReconcile(t *testing.T) {
 	tenantID := uuid.New()
 
 	if _, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
-		{KeycloakGroupName: "tender-admins", RoleCode: domain.TenderAdmin},
+		{KeycloakGroupName: "tender-admins", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000003"), RoleName: domain.TenderAdminRoleName},
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
 	result, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
-		{KeycloakGroupName: "owners", RoleCode: domain.TenantOwner},
+		{KeycloakGroupName: "owners", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), RoleName: domain.TenantOwnerRoleName},
 	})
 	if err != nil {
 		t.Fatalf("reconcile: %v", err)
@@ -350,7 +350,7 @@ func TestGroupTenantRoleRepository_ReplaceMappings_UpdatesRoleCodeForRetainedGro
 	tenantID := uuid.New()
 
 	seeded, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
-		{KeycloakGroupName: "leadership", RoleCode: domain.TenantAdmin},
+		{KeycloakGroupName: "leadership", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName},
 	})
 	if err != nil {
 		t.Fatalf("seed: %v", err)
@@ -358,10 +358,10 @@ func TestGroupTenantRoleRepository_ReplaceMappings_UpdatesRoleCodeForRetainedGro
 	originalID := seeded[0].ID
 
 	result, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
-		{KeycloakGroupName: "leadership", RoleCode: domain.TenantOwner},
+		{KeycloakGroupName: "leadership", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), RoleName: domain.TenantOwnerRoleName},
 	})
 	if err != nil {
-		t.Fatalf("reconcile with changed role_code: %v", err)
+		t.Fatalf("reconcile with changed role_id: %v", err)
 	}
 	if len(result) != 1 {
 		t.Fatalf("expected exactly 1 row, got %d", len(result))
@@ -369,16 +369,16 @@ func TestGroupTenantRoleRepository_ReplaceMappings_UpdatesRoleCodeForRetainedGro
 	if result[0].ID != originalID {
 		t.Fatalf("expected the same row to be retained (id %s), got a new row (id %s) — should update in place, not delete+insert", originalID, result[0].ID)
 	}
-	if result[0].RoleCode != domain.TenantOwner {
-		t.Fatalf("expected role_code to be updated to %q, got %q — the role change was silently dropped", domain.TenantOwner, result[0].RoleCode)
+	if result[0].RoleID != uuid.MustParse("00000001-0000-0000-0000-000000000001") {
+		t.Fatalf("expected role_id to be updated to tenant_owner, got %q — the role change was silently dropped", result[0].RoleID)
 	}
 
 	reread, err := repo.GetMappings(ctx, tenantID)
 	if err != nil {
 		t.Fatalf("get after reconcile: %v", err)
 	}
-	if len(reread) != 1 || reread[0].RoleCode != domain.TenantOwner {
-		t.Fatalf("expected a persisted role_code of %q, got %+v", domain.TenantOwner, reread)
+	if len(reread) != 1 || reread[0].RoleID != uuid.MustParse("00000001-0000-0000-0000-000000000001") {
+		t.Fatalf("expected a persisted role_id of tenant_owner, got %+v", reread)
 	}
 }
 
@@ -388,8 +388,8 @@ func TestGroupTenantRoleRepository_ResolveGroups_CaseInsensitive(t *testing.T) {
 	tenantID := uuid.New()
 
 	if _, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
-		{KeycloakGroupName: "Owners-Group", RoleCode: domain.TenantOwner},
-		{KeycloakGroupName: "admins-group", RoleCode: domain.TenantAdmin},
+		{KeycloakGroupName: "Owners-Group", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), RoleName: domain.TenantOwnerRoleName},
+		{KeycloakGroupName: "admins-group", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName},
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -409,8 +409,8 @@ func TestGroupTenantRoleRepository_DeleteTenantMappings(t *testing.T) {
 	tenantID := uuid.New()
 
 	if _, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
-		{KeycloakGroupName: "a", RoleCode: domain.TenantAdmin},
-		{KeycloakGroupName: "b", RoleCode: domain.TenderAdmin},
+		{KeycloakGroupName: "a", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName},
+		{KeycloakGroupName: "b", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000003"), RoleName: domain.TenderAdminRoleName},
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -452,8 +452,8 @@ func TestGroupTenantRoleRepository_ReplaceMappings_DuplicateNaturalKeyInDesired_
 	// with UNIQUE(tenant_id, keycloak_group_name) — a real, reachable error
 	// path for a malformed request body.
 	_, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
-		{KeycloakGroupName: "dup", RoleCode: domain.TenantAdmin},
-		{KeycloakGroupName: "dup", RoleCode: domain.TenantAdmin},
+		{KeycloakGroupName: "dup", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName},
+		{KeycloakGroupName: "dup", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName},
 	})
 	if err == nil {
 		t.Fatal("expected a unique-constraint error for duplicate natural keys in the same request")
@@ -482,7 +482,7 @@ func TestGroupTenantRoleRepository_ReplaceMappings_LockQuery_PermissionDeniedErr
 	repo := postgres.NewGroupTenantRoleRepository(pgPool)
 	withRevokedPrivilege(t, "group_tenant_role_mappings", "SELECT", func() {
 		if _, _, err := repo.ReplaceMappings(context.Background(), uuid.New(), []domain.GroupTenantRoleMapping{
-			{KeycloakGroupName: "x", RoleCode: domain.TenantAdmin},
+			{KeycloakGroupName: "x", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName},
 		}); err == nil {
 			t.Fatal("expected a permission-denied error")
 		}
@@ -504,14 +504,14 @@ func TestGroupTenantRoleRepository_ReplaceMappings_InternalDelete_PermissionDeni
 	tenantID := uuid.New()
 
 	if _, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
-		{KeycloakGroupName: "will-be-deleted", RoleCode: domain.TenantAdmin},
+		{KeycloakGroupName: "will-be-deleted", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName},
 	}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
 	withRevokedPrivilege(t, "group_tenant_role_mappings", "DELETE", func() {
 		_, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
-			{KeycloakGroupName: "replacement", RoleCode: domain.TenantAdmin},
+			{KeycloakGroupName: "replacement", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName},
 		})
 		if err == nil {
 			t.Fatal("expected a permission-denied error from the internal DELETE")

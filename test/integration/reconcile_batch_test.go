@@ -101,12 +101,16 @@ func TestReplace_MultiRowMixedBatch(t *testing.T) {
 	// Same batch shape on the other two tables.
 	trRepo := postgres.NewGroupTenantRoleRepository(pgPool)
 	if _, _, seedErr := trRepo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
-		{KeycloakGroupName: "Admins", RoleCode: domain.TenantAdmin}, {KeycloakGroupName: "tenders", RoleCode: domain.TenderAdmin}, {KeycloakGroupName: "gone", RoleCode: domain.TenantAdmin},
+		{KeycloakGroupName: "Admins", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName},
+		{KeycloakGroupName: "tenders", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000003"), RoleName: domain.TenderAdminRoleName},
+		{KeycloakGroupName: "gone", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName},
 	}); seedErr != nil {
 		t.Fatalf("seed tenant roles: %v", seedErr)
 	}
 	_, trSummary, err := trRepo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
-		{KeycloakGroupName: "admins", RoleCode: domain.TenderAdmin}, {KeycloakGroupName: "tenders", RoleCode: domain.TenantAdmin}, {KeycloakGroupName: `c,d`, RoleCode: domain.TenantAdmin},
+		{KeycloakGroupName: "admins", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000003"), RoleName: domain.TenderAdminRoleName},
+		{KeycloakGroupName: "tenders", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName},
+		{KeycloakGroupName: `c,d`, RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName},
 	})
 	if err != nil || trSummary != (domain.ReconcileSummary{Inserted: 1, Updated: 2, Deleted: 1}) {
 		t.Fatalf("tenant-role batch: summary=%+v err=%v", trSummary, err)
@@ -142,7 +146,7 @@ func TestReplaceTenantRoles_ConcurrentAdminAndOwner(t *testing.T) {
 
 	for i := range 10 {
 		tenantID := uuid.New()
-		if _, err := svc.ReplaceTenantRoleMappings(ctx, tenantID, owner, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "Owners", RoleCode: domain.TenantOwner}}); err != nil {
+		if _, err := svc.ReplaceTenantRoleMappings(ctx, tenantID, owner, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "Owners", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), RoleName: domain.TenantOwnerRoleName}}); err != nil {
 			t.Fatalf("seed: %v", err)
 		}
 		var wg sync.WaitGroup
@@ -150,11 +154,11 @@ func TestReplaceTenantRoles_ConcurrentAdminAndOwner(t *testing.T) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			_, adminErr = svc.ReplaceTenantRoleMappings(ctx, tenantID, admin, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "Owners", RoleCode: domain.TenantAdmin}})
+			_, adminErr = svc.ReplaceTenantRoleMappings(ctx, tenantID, admin, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "Owners", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName}})
 		}()
 		go func() {
 			defer wg.Done()
-			_, ownerErr = svc.ReplaceTenantRoleMappings(ctx, tenantID, owner, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "Owners", RoleCode: domain.TenantOwner}, {KeycloakGroupName: "Deputies", RoleCode: domain.TenantOwner}})
+			_, ownerErr = svc.ReplaceTenantRoleMappings(ctx, tenantID, owner, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "Owners", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), RoleName: domain.TenantOwnerRoleName}, {KeycloakGroupName: "Deputies", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), RoleName: domain.TenantOwnerRoleName}})
 		}()
 		wg.Wait()
 		if code, _ := domain.CodeOf(adminErr); code != domain.ErrCodeRoleAssignmentDenied {
@@ -168,7 +172,7 @@ func TestReplaceTenantRoles_ConcurrentAdminAndOwner(t *testing.T) {
 			t.Fatalf("read back: %v", err)
 		}
 		for _, m := range got {
-			if m.RoleCode != domain.TenantOwner {
+			if m.RoleName != domain.TenantOwnerRoleName {
 				t.Fatalf("iteration %d: a non-owner changed an owner mapping: %+v", i, got)
 			}
 		}

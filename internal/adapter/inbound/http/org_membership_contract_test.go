@@ -35,6 +35,10 @@ type orgMembershipGroupResolutionRequest struct {
 
 // orgMembershipGroupResolutionResponse mirrors groupmappingclient's
 // groupResolutionResponse field-for-field, including json tags.
+//
+// ADR-0009: tenant_role_mappings now carries role_id + role_name instead of
+// role_code. org-membership-service must be updated to match (coordinated
+// breaking change).
 type orgMembershipGroupResolutionResponse struct {
 	DeptMappings []struct {
 		KeycloakGroupName string    `json:"keycloak_group_name"`
@@ -46,7 +50,8 @@ type orgMembershipGroupResolutionResponse struct {
 	} `json:"dept_role_mappings"`
 	TenantRoleMappings []struct {
 		KeycloakGroupName string `json:"keycloak_group_name"`
-		RoleCode          string `json:"role_code"`
+		RoleID            string `json:"role_id"`
+		RoleName          string `json:"role_name"`
 	} `json:"tenant_role_mappings"`
 }
 
@@ -62,7 +67,7 @@ func TestOrgMembershipContract_ResolveGroups_WireShapeMatchesGroupMappingClient(
 			{Base: domain.Base{TenantID: tenantID}, KeycloakGroupName: "eng-team", RoleCode: domain.Reviewer},
 		},
 		TenantRoleMappings: []domain.GroupTenantRoleMapping{
-			{Base: domain.Base{TenantID: tenantID}, KeycloakGroupName: "tender-admins", RoleCode: domain.TenderAdmin},
+			{Base: domain.Base{TenantID: tenantID}, KeycloakGroupName: "tender-admins", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000003"), RoleName: domain.TenderAdminRoleName},
 		},
 	}
 
@@ -110,7 +115,7 @@ func TestOrgMembershipContract_ResolveGroups_WireShapeMatchesGroupMappingClient(
 	if len(out.DeptRoleMappings) != 1 || out.DeptRoleMappings[0].RoleCode != "reviewer" {
 		t.Fatalf("dept_role_mappings did not decode as org-membership-service expects: %+v", out.DeptRoleMappings)
 	}
-	if len(out.TenantRoleMappings) != 1 || out.TenantRoleMappings[0].RoleCode != "tender_admin" {
+	if len(out.TenantRoleMappings) != 1 || out.TenantRoleMappings[0].RoleID != "00000001-0000-0000-0000-000000000003" || out.TenantRoleMappings[0].RoleName != domain.TenderAdminRoleName {
 		t.Fatalf("tenant_role_mappings did not decode as org-membership-service expects: %+v", out.TenantRoleMappings)
 	}
 }

@@ -30,7 +30,7 @@ func TestSSO_ClearAllMappings_ResolutionReturnsEmpty(t *testing.T) {
 		t.Fatalf("seed dept-role: %v", err)
 	}
 	if _, _, err := tenantRoleRepo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
-		{KeycloakGroupName: "grp", RoleCode: domain.TenantAdmin},
+		{KeycloakGroupName: "grp", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName},
 	}); err != nil {
 		t.Fatalf("seed tenant-role: %v", err)
 	}
@@ -95,7 +95,7 @@ func TestSSO_SameGroupInAllThreeTables_ResolutionReturnsCombined(t *testing.T) {
 		t.Fatalf("seed dept-role: %v", err)
 	}
 	if _, _, err := tenantRoleRepo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
-		{KeycloakGroupName: groupName, RoleCode: domain.TenantAdmin},
+		{KeycloakGroupName: groupName, RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName},
 	}); err != nil {
 		t.Fatalf("seed tenant-role: %v", err)
 	}
