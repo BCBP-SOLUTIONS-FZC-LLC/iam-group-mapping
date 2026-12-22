@@ -216,6 +216,22 @@ env:
   # are graphed only; the backlog alerts stay on CloudWatch.
   SQS_QUEUE_DEPTH_INTERVAL: "60s"
 
+  # Catalog consumer — DepartmentCatalogChanged (optional, GM-OMA-12 fix).
+  # When CATALOG_SQS_QUEUE_URL is set the catalog consumer starts and
+  # invalidates gm:departments on every department create/rename/retire.
+  # When empty the 600s TTL is the only invalidation; acceptable for staging.
+  CATALOG_SQS_QUEUE_URL: ""
+  CATALOG_SQS_VISIBILITY_TIMEOUT: "60s"
+
+  # Roles consumer — RoleCatalogChanged (optional, ADR-0009 dynamic roles).
+  # When CATALOG_ROLES_SQS_QUEUE_URL is set the roles consumer starts and
+  # invalidates gm:roles:{tenant} on every role create/update/retire.
+  # When empty the 600s TTL is the only invalidation. IRSA policy must grant
+  # sqs:ReceiveMessage, sqs:DeleteMessage, sqs:ChangeMessageVisibility on the
+  # catalog-groupmap-roles-q ARN before enabling this in production.
+  CATALOG_ROLES_SQS_QUEUE_URL: ""
+  CATALOG_ROLES_SQS_VISIBILITY_TIMEOUT: "60s"
+
   # OpenTelemetry — tracing is bootstrapped by platform-gincommon's
   # InitTracingWithConfig with the same identity as metrics (service.name
   # is APP_NAME, so there is no OTEL_SERVICE_NAME: it would be ignored).

@@ -36,7 +36,7 @@ Base path for tenant-admin endpoints: `/api/v1/tenants/{id}/group-mappings`. `{i
 
 | Method | Path | Purpose |
 |---|---|---|
-| `PUT` | `/tenant-roles` | Full-replacement reconcile. `role_code` ∈ `tenant_owner`, `tenant_admin`, `tender_admin` — **`member` is always rejected** (`INVALID_ROLE`, 400): every tenant member already holds it implicitly, so mapping a group to it is meaningless. Group mappings follow the same authorization rules as direct role assignments: only a `tenant_owner` may add, change, or remove a `tenant_owner` mapping — a `tenant_admin` may manage `tenant_admin`/`tender_admin` mappings but must leave every `tenant_owner` mapping exactly as it is (`403 ROLE_ASSIGNMENT_FORBIDDEN` otherwise), since each PUT is a full replacement |
+| `PUT` | `/tenant-roles` | Full-replacement reconcile. Body carries `role_id` (UUID from the Catalog `/api/v1/internal/roles` list) instead of a fixed enum — ADR-0009 (Option C, dynamic tenant-level roles). Platform defaults include `tenant_owner`, `tenant_admin`, `tender_admin`, `director`, `managing_director`; tenants may add their own. **`member` is always rejected** (`INVALID_ROLE`, 400): its Catalog UUID cannot be assigned via a group mapping. Group mappings follow the same authorization rules as direct role assignments: only a `tenant_owner` may add, change, or remove a `tenant_owner` mapping — a `tenant_admin` must leave every `tenant_owner` mapping exactly as it is (`403 ROLE_ASSIGNMENT_FORBIDDEN`), since each PUT is a full replacement |
 | `GET` | `/tenant-roles` | List every `group → tenant_role` mapping for the tenant |
 
 ### Internal JIT resolution (GM-I1)
@@ -72,7 +72,7 @@ Outside production the docs surface is always on; in production it's off by defa
 | `keycloak_group_name` | Required, non-empty after trimming; stored trimmed. Duplicates within one body are rejected case-insensitively (`400`) |
 | `department_id` (GM-3/GM-4 only) | Required, a valid UUID; must also exist and be active in the Catalog Service |
 | `role_code` (dept role) | Must be one of `preparator`, `reviewer`, `approver` |
-| `role_code` (tenant role) | Must be one of `tenant_owner`, `tenant_admin`, `tender_admin` — `member` is rejected with `INVALID_ROLE` |
+| `role_id` (tenant role) | UUID from the Catalog roles feed — must be a known, active role; `member` equivalent is always rejected with `INVALID_ROLE` |
 
 Every error is an RFC 9457 problem whose `errorCode` is stable and UPPER_SNAKE. Business codes — `INVALID_ROLE` (400), `INVALID_REQUEST` (400), `ROLE_ASSIGNMENT_FORBIDDEN` (403 — a non-owner changed a `tenant_owner` mapping), `MAPPING_CONFLICT` (409 — a concurrent write to the same tenant+table; retryable), `DEPARTMENT_NOT_IN_CATALOG` (422), `CATALOG_SERVICE_UNAVAILABLE` / `DB_UNAVAILABLE` / `REQUEST_TIMEOUT` (503), `CLIENT_CLOSED_REQUEST` (499 — the client canceled; never a 500) — are the `internal/core/domain/errors.go` codes uppercased, each registered once with `problem.MustType` in `internal/adapter/inbound/http/errors.go` (`domainTypes`), with the domain message as `detail`. Everything else uses the `platform-gincommon/v2` types: `VALIDATION_FAILED` (400, body binding via `gincommon.ShouldBindJSON`, with `validationErrors`), `PAYLOAD_TOO_LARGE` (413), `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `METHOD_NOT_ALLOWED`, `UNSUPPORTED_MEDIA_TYPE`, `INTERNAL_ERROR` (500, no detail).
 
@@ -171,7 +171,7 @@ Org & Membership is this service's **only** caller of any kind and its **only** 
 {
   "dept_mappings":        [{"id": "…", "tenant_id": "…", "keycloak_group_name": "…", "department_id": "…", "record_version": 1, "created_at": "…", "updated_at": "…"}],
   "dept_role_mappings":   [{"id": "…", "tenant_id": "…", "keycloak_group_name": "…", "role_code": "preparator|reviewer|approver", "record_version": 1, "created_at": "…", "updated_at": "…"}],
-  "tenant_role_mappings": [{"id": "…", "tenant_id": "…", "keycloak_group_name": "…", "role_code": "tenant_owner|tenant_admin|tender_admin", "record_version": 1, "created_at": "…", "updated_at": "…"}]
+  "tenant_role_mappings": [{"id": "…", "tenant_id": "…", "keycloak_group_name": "…", "role_id": "<uuid>", "role_name": "tenant_owner|tenant_admin|tender_admin|<custom>", "record_version": 1, "created_at": "…", "updated_at": "…"}]
 }
 ```
 
@@ -435,6 +435,7 @@ make cover-func    # per-function coverage summary
 | `AWS_REGION` | No | `AWS_DEFAULT_REGION`, else `us-east-1` | AWS region for the SQS client |
 | `AWS_ENDPOINT_URL` | No | — | SQS endpoint override, read by `config.go` — floci in local dev (`http://localhost:4568`) |
 | `CATALOG_SQS_QUEUE_URL` | No | — | SQS URL for `catalog-groupmap-q`. When set, starts the `CatalogConsumer` which invalidates `gm:departments` on `DepartmentCatalogChanged` events (GM-OMA-12). When unset, `gm:departments` relies solely on its 600s TTL |
+| `CATALOG_ROLES_SQS_QUEUE_URL` | No | — | SQS URL for `catalog-groupmap-roles-q`. When set, starts the `RolesConsumer` which invalidates `gm:roles` on `RoleCatalogChanged` events (ADR-0009). When unset, `gm:roles` relies solely on its TTL |
 | `CATALOG_SQS_VISIBILITY_TIMEOUT` | No | `SQS_VISIBILITY_TIMEOUT` | VisibilityTimeout of `catalog-groupmap-q`. Defaults to `SQS_VISIBILITY_TIMEOUT` (60s) so both queues share the same default; set this only when the catalog queue is configured differently. Validated ≥1s/≤12h |
 | `AUDIT_LOG_BASE_URL` | No | — (Helm: `http://iam-audit-log.iam.svc.cluster.local:8080`) | Audit Log base URL (`http(s)://host[:port]`, no path) the platform-audit outbox runner delivers AL-5 entries to. Empty disables delivery: entries still enqueue and wait in `pending_audit_entries` (`PlatformAuditDeliveryDisabled`). Read by platform-audit's `config.FromLookup`, not this service's own parser |
 | `AUDIT_LOG_TIMEOUT` | No | `5s` | Bounds each AL-5 request; `1s`–`25s` (startup fails otherwise) |

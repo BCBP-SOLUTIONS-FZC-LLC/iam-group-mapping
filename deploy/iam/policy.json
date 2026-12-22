@@ -43,6 +43,32 @@
       "Resource": [
         "${tenant_lifecycle_groupmap_dlq_arn}"
       ]
+    },
+    {
+      "Sid": "ConsumeCatalogDepartmentsQueue",
+      "Effect": "Allow",
+      "Action": [
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage",
+        "sqs:ChangeMessageVisibility",
+        "sqs:GetQueueAttributes"
+      ],
+      "Resource": [
+        "${catalog_groupmap_queue_arn}"
+      ]
+    },
+    {
+      "Sid": "ConsumeCatalogRolesQueue",
+      "Effect": "Allow",
+      "Action": [
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage",
+        "sqs:ChangeMessageVisibility",
+        "sqs:GetQueueAttributes"
+      ],
+      "Resource": [
+        "${catalog_groupmap_roles_queue_arn}"
+      ]
     }
   ]
 }

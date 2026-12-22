@@ -342,17 +342,28 @@ func (s *GroupMappingService) validateRoles(ctx context.Context, tenantID uuid.U
 		return nil, domain.ErrInvalidRole
 	}
 
-	// Enrich RoleName for owner-guard and GM-I1 response.
+	// Enrich RoleName from the gm:roles cache for the owner-guard and GM-I1 response.
+	// Call GetRoles ONCE to build a local roleID→name map rather than calling
+	// RoleNameByID once per desired mapping. RoleNameByID calls GetRoles internally,
+	// so N mappings would issue up to N+2 CAT-I3 HTTP requests if the cache write
+	// that follows ValidateRoles failed (Valkey outage). One call here is always O(1)
+	// network — the gm:roles cache was just populated by ValidateRoles above.
+	roles, listErr := s.rolesCatalog.GetRoles(ctx, tenantID)
+	nameByID := make(map[uuid.UUID]string, len(roles))
+	if listErr != nil {
+		s.logger.WarnContext(ctx, "group mapping: role list unavailable for name enrichment — RoleName will be empty",
+			observability.LogFieldTenantID, tenantID.String(),
+			"error", listErr.Error(),
+		)
+	} else {
+		for _, r := range roles {
+			nameByID[r.ID] = r.Name
+		}
+	}
+
 	enriched := make([]domain.GroupTenantRoleMapping, len(desired))
 	for i, m := range desired {
-		name, nameErr := s.rolesCatalog.RoleNameByID(ctx, tenantID, m.RoleID)
-		if nameErr != nil {
-			s.logger.WarnContext(ctx, "group mapping: role name enrichment failed — RoleName will be empty",
-				observability.LogFieldTenantID, tenantID.String(),
-				"role_id", m.RoleID.String(),
-				"error", nameErr.Error(),
-			)
-		} else {
+		if name, ok := nameByID[m.RoleID]; ok {
 			m.RoleName = name
 		}
 		enriched[i] = m

@@ -436,6 +436,29 @@ groups:
             for up to 600s. Likely cause: Valkey unreachable or timing out.
           runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingcataloginvalidationfailing"
 
+      - alert: GroupMappingRolesInvalidationFailing
+        # RoleCatalogChanged events are arriving but gm:roles is not being
+        # invalidated — GM-5 role-id validation stays stale until the 600s TTL.
+        # The roles consumer returns nil even on error (best-effort / idempotent),
+        # so the message is acked and this alert is the only signal (ADR-0009).
+        expr: |
+          sum(increase(iam_group_mapping_roles_invalidations_total{job="group-mapping", result="error"}[15m]))
+          /
+          (sum(increase(iam_group_mapping_roles_invalidations_total{job="group-mapping"}[15m])) > 0)
+          > 0.5
+        for: 15m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: group-mapping roles cache invalidation failing
+          description: >-
+            More than 50% of gm:roles invalidations triggered by
+            RoleCatalogChanged have failed over the last 15 minutes.
+            GM-5 role-id validation may use stale role data for up to 600s.
+            Likely cause: Valkey unreachable or timing out.
+          runbook_url: "https://github.com/BCBP-SOLUTIONS-FZC-LLC/iam-group-mapping/blob/main/docs/observability/runbooks.md#groupmappingrolesinvalidationfailing"
+
   - name: group_mapping_offboarding
     interval: 30s
     rules:

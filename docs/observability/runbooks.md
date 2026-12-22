@@ -1052,3 +1052,81 @@ companion to the page
 [GroupMappingOffboardingCascadeFailing](#groupmappingoffboardingcascadefailing),
 and check `tenant-lifecycle-groupmap-q-dlq` depth
 ([GroupMappingOffboardingDLQGrowing](#groupmappingoffboardingdlqgrowing)).
+
+## GroupMappingWriteLatencyHigh
+
+**Meaning:** the p99 reconcile write latency (GM-2/GM-4/GM-5) exceeded 2 s
+over the last 10 minutes for at least one `mapping_type`. The histogram measures
+end-to-end latency including write-slot queue time + PostgreSQL advisory-lock wait
++ DB diff + audit entry commit (`iam_group_mapping_write_duration_seconds`).
+
+**Diagnosis:**
+
+1. Check `iam_group_mapping_write_duration_seconds` p99 by `mapping_type` and
+   `result` to narrow down which write type is slow.
+2. Check `platform_db_pool_acquire_duration_seconds` — pool saturation is the
+   most common cause (all write slots busy, writes queuing behind each other).
+3. Check `platform_db_query_duration_seconds{pool="group-mapping"}` p99 — a slow
+   statement timeout or a heavy reconcile diff could cause it.
+4. For `tenant_role` mapping type: check whether `CATALOG_ROLES_SQS_QUEUE_URL`
+   is set and the gm:roles cache is warm. If the catalog is unreachable,
+   `validateRoles` will fail fast with 503; latency spikes from an empty cache
+   indicate Valkey or Catalog connectivity issues.
+5. Check `platform_db_transaction_retries_total` — repeated deadlock/serialization
+   failures on the same tenant inflate latency because each retry adds backoff.
+
+**Mitigation:** if caused by pool saturation, reduce `WRITE_CONCURRENCY` or add
+replicas. For advisor-lock contention on a single hot tenant, check if that
+tenant's admin is running many concurrent PUTs (reconcile design limits this).
+
+## GroupMappingResolutionLatencyHigh
+
+**Meaning:** the p99 GM-I1 Postgres resolution latency exceeded 100 ms over the
+last 5 minutes (`iam_group_mapping_resolution_duration_seconds`). GM-I1 is on the
+federated login hot path; sustained high latency will breach SLO-1 and delay every
+SSO login for affected tenants.
+
+**Diagnosis:**
+
+1. The histogram measures only the inner Postgres round-trip (three queries,
+   one transaction). Rule out network/transport issues by checking
+   `platform_http_request_duration_seconds{route="/internal/tenants/:id/group-resolution"}`.
+2. Check `platform_db_pool_acquire_duration_seconds` — a saturated pool is
+   the most common cause. GM-I1 competes with tenant-admin writes for pool
+   connections; if `WRITE_CONCURRENCY` is too high or a large PUT is running,
+   resolution is delayed.
+3. Check `platform_db_query_duration_seconds` for slow query times. A missing
+   index (e.g. if `idx_gtrm_tenant_role_id` was dropped) would cause full
+   table scans on `group_tenant_role_mappings`.
+4. Verify the `role_id IS NOT NULL` filter is not causing unexpected scans.
+   After migration 0004 enforces NOT NULL, the filter is a no-op; until then,
+   ensure the index on `(tenant_id, role_id)` is used by the planner.
+
+**Mitigation:** reduce write concurrency to free pool connections for GM-I1.
+SLO-1 (p99 ≤ 100 ms on the HTTP round-trip) uses `platform_http_request_duration_seconds`;
+this alarm fires earlier, on the DB layer alone, to give warning before the SLO is breached.
+
+## GroupMappingRolesInvalidationFailing
+
+**Meaning:** more than 50% of `gm:roles` cache invalidations triggered by
+`RoleCatalogChanged` events on `catalog-groupmap-roles-q` have failed over the
+last 15 minutes (`iam_group_mapping_roles_invalidations_total{result="error"}`).
+Dynamic tenant-level roles (ADR-0009) may remain stale in the gm:roles cache
+for up to 600 s, causing GM-5 to validate role IDs against outdated data.
+
+**Diagnosis:**
+
+1. The roles consumer returns `nil` on cache errors (best-effort/idempotent),
+   so the SQS message is acknowledged and no retry occurs. The only signal is
+   this alert.
+2. Check Valkey connectivity: `iam_group_mapping_cache_requests_total{key="gm:roles"}`.
+   If Valkey is unreachable, `InvalidateRoles` returns an error on every event.
+3. Check whether `CATALOG_ROLES_SQS_QUEUE_URL` is set and the consumer is
+   running (`platform_messages_received_total{queue="catalog-groupmap-roles-q"}`).
+4. If the consumer is not receiving messages, check the SQS queue depth in
+   CloudWatch (`aws_sqs_approximatenumberofmessagesvisible{queue_name="catalog-groupmap-roles-q"}`).
+
+**Mitigation:** restore Valkey connectivity. The 600s TTL self-heals once
+Valkey is reachable — no manual cache flush is needed. If the queue has
+accumulated messages during the outage, the consumer will process them in
+order on restart, converging to the latest role state.
