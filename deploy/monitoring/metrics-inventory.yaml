@@ -394,7 +394,28 @@ metrics:
   - {name: platform_queue_depth, tier: library, owner: platform-events, type: gauge, labels: [queue], status: library, registry_status: proposed}
   - {name: platform_dlq_depth, tier: library, owner: platform-events, type: gauge, labels: [queue], status: library, registry_status: proposed}
   - {name: platform_event_propagation_seconds, tier: library, owner: platform-events, type: histogram, labels: [queue, event_type], status: library, registry_status: proposed}
-  - {name: platform_dependency_request_seconds, tier: library, owner: platform-events, type: histogram, labels: [dependency, operation, outcome], status: library, registry_status: proposed, label_values: {outcome: [success, error]}}
+  - name: platform_dependency_request_seconds
+    tier: library
+    owner: platform-gincommon
+    type: histogram
+    labels: [dependency, operation, outcome]
+    status: library
+    registry_status: proposed
+    label_values:
+      outcome: [success, error]
+    description: >-
+      Per-call latency for outbound dependency requests, by dependency, operation and outcome.
+      Registry status: proposed (governance ratification pending under the REGISTRY RATIFICATION
+      REQUIREMENT). This service co-registers and emits on this metric via
+      gincommon.NewSharedHistogramVec for its catalog API calls: dependency=catalog-departments
+      (CAT-I1 fetchDepartments, operation=get_departments) and dependency=catalog-roles
+      (CAT-I3 fetchFromCatalog, operation=get_roles). Platform-events also emits on this
+      family for its SQS calls (dependency=sqs). Dependency and operation are open-vocabulary
+      labels shared across emitters; outcome is fixed (success, error). Bucket preset:
+      dependency_request (.005..30 s). Emitted in parallel with
+      iam_group_mapping_catalog_request_seconds and iam_group_mapping_roles_catalog_request_seconds
+      during the backward-compat migration (Phase 1). Every alert reading this metric carries
+      metric_status: proposed. See migration_candidate fields on those service metrics.
   - {name: platform_telemetry_label_overflow_total, tier: library, owner: platform-events, type: counter, labels: [label], status: library, registry_status: proposed}
   - {name: platform_outbox_errors_total, tier: library, owner: platform-events, type: counter, labels: [operation], status: library, registry_status: proposed}
   - {name: platform_outbox_dead_letter_operations_total, tier: library, owner: platform-events, type: counter, labels: [operation], status: library, registry_status: proposed}

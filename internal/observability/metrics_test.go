@@ -100,19 +100,20 @@ func TestNewMetricsOn_DuplicateRegistration(t *testing.T) {
 }
 
 func TestNewMetricsOn_PropagatesEachInstrumentError(t *testing.T) {
-	// Tier 3 instrument count — update this whenever newMetrics registers a
-	// new collector. Current breakdown (16 total):
-	//   counters (8): writes_total, resolution_calls_total,
+	// Instrument count — update this whenever newMetrics registers a new collector.
+	// Current breakdown (17 total):
+	//   counters (10): writes_total, resolution_calls_total,
 	//     tenant_offboarding_cascade_total, cache_requests_total,
 	//     cache_invalidation_failures_total, unknown_event_acknowledged_total,
 	//     dead_lettered_messages_total, request_timeouts_total,
 	//     catalog_invalidations_total, roles_invalidations_total (ADR-0009)
 	//   gauges (2): cache_hit_ratio, db_up
-	//   histograms (4): catalog_request_seconds, roles_catalog_request_seconds
-	//     (ADR-0009), write_duration_seconds, resolution_duration_seconds
-	// Total: 10 counters + 2 gauges + 4 histograms = 16
-	// (platform_* message metrics are platform-events'; audit ones platform-audit's.)
-	const instruments = 16
+	//   histograms (5): catalog_request_seconds, roles_catalog_request_seconds
+	//     (ADR-0009), write_duration_seconds, resolution_duration_seconds,
+	//     platform_dependency_request_seconds (Tier 1 shared, via NewSharedHistogramVec)
+	// Total: 10 counters + 2 gauges + 5 histograms = 17
+	// (Other platform_* metrics are from platform-events, platform-gincommon, platform-audit.)
+	const instruments = 17
 	for failOn := 1; failOn <= instruments; failOn++ {
 		_, err := NewMetricsOn(&failNthRegisterer{failOn: failOn})
 		if err == nil {
@@ -424,4 +425,53 @@ func TestRecordCatalogRequest_ObservesHistogram(t *testing.T) {
 func TestRecordCatalogRequest_NilSafe(_ *testing.T) {
 	var m *Metrics
 	m.RecordCatalogRequest(0.1, true) // must not panic
+}
+
+// TestRecordCatalogRequest_CoEmitsPlatformDependencyMetric verifies that
+// RecordCatalogRequest and RecordRolesCatalogRequest also observe
+// platform_dependency_request_seconds with the correct label values
+// (backward-compat migration Phase 1: both old and new emitted in parallel).
+func TestRecordCatalogRequest_CoEmitsPlatformDependencyMetric(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m, err := NewMetricsOn(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m.RecordCatalogRequest(0.042, true)
+	m.RecordCatalogRequest(0.500, false)
+	m.RecordRolesCatalogRequest(0.030, true)
+
+	mfs, gatherErr := reg.Gather()
+	if gatherErr != nil {
+		t.Fatal(gatherErr)
+	}
+
+	type key struct{ dependency, operation, outcome string }
+	counts := map[key]uint64{}
+	for _, mf := range mfs {
+		if mf.GetName() != "platform_dependency_request_seconds" {
+			continue
+		}
+		for _, series := range mf.GetMetric() {
+			labels := map[string]string{}
+			for _, l := range series.GetLabel() {
+				labels[l.GetName()] = l.GetValue()
+			}
+			k := key{labels["dependency"], labels["operation"], labels["outcome"]}
+			counts[k] = series.GetHistogram().GetSampleCount()
+		}
+	}
+
+	want := map[key]uint64{
+		{DependencyCatalogDepartments, OperationGetDepartments, "success"}: 1,
+		{DependencyCatalogDepartments, OperationGetDepartments, "error"}:   1,
+		{DependencyCatalogRoles, OperationGetRoles, "success"}:             1,
+	}
+	for k, wantCount := range want {
+		if got := counts[k]; got != wantCount {
+			t.Errorf("platform_dependency_request_seconds{dependency=%s,operation=%s,outcome=%s} sample count = %d, want %d",
+				k.dependency, k.operation, k.outcome, got, wantCount)
+		}
+	}
 }

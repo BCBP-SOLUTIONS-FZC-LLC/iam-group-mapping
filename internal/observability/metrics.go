@@ -26,18 +26,19 @@ const (
 // is deploy/monitoring/metrics-inventory.yaml, validated in CI against the
 // registry mirror deploy/monitoring/metrics-registry.yaml):
 //
-//   - Tier 1, platform_*: emitted by the libraries, not by this package.
-//     platform-gincommon emits platform_http_* and platform_build_info,
-//     platform-events the consumer family (platform_messages_*,
-//     platform_retry_total, platform_dlq_messages_total,
-//     platform_duplicate_messages_total, ...) and platform-pgcommon
-//     platform_db_*. gincommon refuses platform_* names from
-//     gincommon.NewCounterVec, and platform-events would share (and so
-//     double count) any collector registered under its names.
+//   - Tier 1, platform_*: normally emitted only by the libraries, but this
+//     package co-registers platform_dependency_request_seconds via
+//     gincommon.NewSharedHistogramVec (registry status: proposed, pending
+//     governance ratification). It is emitted in parallel with the two
+//     Tier 3 catalog latency histograms as Phase 1 of the backward-compat
+//     migration documented in metrics-inventory.yaml migration_candidate
+//     fields. gincommon refuses platform_* names from gincommon.NewCounterVec;
+//     NewSharedHistogramVec is the approved path for shared registry metrics.
 //   - Tier 2, iam_*: none. No approved IAM domain metric has this service's
 //     semantics, and services do not invent domain metrics.
-//   - Tier 3, iam_group_mapping_*: everything this package emits. The prefix
-//     is derived by gincommon from Domain and ServiceName.
+//   - Tier 3, iam_group_mapping_*: everything this package emits via the
+//     counterVec/gaugeVec/histogramVec closures. The prefix is derived by
+//     gincommon from Domain and ServiceName.
 //
 // Every collector carries the required {domain, service, environment}
 // labels, injected centrally by gincommon (Config.Domain/Environment) and by
@@ -153,6 +154,13 @@ type Metrics struct {
 	rolesInvalidations         *gincommon.CounterVec
 	rolesCatalogRequestSeconds *gincommon.HistogramVec
 
+	// dependencyRequestSeconds is the shared Tier 1 platform_dependency_request_seconds
+	// registered via gincommon.NewSharedHistogramVec. During the backward-compat migration
+	// period it co-exists with catalogRequestSeconds and rolesCatalogRequestSeconds; both
+	// service-specific histograms and this shared one are observed on every catalog call.
+	// Labels: dependency (catalog-departments | catalog-roles), operation, outcome.
+	dependencyRequestSeconds *gincommon.HistogramVec
+
 	// Enterprise Platform Observability Standard — Tier 3 latency histograms.
 	// Counters alone (writes_total, resolution_calls_total) do not expose
 	// latency distribution. These histograms fill that gap so alert rules can
@@ -187,6 +195,16 @@ const (
 	// CacheKeyRoles is the label for the gm:roles:{tenant} cache region
 	// introduced in ADR-0009 (Option C — dynamic tenant-level roles).
 	CacheKeyRoles = "gm:roles"
+)
+
+// Dependency and operation label values for platform_dependency_request_seconds
+// (Tier 1, proposed, co-registered via gincommon.NewSharedHistogramVec). These
+// mirror the catalog clients' calls and are the values used in alert selectors.
+const (
+	DependencyCatalogDepartments = "catalog-departments"
+	DependencyCatalogRoles       = "catalog-roles"
+	OperationGetDepartments      = "get_departments"
+	OperationGetRoles            = "get_roles"
 )
 
 // metricPrefix is the Tier 3 prefix gincommon derives from Domain and
@@ -301,6 +319,15 @@ func newMetrics(reg gincommon.Registerer) (*Metrics, error) {
 		[]float64{.005, .01, .025, .05, .1, .2, .5, 1},
 		"result")
 
+	if err != nil {
+		return nil, err
+	}
+
+	// Tier 1 shared metric: platform_dependency_request_seconds (registry status: proposed).
+	// Co-registered via NewSharedHistogramVec so this service's catalog API calls appear
+	// alongside other services' dependency observations in cross-domain aggregations.
+	// Emitted in parallel with the two Tier 3 catalog histograms (migration Phase 1).
+	m.dependencyRequestSeconds, err = gincommon.NewSharedHistogramVec(reg, "platform_dependency_request_seconds")
 	if err != nil {
 		return nil, err
 	}
@@ -502,8 +529,9 @@ func (m *Metrics) RecordRolesInvalidation(result string) {
 }
 
 // RecordRolesCatalogRequest observes one CAT-I3 /api/v1/internal/roles HTTP
-// call in iam_group_mapping_roles_catalog_request_seconds{outcome} (ADR-0009).
-// outcome is "success" or "error".
+// call in iam_group_mapping_roles_catalog_request_seconds{outcome} (ADR-0009)
+// and, in parallel, in platform_dependency_request_seconds{dependency=
+// catalog-roles, operation=get_roles, outcome} (migration Phase 1).
 func (m *Metrics) RecordRolesCatalogRequest(durationSecs float64, success bool) {
 	if m == nil || m.rolesCatalogRequestSeconds == nil {
 		return
@@ -513,6 +541,9 @@ func (m *Metrics) RecordRolesCatalogRequest(durationSecs float64, success bool) 
 		outcome = "success"
 	}
 	m.rolesCatalogRequestSeconds.WithLabelValues(outcome).Observe(durationSecs)
+	if m.dependencyRequestSeconds != nil {
+		m.dependencyRequestSeconds.WithLabelValues(DependencyCatalogRoles, OperationGetRoles, outcome).Observe(durationSecs)
+	}
 }
 
 // RecordCacheInvalidationFailure increments
@@ -593,8 +624,11 @@ func setVec(g *gincommon.GaugeVec, v float64, labelValues ...string) {
 }
 
 // RecordCatalogRequest observes one CAT-I1 fetchDepartments HTTP call in
-// iam_group_mapping_catalog_request_seconds{outcome}. outcome is "success"
-// or "error". Implements port.MetricsRecorder.
+// iam_group_mapping_catalog_request_seconds{outcome} and, in parallel, in the
+// shared platform_dependency_request_seconds{dependency=catalog-departments,
+// operation=get_departments, outcome} (migration Phase 1; both emitted until
+// governance ratifies the platform metric and dashboards/alerts are migrated).
+// Implements port.MetricsRecorder.
 func (m *Metrics) RecordCatalogRequest(durationSecs float64, success bool) {
 	if m == nil || m.catalogRequestSeconds == nil {
 		return
@@ -604,6 +638,9 @@ func (m *Metrics) RecordCatalogRequest(durationSecs float64, success bool) {
 		outcome = "success"
 	}
 	m.catalogRequestSeconds.WithLabelValues(outcome).Observe(durationSecs)
+	if m.dependencyRequestSeconds != nil {
+		m.dependencyRequestSeconds.WithLabelValues(DependencyCatalogDepartments, OperationGetDepartments, outcome).Observe(durationSecs)
+	}
 }
 
 // MetricsHandler serves gincommon's registry (gincommon.MetricsRegisterer):

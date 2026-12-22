@@ -29,18 +29,22 @@ None adopted. The `iam` domain registry lists the metrics below; this service em
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `iam_group_mapping_writes_total` | counter | `mapping_type`, `result`<br>`mapping_type` ∈ `dept_role`, `dept`, `tenant_role`<br>`result` ∈ `success`, `rejected`, `canceled`, `error` | Reconcile writes (GM-2/GM-4/GM-5) by mapping type and result. |
+| `iam_group_mapping_writes_total` | counter | `mapping_type`, `result`<br>`mapping_type` ∈ `dept_role`, `dept`, `tenant_role`<br>`result` ∈ `success`, `rejected`, `canceled`, `error` | GM-2/GM-4/GM-5 reconcile writes by mapping type and result. result="rejected" covers 4xx outcomes (validation, role_assignment_forbidden, mapping_conflict, department_not_in_catalog) — the caller's error, excluded from the write-path error-rate SLO denominator. |
+| `iam_group_mapping_write_duration_seconds` | histogram | `mapping_type`, `result`<br>`mapping_type` ∈ `dept_role`, `dept`, `tenant_role`<br>`result` ∈ `success`, `rejected`, `canceled`, `error` | GM-2/GM-4/GM-5 reconcile write end-to-end latency (write-slot queue time + advisory-lock wait inside withTenantTx + DB write), by mapping type and result. Measured from before acquireWrite to after the repository returns, so it captures slot contention under load. Buckets: .025 .05 .1 .25 .5 1 2.5 5 (seconds). Feeds p99 write-latency alerts and SLO-4. Source: `internal/core/service/group_mapping_service.go (ReplaceDeptRoleMappings, ReplaceDeptMappings, ReplaceTenantRoleMappings)`. |
 | `iam_group_mapping_resolution_calls_total` | counter | `result`<br>`result` ∈ `success`, `canceled`, `error` | GM-I1 JIT group-resolution calls by result. |
-| `iam_group_mapping_tenant_offboarding_cascade_total` | counter | `result`<br>`result` ∈ `success`, `error` | TenantMembershipsPurged cascades by result. Pre-initialized at 0. |
-| `iam_group_mapping_cache_requests_total` | counter | `key`, `result`<br>`key` ∈ `gm:departments`, `gm:mappings`<br>`result` ∈ `hit`, `miss` | Cache lookups by region and result. |
-| `iam_group_mapping_cache_hit_ratio` | gauge | `key`<br>`key` ∈ `gm:departments`, `gm:mappings` | Hit ratio since process start, by cache region. |
-| `iam_group_mapping_cache_invalidation_failures_total` | counter | - | Post-commit gm:mappings invalidations that failed after retry. |
-| `iam_group_mapping_unknown_event_acknowledged_total` | counter | `consumer`, `event_type`<br>`consumer` ∈ `offboarding_consumer`, `catalog_consumer` | Events acked with no wired handler. event_type is capped at 20 values plus "other". |
+| `iam_group_mapping_resolution_duration_seconds` | histogram | `result`<br>`result` ∈ `success`, `canceled`, `error` | GM-I1 live Postgres group-resolution latency (all three mapping tables in one transaction), by result. Buckets: .005 .01 .025 .05 .1 .2 .5 1 (seconds). SLO target: p99 ≤ 50 ms, p99.9 ≤ 200 ms. Source: `internal/core/service/group_mapping_service.go (ResolveGroups)`. |
+| `iam_group_mapping_tenant_offboarding_cascade_total` | counter | `result`<br>`result` ∈ `success`, `error` | TenantMembershipsPurged cascades by result. Pre-initialized at 0 so GroupMappingOffboardingCascadeFailing fires on the first sustained error. |
+| `iam_group_mapping_cache_requests_total` | counter | `key`, `result`<br>`key` ∈ `gm:departments`, `gm:mappings`, `gm:roles`<br>`result` ∈ `hit`, `miss` | Cache lookups by region (gm:departments for GM-4 department validation, gm:mappings for GM-1/GM-3/GM-6 admin reads, gm:roles for GM-5 role validation — ADR-0009) and result. |
+| `iam_group_mapping_cache_hit_ratio` | gauge | `key`<br>`key` ∈ `gm:departments`, `gm:mappings`, `gm:roles` | Hit ratio since process start, by cache region. gm:roles added ADR-0009. |
+| `iam_group_mapping_cache_invalidation_failures_total` | counter | - | Post-commit gm:mappings invalidations that failed after retry — admin reads for that tenant may be stale for up to the 120 s TTL. |
+| `iam_group_mapping_unknown_event_acknowledged_total` | counter | `consumer`, `event_type`<br>`consumer` ∈ `offboarding_consumer`, `catalog_consumer`, `roles_consumer` | Events acked with no wired handler, by consumer and event_type (capped at 20 values + "other" to bound cardinality). roles_consumer added in ADR-0009. |
+| `iam_group_mapping_catalog_invalidations_total` | counter | `result`<br>`result` ∈ `success`, `error` | gm:departments cache invalidations triggered by DepartmentCatalogChanged events from catalog-groupmap-q, by result. Pre-initialized at 0 so GroupMappingCatalogInvalidationFailing fires on the first sustained error. Source: `internal/adapter/inbound/consumer/catalog_consumer.go (CatalogConsumer.Handle)`. |
+| `iam_group_mapping_roles_invalidations_total` | counter | `result`<br>`result` ∈ `success`, `error` | gm:roles cache invalidations triggered by RoleCatalogChanged events from catalog-groupmap-roles-q, by result. ADR-0009 (Option C — dynamic roles). Source: `internal/adapter/inbound/consumer/roles_consumer.go (RolesConsumer.Handle)`. |
+| `iam_group_mapping_dead_lettered_messages_total` | counter | `queue`, `event_type`, `reason`<br>`queue` ∈ `tenant-lifecycle-groupmap-q`, `catalog-groupmap-roles-q`<br>`reason` ∈ `retries_exhausted`, `malformed_envelope`, `payload_mismatch`, `stale_purge`, `schema_violation` | Messages on their way to the DLQ, under this service's reason. retries_exhausted = 5th and last delivery (platform-events then forwards as platform_dlq_messages_total{reason=max_receive_count}). Other reasons are permanent rejects forwarded on first delivery (platform counts them as reason=explicit only). Pre-initialized at 0 for TenantMembershipsPurged. Source: `internal/adapter/inbound/consumer (DeadLetterHandler, routeRejectsToDLQ)`. |
+| `iam_group_mapping_catalog_request_seconds` | histogram | `outcome`<br>`outcome` ∈ `success`, `error` | Per-call latency for CAT-I1 GET /api/v1/internal/departments, by outcome. Feeds the p99 latency alert for the Catalog Service dependency (GM-GAP-005). Source: `internal/adapter/outbound/catalogclient/client.go (fetchDepartments)`. |
+| `iam_group_mapping_roles_catalog_request_seconds` | histogram | `outcome`<br>`outcome` ∈ `success`, `error` | Per-call latency for CAT-I3 GET /api/v1/internal/roles, by outcome. ADR-0009. Feeds latency alerting for the Catalog roles dependency. Source: `internal/adapter/outbound/catalogclient/roles_client.go (fetchFromCatalog)`. |
 | `iam_group_mapping_db_up` | gauge | - | 1 if the last real Postgres readiness ping succeeded, else 0. |
-| `iam_group_mapping_request_timeouts_total` | counter | `route` | Requests this service's handlers answered 503 request_timeout (the 15s request deadline or a statement timeout expired), by gin route template. Pre-initialized at 0 for every /api and /internal route. gincommon's platform_http_request_timeouts_total counts only timeouts no handler answered, which these handlers never leave; GroupMappingRequestTimeouts reads both. Source: `internal/adapter/inbound/http (respondDomainError)`. |
-| `iam_group_mapping_catalog_invalidations_total` | counter | `result`<br>`result` ∈ `success`, `error` | gm:departments cache invalidations triggered by DepartmentCatalogChanged events from catalog-groupmap-q, by result. Pre-initialized at 0 so GroupMappingCatalogInvalidationFailing fires on the first sustained error without needing a prior success sample. Source: `internal/adapter/inbound/consumer/catalog_consumer.go (CatalogConsumer.Handle)`. |
-| `iam_group_mapping_catalog_request_seconds` | histogram | `outcome`<br>`outcome` ∈ `success`, `error` | Per-call latency for CAT-I1 GET /api/v1/internal/departments, by outcome (success, error). Feeds the p99 latency alert for the Catalog Service dependency (GM-GAP-005). Source: `internal/adapter/outbound/catalogclient/client.go (fetchDepartments)`. |
-| `iam_group_mapping_dead_lettered_messages_total` | counter | `queue`, `event_type`, `reason`<br>`queue` ∈ `tenant-lifecycle-groupmap-q`<br>`reason` ∈ `retries_exhausted`, `malformed_envelope`, `payload_mismatch`, `stale_purge`, `schema_violation` | Messages on their way to the DLQ, under this service's reason. retries_exhausted is the 5th and last delivery (DeadLetterHandler), which platform-events then forwards (platform_dlq_messages_total{ reason="max_receive_count"}). The other reasons are permanent rejects the consumer forwarded to the DLQ on first delivery through platform-events' DLQPublisher, which platform-events counts only as reason="explicit". The alerts read this metric because only it carries the service's reason. Pre-initialized at 0 for TenantMembershipsPurged; event_type is capped at 20 values plus "other". Source: `internal/adapter/inbound/consumer (DeadLetterHandler, routeRejectsToDLQ)`. |
+| `iam_group_mapping_request_timeouts_total` | counter | `route` | Requests this service's handlers answered 503 request_timeout (the 15 s request deadline or a Postgres statement timeout expired), by gin route template. Pre-initialized at 0 for every /api and /internal route. Source: `internal/adapter/inbound/http (respondDomainError)`. |
 
 ## Library metrics
 
@@ -58,6 +62,7 @@ Emitted by the shared libraries on this service's `/metrics` under the same iden
 | `platform_http_panics_total` | platform-gincommon | counter | proposed | `method`, `route` |
 | `platform_http_rate_limited_requests_total` | platform-gincommon | counter | proposed | `method`, `route` |
 | `platform_unclassified_errors_total` | platform-gincommon | counter | canonical | `transport` |
+| `platform_dependency_request_seconds` | platform-gincommon | histogram | proposed | `dependency`, `operation`, `outcome`<br>`outcome` ∈ `success`, `error` |
 | `platform_messages_received_total` | platform-events | counter | canonical | `queue` |
 | `platform_messages_processed_total` | platform-events | counter | canonical | `queue`, `event_type` |
 | `platform_messages_failed_total` | platform-events | counter | canonical | `queue`, `event_type`, `reason`<br>`reason` ∈ `malformed`, `decode_error`, `handler_error`, `handler_panic`, `dead_letter_error` |
@@ -70,7 +75,6 @@ Emitted by the shared libraries on this service's `/metrics` under the same iden
 | `platform_queue_depth` | platform-events | gauge | proposed | `queue` |
 | `platform_dlq_depth` | platform-events | gauge | proposed | `queue` |
 | `platform_event_propagation_seconds` | platform-events | histogram | proposed | `queue`, `event_type` |
-| `platform_dependency_request_seconds` | platform-events | histogram | proposed | `dependency`, `operation`, `outcome`<br>`outcome` ∈ `success`, `error` |
 | `platform_telemetry_label_overflow_total` | platform-events | counter | proposed | `label` |
 | `platform_outbox_errors_total` | platform-events | counter | proposed | `operation` |
 | `platform_outbox_dead_letter_operations_total` | platform-events | counter | proposed | `operation` |
@@ -122,6 +126,7 @@ Emitted by the shared libraries on this service's `/metrics` under the same iden
 | [`GroupMappingCacheHitRatioLow`](runbooks.md#groupmappingcachehitratiolow) | alert | `group_mapping_cache` | warning | - |
 | [`GroupMappingCacheInvalidationFailures`](runbooks.md#groupmappingcacheinvalidationfailures) | alert | `group_mapping_cache` | warning | - |
 | [`GroupMappingCatalogInvalidationFailing`](runbooks.md#groupmappingcataloginvalidationfailing) | alert | `group_mapping_cache` | warning | - |
+| [`GroupMappingRolesInvalidationFailing`](runbooks.md#groupmappingrolesinvalidationfailing) | alert | `group_mapping_cache` | warning | - |
 | [`GroupMappingOffboardingCascadeFailing`](runbooks.md#groupmappingoffboardingcascadefailing) | alert | `group_mapping_offboarding` | page | - |
 | [`GroupMappingSQSReceiveErrors`](runbooks.md#groupmappingsqsreceiveerrors) | alert | `group_mapping_offboarding` | warning | proposed |
 | [`GroupMappingSQSDeleteErrors`](runbooks.md#groupmappingsqsdeleteerrors) | alert | `group_mapping_offboarding` | warning | proposed |
@@ -143,6 +148,8 @@ Emitted by the shared libraries on this service's `/metrics` under the same iden
 | [`GroupMappingDBQueryLatencyHigh`](runbooks.md#groupmappingdbquerylatencyhigh) | alert | `group_mapping_postgres` | warning | proposed |
 | [`GroupMappingDBRetriesExhausted`](runbooks.md#groupmappingdbretriesexhausted) | alert | `group_mapping_postgres` | warning | proposed |
 | [`GroupMappingDBSlowQueriesSustained`](runbooks.md#groupmappingdbslowqueriessustained) | alert | `group_mapping_postgres` | ticket | proposed |
+| [`GroupMappingWriteLatencyHigh`](runbooks.md#groupmappingwritelatencyhigh) | alert | `group_mapping_latency` | warning | - |
+| [`GroupMappingResolutionLatencyHigh`](runbooks.md#groupmappingresolutionlatencyhigh) | alert | `group_mapping_latency` | warning | - |
 | `iam_group_mapping:gm_i1_latency_sli:ratio_rate_5m` | recording | `group-mapping-jit-config.slo.records` | - | - |
 | `iam_group_mapping:gm_i1_latency_sli:ratio_rate_30m` | recording | `group-mapping-jit-config.slo.records` | - | - |
 | `iam_group_mapping:gm_i1_latency_sli:ratio_rate_1h` | recording | `group-mapping-jit-config.slo.records` | - | - |
@@ -208,4 +215,4 @@ Labels of the shared metrics above, from the registry mirror.
 
 ## Prohibited labels
 
-Registry: `user_id`, `email`, `tenant_id`, `request_id`, `event_id`, `session_id`. This service adds: `actor_id`, `group_name`, `group_key`, `department_id`, `trace_id`, `span_id`.
+Registry: `user_id`, `email`, `tenant_id`, `request_id`, `event_id`, `session_id`. This service adds: `actor_id`, `group_name`, `group_key`, `department_id`, `trace_id`, `span_id`, `role_id`.
