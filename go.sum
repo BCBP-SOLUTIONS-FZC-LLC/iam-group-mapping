@@ -38,8 +38,8 @@ github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit v0.1.3 h1:HbM/oB8VQY6tXX1IRBPy+
 github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit v0.1.3/go.mod h1:dZcI0BxB6xW2rhh9S6izL+3gy4jM/jh2mueCxKlhctA=
 github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/cmd/audittypecheck v0.1.3 h1:o62tp0Jheq08D0BTVSo3mQ7GiAE2cLJn+wA8MDLdNW4=
 github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/cmd/audittypecheck v0.1.3/go.mod h1:2ROUWcnLLbzsB7bUaeXmq8UYOEJR5oAhEmWaM65jrp0=
-github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2 v2.5.0 h1:TB4/xRhWn7p8UAiOnuVxjHmzZVr9HNV4xe7OCZz/BKA=
-github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2 v2.5.0/go.mod h1:n32vVsD54pac5ByDBTmV6gxKd49MDPbtzLrZAiXs+Ps=
+github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2 v2.6.0 h1:bu81ns9ausvnN4ki+UZr4h0jqeilY1Xhv8UjCPzrbCc=
+github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2 v2.6.0/go.mod h1:n32vVsD54pac5ByDBTmV6gxKd49MDPbtzLrZAiXs+Ps=
 github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2 v2.12.0 h1:3OkT//ydMJ3BnjvTkjTGzFbczinikv8lwKSydofbMn0=
 github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2 v2.12.0/go.mod h1:MrgVWFtdHpVpfiKd/SG+jhrWskhZDkkeM9uH+NbltJc=
 github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2 v2.2.1 h1:wOJYqYxT9SOEKH/CaDUc/2TyzjcurI0KcaPBfBquiPU=
