@@ -41,9 +41,20 @@ matching `## [X.Y.Z]` section before a version tag can be released.
 
 - **Go 1.27.5**, **golang:1.27.5-bookworm** builder image, all platform libraries updated to latest:
   - `platform-audit` v0.1.2 → v0.1.3
-  - `platform-events/v2` v2.4.0 → v2.5.0
+  - `platform-events/v2` v2.4.0 → v2.6.0
   - `platform-gincommon/v2` v2.9.0 → v2.12.0
   - `platform-pgcommon/v2` v2.2.0 → v2.2.1
+
+### Fixed (2026-12-22 — ADR-0009 production-readiness)
+
+- **perf(validateRoles):** GM-5 write path now issues exactly one `GetRoles` call and builds a local `roleID→name` map for enrichment. Previously a cache miss under a Valkey write failure could issue N+2 serial HTTP requests to CAT-I3 (one per desired mapping + `ValidateRoles` + `lookupOwnerRoleID`). The fix reduces GM-5 to O(1) catalog calls regardless of the desired set size.
+- **fix(iam):** `deploy/iam/policy.json` now grants `sqs:ReceiveMessage`, `sqs:DeleteMessage`, and `sqs:ChangeMessageVisibility` for `catalog-groupmap-q` (`ConsumeCatalogDepartmentsQueue`) and `catalog-groupmap-roles-q` (`ConsumeCatalogRolesQueue`). Without these grants the optional consumers fail with `AccessDenied` at first poll even when the queue URL is set.
+- **fix(alerts):** New `GroupMappingRolesInvalidationFailing` alert mirrors `GroupMappingCatalogInvalidationFailing` — fires when >50 % of `gm:roles` invalidations fail over 15 minutes. Without it, a Valkey outage affecting the roles consumer produces no operational signal. Runbook section added for this alert plus the previously-unlinked `GroupMappingWriteLatencyHigh` and `GroupMappingResolutionLatencyHigh` runbook anchors.
+- **fix(helm):** `CATALOG_SQS_QUEUE_URL`, `CATALOG_ROLES_SQS_QUEUE_URL`, and their `_VISIBILITY_TIMEOUT` variants added to `values.yaml` (documented defaults) and `values-production.yaml` (empty placeholders with inline IRSA requirement comment).
+
+### Changed (2026-12-22 — platform-events v2.6.0)
+
+- **`platform-events/v2` v2.5.0 → v2.6.0** — syncs `platform_dependency_request_seconds` help text with platform-audit v0.1.3. No API, schema, or behaviour change to this service.
 
 ### Changed (2026-11-18 — platform-audit v0.1.2)
 

@@ -9,24 +9,25 @@ import (
 )
 
 // putTenantRoleMappings implements GM-5: full-replacement reconcile.
-// role_code == "member" is rejected with 400 INVALID_ROLE.
+// ADR-0009: request body carries role_id (UUID from Catalog) instead of role_code enum.
+// The member role UUID is always rejected with INVALID_ROLE.
 //
 // @Summary      Replace tenant-role mappings
-// @Description  Full-replacement reconcile, atomic and idempotent. role_code must not be "member" — every tenant member already holds it implicitly, so assigning it via a group mapping is rejected with INVALID_ROLE.
+// @Description  Full-replacement reconcile, atomic and idempotent. ADR-0009: each mapping carries role_id (UUID from the Catalog roles feed, GET /api/v1/internal/roles) instead of a fixed role_code enum. The member role UUID is rejected (INVALID_ROLE, 400). A non-owner adding, changing, or removing a tenant_owner mapping is rejected (ROLE_ASSIGNMENT_FORBIDDEN, 403). A catalog outage during role validation returns 503 CATALOG_SERVICE_UNAVAILABLE.
 // @Tags         tenant-roles
 // @Security     BearerAuth
 // @Accept       json
 // @Produce      json
 // @Param        id    path      string                         true  "Tenant ID (UUID)"
-// @Param        body  body      TenantRoleMappingListRequest  true  "Complete desired set of tenant-role mappings"
+// @Param        body  body      TenantRoleMappingListRequest  true  "Complete desired set of tenant-role mappings (role_id UUIDs from Catalog)"
 // @Success      200  {object}  TenantRoleMappingListResponse
-// @Failure      400  {object}  ProblemResponse  "INVALID_ROLE (role_code=member), VALIDATION_FAILED (malformed/empty body or missing field) or INVALID_REQUEST"
+// @Failure      400  {object}  ProblemResponse  "INVALID_ROLE (role_id resolves to member role), VALIDATION_FAILED (malformed/empty body or missing field) or INVALID_REQUEST (unknown or inactive role_id)"
 // @Failure      413  {object}  ProblemResponse  "PAYLOAD_TOO_LARGE — request body over 1 MiB"
 // @Failure      401  {object}  ProblemResponse
 // @Failure      403  {object}  ProblemResponse  "FORBIDDEN (caller lacks tenant_admin/tenant_owner, or another tenant) or ROLE_ASSIGNMENT_FORBIDDEN (a non-owner added, changed, or removed a tenant_owner mapping)"
 // @Failure      415  {object}  ProblemResponse  "UNSUPPORTED_MEDIA_TYPE — Content-Type must be application/json"
 // @Failure      500  {object}  ProblemResponse
-// @Failure      503  {object}  ProblemResponse  "DB_UNAVAILABLE — Postgres connectivity/resource failure"
+// @Failure      503  {object}  ProblemResponse  "DB_UNAVAILABLE — Postgres connectivity/resource failure, or CATALOG_SERVICE_UNAVAILABLE — Catalog unreachable and gm:roles cache cold"
 // @Failure      409  {object}  ProblemResponse  "MAPPING_CONFLICT — a concurrent write to this tenant's mappings is in progress; retry"
 // @Router       /api/v1/tenants/{id}/group-mappings/tenant-roles [put]
 func (h *handlers) putTenantRoleMappings(c *gin.Context) {
@@ -70,7 +71,7 @@ func (h *handlers) putTenantRoleMappings(c *gin.Context) {
 // getTenantRoleMappings implements GM-6.
 //
 // @Summary      List tenant-role mappings
-// @Description  Returns every group→tenant_role mapping configured for the tenant. Never returns null.
+// @Description  Returns every group→role_id mapping configured for the tenant. ADR-0009: each item carries role_id (UUID), role_name, and role_display_name resolved from the Catalog roles feed. Never returns null.
 // @Tags         tenant-roles
 // @Security     BearerAuth
 // @Produce      json

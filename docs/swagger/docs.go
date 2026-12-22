@@ -363,7 +363,7 @@ const docTemplate = `{
         },
         "/api/v1/tenants/{id}/group-mappings/tenant-roles": {
             "get": {
-                "description": "Returns every group→tenant_role mapping configured for the tenant. Never returns null.",
+                "description": "Returns every group→role_id mapping configured for the tenant. ADR-0009: each item carries role_id (UUID), role_name, and role_display_name resolved from the Catalog roles feed. Never returns null.",
                 "produces": [
                     "application/json"
                 ],
@@ -425,7 +425,7 @@ const docTemplate = `{
                 ]
             },
             "put": {
-                "description": "Full-replacement reconcile, atomic and idempotent. role_code must not be \"member\" — every tenant member already holds it implicitly, so assigning it via a group mapping is rejected with INVALID_ROLE.",
+                "description": "Full-replacement reconcile, atomic and idempotent. ADR-0009: each mapping carries role_id (UUID from the Catalog roles feed, GET /api/v1/internal/roles) instead of a fixed role_code enum. The member role UUID is rejected (INVALID_ROLE, 400). A non-owner adding, changing, or removing a tenant_owner mapping is rejected (ROLE_ASSIGNMENT_FORBIDDEN, 403). A catalog outage during role validation returns 503 CATALOG_SERVICE_UNAVAILABLE.",
                 "consumes": [
                     "application/json"
                 ],
@@ -445,7 +445,7 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "Complete desired set of tenant-role mappings",
+                        "description": "Complete desired set of tenant-role mappings (role_id UUIDs from Catalog)",
                         "name": "body",
                         "in": "body",
                         "required": true,
@@ -462,7 +462,7 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "INVALID_ROLE (role_code=member), VALIDATION_FAILED (malformed/empty body or missing field) or INVALID_REQUEST",
+                        "description": "INVALID_ROLE (role_id resolves to member role), VALIDATION_FAILED (malformed/empty body or missing field) or INVALID_REQUEST (unknown or inactive role_id)",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -504,7 +504,7 @@ const docTemplate = `{
                         }
                     },
                     "503": {
-                        "description": "DB_UNAVAILABLE — Postgres connectivity/resource failure",
+                        "description": "DB_UNAVAILABLE — Postgres connectivity/resource failure, or CATALOG_SERVICE_UNAVAILABLE — Catalog unreachable and gm:roles cache cold",
                         "schema": {
                             "$ref": "#/definitions/http.ProblemResponse"
                         }
@@ -902,7 +902,13 @@ const docTemplate = `{
                 "record_version": {
                     "type": "integer"
                 },
-                "role_code": {
+                "role_display_name": {
+                    "type": "string"
+                },
+                "role_id": {
+                    "type": "string"
+                },
+                "role_name": {
                     "type": "string"
                 },
                 "tenant_id": {
@@ -917,13 +923,13 @@ const docTemplate = `{
             "type": "object",
             "required": [
                 "keycloak_group_name",
-                "role_code"
+                "role_id"
             ],
             "properties": {
                 "keycloak_group_name": {
                     "type": "string"
                 },
-                "role_code": {
+                "role_id": {
                     "type": "string"
                 }
             }
