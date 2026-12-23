@@ -55,7 +55,9 @@ func TestRLS_RepositoryPath_IsolatesTenants(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read tenant B: %v", err)
 	}
-	if len(got) != 1 || got[0].TenantID != tenantB || got[0].RoleName != domain.TenantAdminRoleName {
+	// RoleName is never stored in the DB (ADR-0009: only role_id is persisted);
+	// compare by RoleID instead.
+	if len(got) != 1 || got[0].TenantID != tenantB || got[0].RoleID != uuid.MustParse("00000001-0000-0000-0000-000000000002") {
 		t.Fatalf("tenant B saw %+v", got)
 	}
 

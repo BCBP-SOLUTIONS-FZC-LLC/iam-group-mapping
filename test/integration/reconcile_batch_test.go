@@ -172,7 +172,8 @@ func TestReplaceTenantRoles_ConcurrentAdminAndOwner(t *testing.T) {
 			t.Fatalf("read back: %v", err)
 		}
 		for _, m := range got {
-			if m.RoleName != domain.TenantOwnerRoleName {
+			// RoleName is not stored in DB (ADR-0009); compare by RoleID.
+			if m.RoleID != uuid.MustParse("00000001-0000-0000-0000-000000000001") {
 				t.Fatalf("iteration %d: a non-owner changed an owner mapping: %+v", i, got)
 			}
 		}
