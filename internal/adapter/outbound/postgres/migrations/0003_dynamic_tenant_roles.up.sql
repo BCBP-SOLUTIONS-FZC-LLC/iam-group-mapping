@@ -29,12 +29,19 @@
 -- must remain NOSUPERUSER NOBYPASSRLS as enforced by 0001_init; this
 -- migration adds no new privileges.
 
--- Step 1: Add role_id column (nullable until backfill completes).
--- The column is nullable here so the migration is non-blocking on a live
--- table: existing rows keep role_code and get role_id populated by the
--- backfill step before NOT NULL is enforced.
+-- Step 1: Add role_id column (nullable until backfill completes) and make
+-- role_code nullable so the new binary can INSERT rows that only carry role_id.
+-- The new binary never writes role_code; existing rows keep their role_code
+-- value unchanged. The chk_gtrm_no_member CHECK still passes for new NULLs
+-- because NULL <> 'member' evaluates to NULL in SQL, which CHECK treats as
+-- satisfied.
 ALTER TABLE group_tenant_role_mappings
     ADD COLUMN IF NOT EXISTS role_id uuid;
+
+-- Drop NOT NULL on role_code so INSERTs from the new binary succeed without it.
+-- (The column is kept for the backfill window; migration 0004 drops it entirely.)
+ALTER TABLE group_tenant_role_mappings
+    ALTER COLUMN role_code DROP NOT NULL;
 
 -- Step 2: Index for GM-I1 group-resolution lookups by role_id and for
 -- GM-6 reads that filter by role.

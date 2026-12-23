@@ -148,8 +148,8 @@ Emitted by the shared libraries on this service's `/metrics` under the same iden
 | [`GroupMappingDBQueryLatencyHigh`](runbooks.md#groupmappingdbquerylatencyhigh) | alert | `group_mapping_postgres` | warning | proposed |
 | [`GroupMappingDBRetriesExhausted`](runbooks.md#groupmappingdbretriesexhausted) | alert | `group_mapping_postgres` | warning | proposed |
 | [`GroupMappingDBSlowQueriesSustained`](runbooks.md#groupmappingdbslowqueriessustained) | alert | `group_mapping_postgres` | ticket | proposed |
-| [`GroupMappingWriteLatencyHigh`](runbooks.md#groupmappingwritelatencyhigh) | alert | `group_mapping_latency` | warning | - |
-| [`GroupMappingResolutionLatencyHigh`](runbooks.md#groupmappingresolutionlatencyhigh) | alert | `group_mapping_latency` | warning | - |
+| [`GroupMappingWriteLatencyHigh`](runbooks.md#groupmappingwritelatencyhigh) | alert | `group_mapping_service_latency` | warning | - |
+| [`GroupMappingResolutionLatencyHigh`](runbooks.md#groupmappingresolutionlatencyhigh) | alert | `group_mapping_service_latency` | warning | - |
 | `iam_group_mapping:gm_i1_latency_sli:ratio_rate_5m` | recording | `group-mapping-jit-config.slo.records` | - | - |
 | `iam_group_mapping:gm_i1_latency_sli:ratio_rate_30m` | recording | `group-mapping-jit-config.slo.records` | - | - |
 | `iam_group_mapping:gm_i1_latency_sli:ratio_rate_1h` | recording | `group-mapping-jit-config.slo.records` | - | - |

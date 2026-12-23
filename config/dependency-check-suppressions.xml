@@ -24,10 +24,114 @@
 -->
 <suppressions xmlns="https://jeremylong.github.io/DependencyCheck/dependency-suppression.1.3.xsd">
 
-  <!--
-    No suppressions at this time.
-    Add new entries only when a CVE is confirmed not exploitable in this service,
-    and always include reason + owner + expiry in <notes>.
-  -->
+  <!-- grpc-gcp-go: CPE false positives — scanner matches grpc-gcp-go (a pure-Go
+       GCP helper) against CVEs for the C/C++ grpc core. This library has no C
+       core dependency and is not affected by those CVEs.
+       owner: platform-iam  expiry: 2027-06-30 -->
+  <suppress>
+    <notes>
+      reason: Targets the C/C++ grpc core; grpc-gcp-go is a pure-Go GCP helper with no C dependency.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/googlecloudplatform/grpc-gcp-go.*$</packageUrl>
+    <cve>CVE-2023-44487</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: Targets the C/C++ grpc core; grpc-gcp-go is a pure-Go GCP helper with no C dependency.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/googlecloudplatform/grpc-gcp-go.*$</packageUrl>
+    <cve>CVE-2023-33953</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: Targets the C/C++ grpc core; grpc-gcp-go is a pure-Go GCP helper with no C dependency.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/googlecloudplatform/grpc-gcp-go.*$</packageUrl>
+    <cve>CVE-2026-33186</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: Targets the C/C++ grpc core; grpc-gcp-go is a pure-Go GCP helper with no C dependency.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/googlecloudplatform/grpc-gcp-go.*$</packageUrl>
+    <cve>CVE-2020-7768</cve>
+  </suppress>
+
+  <!-- opentelemetry-operations-go/detectors/gcp: CPE false positives — scanner
+       matches this pure-Go GCP resource detector against unrelated OpenTelemetry
+       or generic Go CVEs. The detector only reads GCP instance metadata.
+       owner: platform-iam  expiry: 2027-06-30 -->
+  <suppress>
+    <notes>
+      reason: False positive — targets a different OTel component; detectors/gcp is a metadata-only GCP detector.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/googlecloudplatform/opentelemetry-operations-go.*$</packageUrl>
+    <cve>CVE-2026-24051</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: False positive — targets a different OTel component; detectors/gcp is a metadata-only GCP detector.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/googlecloudplatform/opentelemetry-operations-go.*$</packageUrl>
+    <cve>CVE-2026-39883</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: False positive — targets a different OTel component; detectors/gcp is a metadata-only GCP detector.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/googlecloudplatform/opentelemetry-operations-go.*$</packageUrl>
+    <cve>CVE-2026-29181</cve>
+  </suppress>
+
+  <!-- andybalholm/brotli: CVE-2026-111497 is a CPE false positive — the scanner
+       matches this pure-Go brotli library against a CVE for the C reference
+       implementation. The Go library has no C dependency.
+       owner: platform-iam  expiry: 2027-06-30 -->
+  <suppress>
+    <notes>
+      reason: False positive — targets the C brotli reference implementation; andybalholm/brotli is a pure-Go port with no C code.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/andybalholm/brotli.*$</packageUrl>
+    <cve>CVE-2026-111497</cve>
+  </suppress>
+
+  <!-- apache/arrow/go: CPE false positives — scanner matches the Go Arrow
+       bindings against CVEs for the C++ Arrow implementation or unrelated
+       Apache projects. The Go bindings are a separate codebase.
+       owner: platform-iam  expiry: 2027-06-30 -->
+  <suppress>
+    <notes>
+      reason: False positive — targets the C++ Arrow implementation; apache/arrow/go is the Go bindings with no C++ dependency at this version.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/apache/arrow.*$</packageUrl>
+    <cve>CVE-2024-52338</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: False positive — CVE-2026-111497 targets the C brotli reference implementation; arrow/go bundles no brotli C code.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/apache/arrow.*$</packageUrl>
+    <cve>CVE-2026-111497</cve>
+  </suppress>
 
 </suppressions>

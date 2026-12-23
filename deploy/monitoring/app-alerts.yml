@@ -855,7 +855,7 @@ groups:
   # resolution_duration_seconds added under the Enterprise Platform
   # Observability Standard implementation). These complement the HTTP-layer
   # SLO (SLO-1, platform_http_request_duration_seconds) with DB-side visibility.
-  - name: group_mapping_latency
+  - name: group_mapping_service_latency
     rules:
       - alert: GroupMappingWriteLatencyHigh
         # p99 reconcile write latency over all mapping types. Advisory-lock
