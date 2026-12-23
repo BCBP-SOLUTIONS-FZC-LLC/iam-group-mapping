@@ -96,12 +96,30 @@
   </suppress>
   <suppress>
     <notes>
+      reason: CVE-2015-5895 is a C SQLite vulnerability; mattn/go-sqlite3 is a tool-only dep not in the production binary.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/mattn/go-sqlite3@.*$</packageUrl>
+    <cve>CVE-2015-5895</cve>
+  </suppress>
+  <suppress>
+    <notes>
       reason: False positive — modernc.org/sqlite is a pure-Go SQLite reimplementation; C SQLite CVEs do not apply.
       owner: platform-iam
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/modernc\.org/sqlite@.*$</packageUrl>
     <cvssBelow>10.0</cvssBelow>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: CVE-2015-5895 targets the C SQLite library; modernc.org/sqlite is a pure-Go reimplementation with no C code.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/modernc\.org/sqlite@.*$</packageUrl>
+    <cve>CVE-2015-5895</cve>
   </suppress>
   <suppress>
     <notes>
@@ -160,6 +178,42 @@
     </notes>
     <packageUrl regex="true">^pkg:golang/github\.com/mozilla/tls-observatory@.*$</packageUrl>
     <cvssBelow>10.0</cvssBelow>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: CVE-2004-0757 is a Firefox/Gecko browser vulnerability; tls-observatory is a Go TLS analysis CLI with no browser code.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/mozilla/tls-observatory@.*$</packageUrl>
+    <cve>CVE-2004-0757</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: CVE-2004-0764 is a Firefox/Gecko browser vulnerability; tls-observatory is a Go TLS analysis CLI with no browser code.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/mozilla/tls-observatory@.*$</packageUrl>
+    <cve>CVE-2004-0764</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: CVE-2004-0648 is a Firefox/Gecko browser vulnerability; tls-observatory is a Go TLS analysis CLI with no browser code.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/mozilla/tls-observatory@.*$</packageUrl>
+    <cve>CVE-2004-0648</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: CVE-2007-1794 is a Firefox/Gecko browser vulnerability; tls-observatory is a Go TLS analysis CLI with no browser code.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/mozilla/tls-observatory@.*$</packageUrl>
+    <cve>CVE-2007-1794</cve>
   </suppress>
 
   <!-- neo4j/neo4j-go-driver: Go client driver. CVE-2021-34371 affects Neo4j
