@@ -52,7 +52,7 @@ func newTestDepsWithMetrics(t *testing.T, catalogActive ...uuid.UUID) *testDeps 
 		catalog:        newFakeCatalogClient(catalogActive...),
 	}
 	tracer := nooptrace.NewTracerProvider().Tracer("test")
-	d.svc = service.NewGroupMappingService(d.deptRoleRepo, d.tenantRoleRepo, d.deptRepo, fakeResolver{d.deptRoleRepo, d.tenantRoleRepo, d.deptRepo}, d.cache, d.catalog, testMetrics(t), testLogger(), tracer)
+	d.svc = service.NewGroupMappingService(d.deptRoleRepo, d.tenantRoleRepo, d.deptRepo, fakeResolver{d.deptRoleRepo, d.tenantRoleRepo, d.deptRepo}, d.cache, d.catalog, nil, testMetrics(t), testLogger(), tracer)
 	return d
 }
 
@@ -108,12 +108,34 @@ func TestReplaceDeptRoleMappings_RepositoryError(t *testing.T) {
 	}
 }
 
+// TestReplaceTenantRoleMappings_RejectsMemberRole verifies that when the
+// RolesCatalogClient reports a role as non-assignable (e.g. the member role),
+// the service returns ErrInvalidRole and never calls the repository.
+// ADR-0009: member-role rejection is now a service-layer concern driven by
+// the catalog, not a fixed enum check.
 func TestReplaceTenantRoleMappings_RejectsMemberRole(t *testing.T) {
-	d := newTestDepsWithMetrics(t)
-	tenantID := uuid.New()
+	memberID := uuid.MustParse("00000001-0000-0000-0000-000000000004")
+	// Configure a RolesCatalogClient that marks memberID as non-assignable.
+	rolesCatalog := newFakeRolesCatalogClient(domain.CatalogRole{
+		ID:       memberID,
+		Name:     domain.MemberRoleName,
+		IsActive: true,
+		// IsAssignable() returns false because Name == MemberRoleName.
+	})
 
+	d := &testDeps{
+		deptRoleRepo:   newFakeDeptRoleRepo(),
+		tenantRoleRepo: newFakeTenantRoleRepo(),
+		deptRepo:       newFakeDeptRepo(),
+		cache:          newFakeCache(),
+		catalog:        newFakeCatalogClient(),
+	}
+	tracer := nooptrace.NewTracerProvider().Tracer("test")
+	d.svc = service.NewGroupMappingService(d.deptRoleRepo, d.tenantRoleRepo, d.deptRepo, fakeResolver{d.deptRoleRepo, d.tenantRoleRepo, d.deptRepo}, d.cache, d.catalog, rolesCatalog, testMetrics(t), testLogger(), tracer)
+
+	tenantID := uuid.New()
 	_, err := d.svc.ReplaceTenantRoleMappings(context.Background(), tenantID, testOwner, []domain.GroupTenantRoleMapping{
-		{KeycloakGroupName: "everyone", RoleCode: domain.Member},
+		{KeycloakGroupName: "everyone", RoleID: memberID, RoleName: domain.MemberRoleName},
 	})
 	if !errors.Is(err, domain.ErrInvalidRole) {
 		t.Fatalf("expected ErrInvalidRole, got %v", err)
@@ -128,8 +150,8 @@ func TestReplaceTenantRoleMappings_AllowsNonMemberRoles(t *testing.T) {
 	tenantID := uuid.New()
 
 	result, err := d.svc.ReplaceTenantRoleMappings(context.Background(), tenantID, testOwner, []domain.GroupTenantRoleMapping{
-		{KeycloakGroupName: "tender-admins", RoleCode: domain.TenderAdmin},
-		{KeycloakGroupName: "owners", RoleCode: domain.TenantOwner},
+		{KeycloakGroupName: "tender-admins", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000003"), RoleName: domain.TenderAdminRoleName},
+		{KeycloakGroupName: "owners", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), RoleName: domain.TenantOwnerRoleName},
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -144,7 +166,7 @@ func TestReplaceTenantRoleMappings_RepositoryError(t *testing.T) {
 	d.tenantRoleRepo.replaceErr = errors.New("db unavailable")
 
 	_, err := d.svc.ReplaceTenantRoleMappings(context.Background(), uuid.New(), testOwner, []domain.GroupTenantRoleMapping{
-		{KeycloakGroupName: "owners", RoleCode: domain.TenantOwner},
+		{KeycloakGroupName: "owners", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), RoleName: domain.TenantOwnerRoleName},
 	})
 	if err == nil {
 		t.Fatal("expected the repository error to propagate")
@@ -358,7 +380,7 @@ func TestGetTenantRoleMappings_CacheReadErrorFallsBackToDatabase(t *testing.T) {
 	tenantID := uuid.New()
 	d.cache.getMappingsErr = errors.New("valkey unreachable")
 	d.tenantRoleRepo.byTenant[tenantID] = []domain.GroupTenantRoleMapping{
-		{KeycloakGroupName: "owners", RoleCode: domain.TenantOwner},
+		{KeycloakGroupName: "owners", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), RoleName: domain.TenantOwnerRoleName},
 	}
 
 	result, err := d.svc.GetTenantRoleMappings(context.Background(), tenantID)
@@ -455,7 +477,7 @@ func TestResolveGroups_CaseInsensitiveMatchAcrossAllThreeTables(t *testing.T) {
 		{KeycloakGroupName: "junior-engineers", RoleCode: domain.Preparator},
 	}
 	d.tenantRoleRepo.byTenant[tenantID] = []domain.GroupTenantRoleMapping{
-		{KeycloakGroupName: "tender-admins", RoleCode: domain.TenderAdmin},
+		{KeycloakGroupName: "tender-admins", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000003"), RoleName: domain.TenderAdminRoleName},
 	}
 	d.deptRepo.byTenant[tenantID] = []domain.GroupDeptMapping{
 		{KeycloakGroupName: "senior-engineers", DepartmentID: uuid.New()},
@@ -546,8 +568,8 @@ func TestReplaceTenantRoleMappings_OwnershipRules(t *testing.T) {
 	admin := domain.Actor{UserID: "admin-1", Roles: []string{"tenant_admin"}}
 	owner := domain.Actor{UserID: "owner-1", Roles: []string{"tenant_owner"}}
 	existing := []domain.GroupTenantRoleMapping{
-		{KeycloakGroupName: "owners", RoleCode: domain.TenantOwner},
-		{KeycloakGroupName: "admins", RoleCode: domain.TenantAdmin},
+		{KeycloakGroupName: "owners", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), RoleName: domain.TenantOwnerRoleName},
+		{KeycloakGroupName: "admins", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName},
 	}
 
 	cases := map[string]struct {
@@ -556,26 +578,41 @@ func TestReplaceTenantRoleMappings_OwnershipRules(t *testing.T) {
 		denied  bool
 	}{
 		"admin grants tenant_owner": {admin, []domain.GroupTenantRoleMapping{
-			{KeycloakGroupName: "owners", RoleCode: domain.TenantOwner},
-			{KeycloakGroupName: "my-group", RoleCode: domain.TenantOwner},
+			{KeycloakGroupName: "owners", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), RoleName: domain.TenantOwnerRoleName},
+			{KeycloakGroupName: "my-group", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), RoleName: domain.TenantOwnerRoleName},
 		}, true},
 		"admin removes tenant_owner by omission": {admin, []domain.GroupTenantRoleMapping{
-			{KeycloakGroupName: "admins", RoleCode: domain.TenantAdmin},
+			{KeycloakGroupName: "admins", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName},
 		}, true},
 		"admin manages admins, owner untouched": {admin, []domain.GroupTenantRoleMapping{
-			{KeycloakGroupName: "owners", RoleCode: domain.TenantOwner},
-			{KeycloakGroupName: "ops", RoleCode: domain.TenantAdmin},
-			{KeycloakGroupName: "tenders", RoleCode: domain.TenderAdmin},
+			{KeycloakGroupName: "owners", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), RoleName: domain.TenantOwnerRoleName},
+			{KeycloakGroupName: "ops", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName},
+			{KeycloakGroupName: "tenders", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000003"), RoleName: domain.TenderAdminRoleName},
 		}, false},
 		"owner grants tenant_owner": {owner, []domain.GroupTenantRoleMapping{
-			{KeycloakGroupName: "owners", RoleCode: domain.TenantOwner},
-			{KeycloakGroupName: "co-owners", RoleCode: domain.TenantOwner},
+			{KeycloakGroupName: "owners", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), RoleName: domain.TenantOwnerRoleName},
+			{KeycloakGroupName: "co-owners", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), RoleName: domain.TenantOwnerRoleName},
 		}, false},
 		"owner removes tenant_owner": {owner, []domain.GroupTenantRoleMapping{}, false},
 	}
+	// The ownership-rules guard now uses RoleID (UUID) comparison and requires
+	// the tenant_owner role UUID from the gm:roles cache (lookupOwnerRoleID).
+	// Wire a catalog that returns the roles used in this test so the guard fires.
+	ownerRulesCatalog := newFakeRolesCatalogClient(
+		domain.CatalogRole{ID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), Name: domain.TenantOwnerRoleName, IsActive: true},
+		domain.CatalogRole{ID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), Name: domain.TenantAdminRoleName, IsActive: true},
+		domain.CatalogRole{ID: uuid.MustParse("00000001-0000-0000-0000-000000000003"), Name: domain.TenderAdminRoleName, IsActive: true},
+	)
+
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			d := newTestDepsWithMetrics(t)
+			d.svc = service.NewGroupMappingService(
+				d.deptRoleRepo, d.tenantRoleRepo, d.deptRepo,
+				fakeResolver{d.deptRoleRepo, d.tenantRoleRepo, d.deptRepo},
+				d.cache, d.catalog, ownerRulesCatalog,
+				testMetrics(t), testLogger(), nooptrace.NewTracerProvider().Tracer("test"),
+			)
 			tenantID := uuid.New()
 			d.tenantRoleRepo.byTenant[tenantID] = append([]domain.GroupTenantRoleMapping{}, existing...)
 
@@ -620,7 +657,7 @@ func TestReplace_WriteMetricClassifiesClientOutcomes(t *testing.T) {
 			repo := newFakeDeptRoleRepo()
 			repo.replaceErr = tc.err
 			tr, dr := newFakeTenantRoleRepo(), newFakeDeptRepo()
-			svc := service.NewGroupMappingService(repo, tr, dr, fakeResolver{repo, tr, dr}, newFakeCache(), newFakeCatalogClient(), metrics, testLogger(), nooptrace.NewTracerProvider().Tracer("test"))
+			svc := service.NewGroupMappingService(repo, tr, dr, fakeResolver{repo, tr, dr}, newFakeCache(), newFakeCatalogClient(), nil, metrics, testLogger(), nooptrace.NewTracerProvider().Tracer("test"))
 			_, _ = svc.ReplaceDeptRoleMappings(context.Background(), uuid.New(), testOwner, nil)
 
 			if got := writesWithResult(t, reg, tc.want); got != 1 {
@@ -674,7 +711,7 @@ func TestReplace_InvalidatesCacheEvenAfterClientCancels(t *testing.T) {
 	}
 	repo, tr, dr, cache := newFakeDeptRoleRepo(), newFakeTenantRoleRepo(), newFakeDeptRepo(), newFakeCache()
 	cache.invalidateErr = errors.New("valkey down")
-	svc := service.NewGroupMappingService(repo, tr, dr, fakeResolver{repo, tr, dr}, cache, newFakeCatalogClient(), metrics, testLogger(), nooptrace.NewTracerProvider().Tracer("test"))
+	svc := service.NewGroupMappingService(repo, tr, dr, fakeResolver{repo, tr, dr}, cache, newFakeCatalogClient(), nil, metrics, testLogger(), nooptrace.NewTracerProvider().Tracer("test"))
 	if _, err := svc.ReplaceDeptRoleMappings(context.Background(), uuid.New(), testOwner, nil); err != nil {
 		t.Fatalf("a failed invalidation must not fail the committed write: %v", err)
 	}
@@ -707,7 +744,7 @@ func TestResolveGroups_CanceledCountsAsCanceled(t *testing.T) {
 	}
 	repo, tr, dr := newFakeDeptRoleRepo(), newFakeTenantRoleRepo(), newFakeDeptRepo()
 	repo.resolveErr = context.Canceled
-	svc := service.NewGroupMappingService(repo, tr, dr, fakeResolver{repo, tr, dr}, newFakeCache(), newFakeCatalogClient(), metrics, testLogger(), nooptrace.NewTracerProvider().Tracer("test"))
+	svc := service.NewGroupMappingService(repo, tr, dr, fakeResolver{repo, tr, dr}, newFakeCache(), newFakeCatalogClient(), nil, metrics, testLogger(), nooptrace.NewTracerProvider().Tracer("test"))
 	if _, err := svc.ResolveGroups(context.Background(), uuid.New(), []string{"g"}); err == nil {
 		t.Fatal("expected an error")
 	}
@@ -763,13 +800,13 @@ func labeledCounter(t *testing.T, reg *prometheus.Registry, name, result string)
 func TestReplaceTenantRoleMappings_DuplicateKeysRejectedBeforeOwnerGuard(t *testing.T) {
 	d := newTestDepsWithMetrics(t)
 	tenantID := uuid.New()
-	if _, err := d.svc.ReplaceTenantRoleMappings(context.Background(), tenantID, testOwner, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "Owners", RoleCode: domain.TenantOwner}}); err != nil {
+	if _, err := d.svc.ReplaceTenantRoleMappings(context.Background(), tenantID, testOwner, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "Owners", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), RoleName: domain.TenantOwnerRoleName}}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	admin := domain.Actor{UserID: "admin", Roles: []string{"tenant_admin"}}
 	_, err := d.svc.ReplaceTenantRoleMappings(context.Background(), tenantID, admin, []domain.GroupTenantRoleMapping{
-		{KeycloakGroupName: "Owners", RoleCode: domain.TenantOwner},
-		{KeycloakGroupName: "owners", RoleCode: domain.TenantAdmin},
+		{KeycloakGroupName: "Owners", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), RoleName: domain.TenantOwnerRoleName},
+		{KeycloakGroupName: "owners", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName},
 	})
 	if code, _ := domain.CodeOf(err); code != domain.ErrCodeInvalidRequest {
 		t.Fatalf("expected invalid_request for keys that fold together, got %v", err)

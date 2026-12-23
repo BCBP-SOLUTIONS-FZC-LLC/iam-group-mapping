@@ -224,6 +224,24 @@ servers:
     security:
       - $ref: '#/components/securitySchemes/iamRole'
 
+  catalogGroupmapRolesQueue:
+    host: sqs.amazonaws.com
+    protocol: sqs
+    description: >-
+      AWS SQS queue `catalog-groupmap-roles-q`, consumed by this service to
+      receive RoleCatalogChanged events from iam-catalog-admin via SNS fan-out
+      (ADR-0009 — dynamic tenant-level roles). Activated only when
+      CATALOG_ROLES_SQS_QUEUE_URL is set; the consumer is not started when the
+      env var is absent, falling back to TTL-only invalidation of gm:roles.
+      This is a SEPARATE queue and URL from catalog-groupmap-q (the department
+      catalog queue). The pod's IRSA role requires a separate sqs:ReceiveMessage
+      grant on this queue's ARN.
+    bindings:
+      sqs:
+        queueUrl: "https://sqs.us-east-1.amazonaws.com/000000000000/catalog-groupmap-roles-q"
+    security:
+      - $ref: '#/components/securitySchemes/iamRole'
+
   tenantLifecycleQueue:
     host: sqs.amazonaws.com
     protocol: sqs
@@ -269,6 +287,29 @@ channels:
           name: catalog-groupmap-q-dlq
           maxReceiveCount: 5
 
+  catalog-groupmap-roles-q:
+    address: catalog-groupmap-roles-q
+    title: Catalog role change events (group-mapping consumer) — ADR-0009
+    description: >-
+      Inbound-only channel over which this service receives role catalog
+      change events from iam-catalog-admin (SNS fan-out). Carries
+      RoleCatalogChanged messages for every role create, update or retire.
+      The consumer is optional (CATALOG_ROLES_SQS_QUEUE_URL); when absent
+      the gm:roles cache self-heals on its 600s TTL.
+    servers:
+      - $ref: "#/servers/catalogGroupmapRolesQueue"
+    messages:
+      RoleCatalogChanged:
+        $ref: "#/components/messages/RoleCatalogChanged"
+    bindings:
+      sqs:
+        queue:
+          name: catalog-groupmap-roles-q
+          fifoQueue: false
+        deadLetterQueue:
+          name: catalog-groupmap-roles-q-dlq
+          maxReceiveCount: 5
+
   tenant-lifecycle-groupmap-q:
     address: tenant-lifecycle-groupmap-q
     title: Tenant lifecycle events (group-mapping consumer)
@@ -292,6 +333,34 @@ channels:
           retentionPeriodSeconds: 691200
 
 operations:
+  receiveRoleCatalogChanged:
+    action: receive
+    channel:
+      $ref: "#/channels/catalog-groupmap-roles-q"
+    tags:
+      - $ref: '#/components/tags/consumed'
+    title: Receive RoleCatalogChanged (ADR-0009)
+    summary: >-
+      Invalidate the gm:roles cache when a role is created, updated or retired
+      in iam-catalog-admin.
+    description: >-
+      Receives a `RoleCatalogChanged` event from `catalog-groupmap-roles-q`
+      and evicts the `gm:roles:{tenant_id}` Valkey key so the next GM-5 tenant
+      role mapping write validates against fresh Catalog Service data.
+
+      Processing order (`roles_consumer.go`):
+        1. Unknown event type → silently ack (RecordUnknownEventAcknowledged).
+        2. Parse event_id as UUID; invalid → error (SQS redelivers).
+        3. Unmarshal payload to extract tenant_id.
+        4. If tenant_id is non-null: evict gm:roles:{tenant_id}.
+           If tenant_id is null (platform default role): evict gm:roles:{nil UUID}.
+           A Valkey error is logged as a warning — the 600s TTL self-heals.
+
+      No inbox dedup (idempotent). Optional consumer: activated only when
+      CATALOG_ROLES_SQS_QUEUE_URL is set.
+    messages:
+      - $ref: "#/channels/catalog-groupmap-roles-q/messages/RoleCatalogChanged"
+
   receiveDepartmentCatalogChanged:
     action: receive
     channel:
@@ -417,6 +486,41 @@ components:
         The message `payload` below is `data`.
 
   messages:
+    RoleCatalogChanged:
+      name: RoleCatalogChanged
+      title: Role Catalog Changed (ADR-0009)
+      summary: A tenant-level role was created, updated or retired in iam-catalog-admin.
+      tags:
+        - $ref: '#/components/tags/consumed'
+      contentType: application/json
+      traits:
+        - $ref: '#/components/messageTraits/platformEventsEnvelope'
+      payload:
+        $ref: "#/components/schemas/RoleCatalogChangedPayload"
+      examples:
+        - name: RoleCatalogChangedDirectorCreated
+          summary: The platform default director role was created.
+          payload:
+            role_id: "00000001-0000-0000-0000-000000000005"
+            tenant_id: null
+            name: "director"
+            requires_mfa: true
+            change_type: "created"
+        - name: RoleCatalogChangedCustomRoleCreated
+          summary: A tenant created a custom vp_finance role.
+          payload:
+            role_id: "a1b2c3d4-0000-0000-0000-000000000001"
+            tenant_id: "f0000000-0000-0000-0000-000000000001"
+            name: "vp_finance"
+            requires_mfa: false
+            change_type: "created"
+      x-consumer-schema-dependency:
+        depends-on-shape:
+          id: uuid
+          type: "RoleCatalogChanged (const)"
+          time: date-time
+        producer-lifecycle-status: active
+
     DepartmentCatalogChanged:
       name: DepartmentCatalogChanged
       title: Department Catalog Changed
@@ -488,6 +592,47 @@ components:
         # announces it; there is no CI check that will surface it automatically.
 
   schemas:
+    RoleCatalogChangedPayload:
+      type: object
+      description: >-
+        The envelope payload for RoleCatalogChanged, published by
+        iam-catalog-admin on every CAT-R1 (create) and CAT-R3 (update/retire)
+        write. This service evicts gm:roles:{tenant_id} on receipt.
+        additionalProperties is true: new optional fields from the producer
+        never break this consumer.
+      required:
+        - role_id
+        - name
+        - change_type
+      additionalProperties: true
+      properties:
+        role_id:
+          type: string
+          format: uuid
+          description: UUID of the role that changed.
+          examples: ["00000001-0000-0000-0000-000000000005"]
+        tenant_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: >-
+            UUID of the tenant that owns the role. Null for platform default
+            roles (tenant_owner, tenant_admin, tender_admin, director,
+            managing_director, member).
+          examples: ["f0000000-0000-0000-0000-000000000001"]
+        name:
+          type: string
+          description: Machine name of the role (e.g. director, vp_finance).
+          examples: ["director"]
+        requires_mfa:
+          type: boolean
+          description: Whether this role requires MFA. Used by Realm Provisioner.
+          examples: [true]
+        change_type:
+          type: string
+          enum: [created, updated, retired]
+          description: What changed.
+
     DepartmentCatalogChangedPayload:
       type: object
       description: >-

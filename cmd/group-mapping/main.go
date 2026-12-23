@@ -222,7 +222,8 @@ func run() error {
 		return fmt.Errorf("inbox store: %w", err)
 	}
 
-	groupMappingService := service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, resolver, cache, catalogClient, metrics, logger, tracer)
+	rolesClient := catalogclient.NewRolesClient(cfg.CatalogServiceBaseURL, nil, cache, metrics, logger, tracer)
+	groupMappingService := service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, resolver, cache, catalogClient, rolesClient, metrics, logger, tracer)
 	groupMappingService.SetWriteConcurrency(cfg.WriteConcurrency)
 	offboardingService := service.NewOffboardingService(postgres.NewTenantPurgeRepository(pgPool, auditor), cache, metrics, logger, tracer)
 
@@ -350,6 +351,31 @@ func run() error {
 		}
 	}
 
+	// Roles consumer — optional: only started when CATALOG_ROLES_SQS_QUEUE_URL
+	// is set. Receives RoleCatalogChanged from catalog-groupmap-roles-q and
+	// invalidates gm:roles so GM-5 validates against fresh role data
+	// (ADR-0009 Option C — dynamic tenant-level roles). No DLQ, no inbox
+	// dedup — gm:roles invalidation is idempotent and self-heals on 600s TTL.
+	var rolesConsumer interface {
+		Start(context.Context) error
+		Stop() error
+	}
+	if cfg.CatalogRolesSQSQueueURL != "" {
+		rolesHandler := consumeradapter.NewRolesConsumer(cache, metrics, logger, tracer)
+		var rolesErr error
+		rolesConsumer, rolesErr = events.NewSQSConsumer(events.SQSConfig{
+			QueueURL:    cfg.CatalogRolesSQSQueueURL,
+			Region:      cfg.AWSRegion,
+			EndpointURL: cfg.AWSEndpointURL,
+			MaxMessages: 10,
+			WaitSeconds: 20,
+			Logger:      logger,
+		}, rolesHandler.Handle, consumeradapter.RolesOptions(cfg.CatalogRolesSQSVisibilityTimeout, logger, metrics)...)
+		if rolesErr != nil {
+			return fmt.Errorf("create roles events consumer: %w", rolesErr)
+		}
+	}
+
 	group, gctx := errgroup.WithContext(baseCtx)
 
 	group.Go(func() error {
@@ -387,6 +413,15 @@ func run() error {
 		group.Go(func() error {
 			if err := catalogConsumer.Start(gctx); err != nil && !errors.Is(err, context.Canceled) {
 				return fmt.Errorf("catalog events consumer: %w", err)
+			}
+			return nil
+		})
+	}
+
+	if rolesConsumer != nil {
+		group.Go(func() error {
+			if err := rolesConsumer.Start(gctx); err != nil && !errors.Is(err, context.Canceled) {
+				return fmt.Errorf("roles events consumer: %w", err)
 			}
 			return nil
 		})
@@ -452,11 +487,38 @@ func run() error {
 			logger.Error("events consumer stop failed", map[string]any{"error": err.Error()})
 		}
 		<-auditStopped
-		if catalogConsumer != nil {
-			if err := catalogConsumer.Stop(); err != nil {
-				logger.Error("catalog events consumer stop failed", map[string]any{"error": err.Error()})
+		// Stop optional consumers concurrently so their combined drain time
+		// is max(catalog drain, roles drain) ≈ 12 s instead of 24 s sequential.
+		// Sequential would push worst-case shutdown past terminationGracePeriodSeconds=90.
+		optionalStopped := make(chan struct{})
+		go func() {
+			defer close(optionalStopped)
+			type stoppable interface {
+				Stop() error
 			}
-		}
+			type namedConsumer struct {
+				name string
+				c    stoppable
+			}
+			var optional []namedConsumer
+			if catalogConsumer != nil {
+				optional = append(optional, namedConsumer{"catalog events consumer", catalogConsumer})
+			}
+			if rolesConsumer != nil {
+				optional = append(optional, namedConsumer{"roles events consumer", rolesConsumer})
+			}
+			stopErrs := make(chan error, len(optional))
+			for _, nc := range optional {
+				nc := nc
+				go func() { stopErrs <- nc.c.Stop() }()
+			}
+			for range optional {
+				if err := <-stopErrs; err != nil {
+					logger.Error("optional consumer stop failed", map[string]any{"error": err.Error()})
+				}
+			}
+		}()
+		<-optionalStopped
 		return nil
 	})
 

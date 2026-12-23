@@ -26,18 +26,19 @@ const (
 // is deploy/monitoring/metrics-inventory.yaml, validated in CI against the
 // registry mirror deploy/monitoring/metrics-registry.yaml):
 //
-//   - Tier 1, platform_*: emitted by the libraries, not by this package.
-//     platform-gincommon emits platform_http_* and platform_build_info,
-//     platform-events the consumer family (platform_messages_*,
-//     platform_retry_total, platform_dlq_messages_total,
-//     platform_duplicate_messages_total, ...) and platform-pgcommon
-//     platform_db_*. gincommon refuses platform_* names from
-//     gincommon.NewCounterVec, and platform-events would share (and so
-//     double count) any collector registered under its names.
+//   - Tier 1, platform_*: normally emitted only by the libraries, but this
+//     package co-registers platform_dependency_request_seconds via
+//     gincommon.NewSharedHistogramVec (registry status: proposed, pending
+//     governance ratification). It is emitted in parallel with the two
+//     Tier 3 catalog latency histograms as Phase 1 of the backward-compat
+//     migration documented in metrics-inventory.yaml migration_candidate
+//     fields. gincommon refuses platform_* names from gincommon.NewCounterVec;
+//     NewSharedHistogramVec is the approved path for shared registry metrics.
 //   - Tier 2, iam_*: none. No approved IAM domain metric has this service's
 //     semantics, and services do not invent domain metrics.
-//   - Tier 3, iam_group_mapping_*: everything this package emits. The prefix
-//     is derived by gincommon from Domain and ServiceName.
+//   - Tier 3, iam_group_mapping_*: everything this package emits via the
+//     counterVec/gaugeVec/histogramVec closures. The prefix is derived by
+//     gincommon from Domain and ServiceName.
 //
 // Every collector carries the required {domain, service, environment}
 // labels, injected centrally by gincommon (Config.Domain/Environment) and by
@@ -138,13 +139,36 @@ type Metrics struct {
 	requestTimeouts       *gincommon.CounterVec
 	catalogRequestSeconds *gincommon.HistogramVec
 
-	// Two cache regions this service owns (LLD §6/§11.2): gm:departments
-	// (GM-4 write-time validity checks) and gm:mappings:{tenant}:local
-	// (GM-1/GM-3/GM-6 admin reads — never GM-I1, see GM-D3).
+	// Three cache regions this service owns (LLD §6/§11.2):
+	//   gm:departments  — GM-4 write-time department validation.
+	//   gm:mappings     — GM-1/GM-3/GM-6 admin reads (never GM-I1, GM-D3).
+	//   gm:roles        — GM-5 write-time role validation (ADR-0009).
 	departmentsCacheHits   atomic.Int64
 	departmentsCacheMisses atomic.Int64
 	mappingsCacheHits      atomic.Int64
 	mappingsCacheMisses    atomic.Int64
+	rolesCacheHits         atomic.Int64
+	rolesCacheMisses       atomic.Int64
+
+	// ADR-0009 metrics for the dynamic-roles catalog path.
+	rolesInvalidations         *gincommon.CounterVec
+	rolesCatalogRequestSeconds *gincommon.HistogramVec
+
+	// dependencyRequestSeconds is the shared Tier 1 platform_dependency_request_seconds
+	// registered via gincommon.NewSharedHistogramVec. During the backward-compat migration
+	// period it co-exists with catalogRequestSeconds and rolesCatalogRequestSeconds; both
+	// service-specific histograms and this shared one are observed on every catalog call.
+	// Labels: dependency (catalog-departments | catalog-roles), operation, outcome.
+	dependencyRequestSeconds *gincommon.HistogramVec
+
+	// Enterprise Platform Observability Standard — Tier 3 latency histograms.
+	// Counters alone (writes_total, resolution_calls_total) do not expose
+	// latency distribution. These histograms fill that gap so alert rules can
+	// fire on write p99 and resolution p99 without relying solely on the HTTP
+	// layer's platform_http_request_duration_seconds (which covers only the
+	// outer transport and not the advisory-lock wait on the DB side).
+	writeDurationSeconds      *gincommon.HistogramVec // iam_group_mapping_write_duration_seconds{mapping_type, result}
+	resolutionDurationSeconds *gincommon.HistogramVec // iam_group_mapping_resolution_duration_seconds{result}
 
 	// unknownEventTypes bounds the event_type label of
 	// iam_group_mapping_unknown_event_acknowledged_total and
@@ -168,6 +192,19 @@ const (
 const (
 	CacheKeyDepartments = "gm:departments"
 	CacheKeyMappings    = "gm:mappings"
+	// CacheKeyRoles is the label for the gm:roles:{tenant} cache region
+	// introduced in ADR-0009 (Option C — dynamic tenant-level roles).
+	CacheKeyRoles = "gm:roles"
+)
+
+// Dependency and operation label values for platform_dependency_request_seconds
+// (Tier 1, proposed, co-registered via gincommon.NewSharedHistogramVec). These
+// mirror the catalog clients' calls and are the values used in alert selectors.
+const (
+	DependencyCatalogDepartments = "catalog-departments"
+	DependencyCatalogRoles       = "catalog-roles"
+	OperationGetDepartments      = "get_departments"
+	OperationGetRoles            = "get_roles"
 )
 
 // metricPrefix is the Tier 3 prefix gincommon derives from Domain and
@@ -237,7 +274,7 @@ func newMetrics(reg gincommon.Registerer) (*Metrics, error) {
 	m.offboardingCascade = counterVec("tenant_offboarding_cascade_total",
 		"Total tenant offboarding cascade deletions, by result", "result")
 	m.cacheRequests = counterVec("cache_requests_total",
-		"Cache lookups by key (gm:departments, gm:mappings) and result (hit, miss) — rate() this for a windowed hit ratio with a traffic guard", "key", "result")
+		"Cache lookups by key (gm:departments, gm:mappings, gm:roles) and result (hit, miss) — rate() this for a windowed hit ratio with a traffic guard", "key", "result")
 	m.unknownEvents = counterVec("unknown_event_acknowledged_total",
 		"Inbound events silently acknowledged because no handler is wired for the type — sustained nonzero rate means a producer added a new type", "consumer", "event_type")
 	m.invalidationFails = counterVec("cache_invalidation_failures_total",
@@ -245,7 +282,7 @@ func newMetrics(reg gincommon.Registerer) (*Metrics, error) {
 	m.catalogInvalidations = counterVec("catalog_invalidations_total",
 		"gm:departments cache invalidations triggered by DepartmentCatalogChanged events from catalog-groupmap-q, by result", "result")
 	m.cacheHitRatio = gaugeVec("cache_hit_ratio",
-		"Ratio of cache hits to total lookups since process start, by key (gm:departments, gm:mappings)", "key")
+		"Ratio of cache hits to total lookups since process start, by key (gm:departments, gm:mappings, gm:roles)", "key")
 	m.dbUp = gaugeVec("db_up",
 		"1 if the last real Postgres readiness ping succeeded, 0 if it failed")
 	m.deadLetters = counterVec("dead_lettered_messages_total",
@@ -259,15 +296,49 @@ func newMetrics(reg gincommon.Registerer) (*Metrics, error) {
 		"CAT-I1 /api/v1/internal/departments HTTP call duration (fetchDepartments), by outcome",
 		[]float64{.01, .025, .05, .1, .25, .5, 1},
 		"outcome")
+
+	// ADR-0009: roles catalog metrics — same pattern as the departments ones.
+	m.rolesInvalidations = counterVec("roles_invalidations_total",
+		"gm:roles cache invalidations triggered by RoleCatalogChanged events from catalog-groupmap-roles-q, by result", "result")
+	m.rolesCatalogRequestSeconds = histogramVec("roles_catalog_request_seconds",
+		"CAT-I3 /api/v1/internal/roles HTTP call duration, by outcome",
+		[]float64{.01, .025, .05, .1, .25, .5, 1},
+		"outcome")
+
+	// Enterprise Platform Observability Standard — Tier 3 latency histograms.
+	// Write buckets cover advisory-lock wait + DB write (p99 ≤ 5s):
+	//   .025 .05 .1 .25 .5 1 2.5 5
+	// Resolution buckets cover live Postgres read (SLO p99 ≤ 50ms, p99.9 ≤ 200ms):
+	//   .005 .01 .025 .05 .1 .2 .5 1
+	m.writeDurationSeconds = histogramVec("write_duration_seconds",
+		"GM-2/GM-4/GM-5 reconcile write end-to-end latency (advisory-lock wait + DB write), by mapping type and result",
+		[]float64{.025, .05, .1, .25, .5, 1, 2.5, 5},
+		"mapping_type", "result")
+	m.resolutionDurationSeconds = histogramVec("resolution_duration_seconds",
+		"GM-I1 live Postgres group-resolution latency (all three tables in one transaction), by result",
+		[]float64{.005, .01, .025, .05, .1, .2, .5, 1},
+		"result")
+
+	if err != nil {
+		return nil, err
+	}
+
+	// Tier 1 shared metric: platform_dependency_request_seconds (registry status: proposed).
+	// Co-registered via NewSharedHistogramVec so this service's catalog API calls appear
+	// alongside other services' dependency observations in cross-domain aggregations.
+	// Emitted in parallel with the two Tier 3 catalog histograms (migration Phase 1).
+	m.dependencyRequestSeconds, err = gincommon.NewSharedHistogramVec(reg, "platform_dependency_request_seconds")
 	if err != nil {
 		return nil, err
 	}
 
 	// Pre-initialize catalog invalidation results at 0 so an alert on a
 	// sustained error rate sees the series from startup, not only after the
-	// first DepartmentCatalogChanged arrives.
+	// first DepartmentCatalogChanged / RoleCatalogChanged arrives.
 	m.catalogInvalidations.WithLabelValues("success")
 	m.catalogInvalidations.WithLabelValues("error")
+	m.rolesInvalidations.WithLabelValues("success")
+	m.rolesInvalidations.WithLabelValues("error")
 
 	// The offboarding cascade counters ARE pre-initialized at 0: purges are
 	// rare and spread across replicas, so a pod's first error would
@@ -369,7 +440,8 @@ func (m *Metrics) RecordOffboardingCascade(_ context.Context, result string) {
 }
 
 // RecordCacheHit feeds iam_group_mapping_cache_requests_total and the
-// iam_group_mapping_cache_hit_ratio gauge for the named cache region (CacheKeyDepartments or CacheKeyMappings).
+// iam_group_mapping_cache_hit_ratio gauge for the named cache region
+// (CacheKeyDepartments, CacheKeyMappings, or CacheKeyRoles).
 func (m *Metrics) RecordCacheHit(key string, hit bool) {
 	if m == nil {
 		return
@@ -380,6 +452,8 @@ func (m *Metrics) RecordCacheHit(key string, hit bool) {
 		hits, misses = &m.departmentsCacheHits, &m.departmentsCacheMisses
 	case CacheKeyMappings:
 		hits, misses = &m.mappingsCacheHits, &m.mappingsCacheMisses
+	case CacheKeyRoles:
+		hits, misses = &m.rolesCacheHits, &m.rolesCacheMisses
 	default:
 		return
 	}
@@ -443,6 +517,35 @@ func (m *Metrics) RecordCatalogInvalidation(result string) {
 	incVec(m.catalogInvalidations, result)
 }
 
+// RecordRolesInvalidation increments
+// iam_group_mapping_roles_invalidations_total for a gm:roles cache invalidation
+// triggered by a RoleCatalogChanged event (ADR-0009).
+// result is "success" or "error".
+func (m *Metrics) RecordRolesInvalidation(result string) {
+	if m == nil {
+		return
+	}
+	incVec(m.rolesInvalidations, result)
+}
+
+// RecordRolesCatalogRequest observes one CAT-I3 /api/v1/internal/roles HTTP
+// call in iam_group_mapping_roles_catalog_request_seconds{outcome} (ADR-0009)
+// and, in parallel, in platform_dependency_request_seconds{dependency=
+// catalog-roles, operation=get_roles, outcome} (migration Phase 1).
+func (m *Metrics) RecordRolesCatalogRequest(durationSecs float64, success bool) {
+	if m == nil || m.rolesCatalogRequestSeconds == nil {
+		return
+	}
+	outcome := "error"
+	if success {
+		outcome = "success"
+	}
+	m.rolesCatalogRequestSeconds.WithLabelValues(outcome).Observe(durationSecs)
+	if m.dependencyRequestSeconds != nil {
+		m.dependencyRequestSeconds.WithLabelValues(DependencyCatalogRoles, OperationGetRoles, outcome).Observe(durationSecs)
+	}
+}
+
 // RecordCacheInvalidationFailure increments
 // iam_group_mapping_cache_invalidation_failures_total.
 func (m *Metrics) RecordCacheInvalidationFailure() {
@@ -486,6 +589,28 @@ func (m *Metrics) SetDBUp(up bool) {
 	setVec(m.dbUp, v)
 }
 
+// RecordWriteDuration observes one GM-2/GM-4/GM-5 reconcile write in
+// iam_group_mapping_write_duration_seconds{mapping_type, result}.
+// mappingType and result mirror RecordWrite's label values.
+// Call this alongside RecordWrite, timing from before acquireWrite returns
+// to after the repository call returns.
+func (m *Metrics) RecordWriteDuration(_ context.Context, mappingType, result string, durationSecs float64) {
+	if m == nil || m.writeDurationSeconds == nil {
+		return
+	}
+	m.writeDurationSeconds.WithLabelValues(mappingType, result).Observe(durationSecs)
+}
+
+// RecordResolutionDuration observes one GM-I1 live group-resolution call in
+// iam_group_mapping_resolution_duration_seconds{result}.
+// result mirrors RecordResolutionCall's label values ("success", "canceled", "error").
+func (m *Metrics) RecordResolutionDuration(_ context.Context, result string, durationSecs float64) {
+	if m == nil || m.resolutionDurationSeconds == nil {
+		return
+	}
+	m.resolutionDurationSeconds.WithLabelValues(result).Observe(durationSecs)
+}
+
 func incVec(c *gincommon.CounterVec, labelValues ...string) {
 	if c != nil {
 		c.WithLabelValues(labelValues...).Inc()
@@ -499,8 +624,11 @@ func setVec(g *gincommon.GaugeVec, v float64, labelValues ...string) {
 }
 
 // RecordCatalogRequest observes one CAT-I1 fetchDepartments HTTP call in
-// iam_group_mapping_catalog_request_seconds{outcome}. outcome is "success"
-// or "error". Implements port.MetricsRecorder.
+// iam_group_mapping_catalog_request_seconds{outcome} and, in parallel, in the
+// shared platform_dependency_request_seconds{dependency=catalog-departments,
+// operation=get_departments, outcome} (migration Phase 1; both emitted until
+// governance ratifies the platform metric and dashboards/alerts are migrated).
+// Implements port.MetricsRecorder.
 func (m *Metrics) RecordCatalogRequest(durationSecs float64, success bool) {
 	if m == nil || m.catalogRequestSeconds == nil {
 		return
@@ -510,6 +638,9 @@ func (m *Metrics) RecordCatalogRequest(durationSecs float64, success bool) {
 		outcome = "success"
 	}
 	m.catalogRequestSeconds.WithLabelValues(outcome).Observe(durationSecs)
+	if m.dependencyRequestSeconds != nil {
+		m.dependencyRequestSeconds.WithLabelValues(DependencyCatalogDepartments, OperationGetDepartments, outcome).Observe(durationSecs)
+	}
 }
 
 // MetricsHandler serves gincommon's registry (gincommon.MetricsRegisterer):

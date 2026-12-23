@@ -84,20 +84,28 @@ type DeptMappingListResponse struct {
 
 // TenantRoleMappingDTO is the wire representation of a
 // domain.GroupTenantRoleMapping.
+//
+// ADR-0009 (Option C): role_code (fixed enum string) is replaced by role_id
+// (uuid from Catalog), role_name and role_display_name (resolved from
+// gm:roles cache). Callers that previously matched on role_code must switch
+// to role_name.
 type TenantRoleMappingDTO struct {
 	ID                string    `json:"id"`
 	TenantID          string    `json:"tenant_id"`
 	KeycloakGroupName string    `json:"keycloak_group_name"`
-	RoleCode          string    `json:"role_code"`
+	RoleID            string    `json:"role_id"`
+	RoleName          string    `json:"role_name"`
+	RoleDisplayName   string    `json:"role_display_name"`
 	RecordVersion     int64     `json:"record_version"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 // TenantRoleMappingInput is a single entry of a GM-5 request body.
+// ADR-0009: accepts role_id (UUID from Catalog) instead of role_code string.
 type TenantRoleMappingInput struct {
 	KeycloakGroupName string `json:"keycloak_group_name" binding:"required"`
-	RoleCode          string `json:"role_code" binding:"required"`
+	RoleID            string `json:"role_id" binding:"required"`
 }
 
 // TenantRoleMappingListRequest is the GM-5 request body.
@@ -173,7 +181,8 @@ func toTenantRoleMappingDTO(m domain.GroupTenantRoleMapping) TenantRoleMappingDT
 		ID:                m.ID.String(),
 		TenantID:          m.TenantID.String(),
 		KeycloakGroupName: m.KeycloakGroupName,
-		RoleCode:          m.RoleCode.String(),
+		RoleID:            m.RoleID.String(),
+		RoleName:          m.RoleName,
 		RecordVersion:     m.RecordVersion,
 		CreatedAt:         m.CreatedAt,
 		UpdatedAt:         m.UpdatedAt,
@@ -269,11 +278,16 @@ func fromDeptMappingInput(in DeptMappingInput) (domain.GroupDeptMapping, error) 
 }
 
 func fromTenantRoleMappingInput(in TenantRoleMappingInput) (domain.GroupTenantRoleMapping, error) {
-	role, err := domain.ParseTenantRole(in.RoleCode)
+	// ADR-0009: role_id is now a UUID from Catalog. Catalog existence and
+	// assignability are validated by the service layer (validateRoles).
+	roleID, err := uuid.Parse(in.RoleID)
 	if err != nil {
-		return domain.GroupTenantRoleMapping{}, err
+		return domain.GroupTenantRoleMapping{}, domain.NewError(domain.ErrCodeInvalidRequest, "role_id must be a valid UUID")
 	}
-	m := domain.GroupTenantRoleMapping{KeycloakGroupName: domain.NormalizeGroupName(in.KeycloakGroupName), RoleCode: role}
+	m := domain.GroupTenantRoleMapping{
+		KeycloakGroupName: domain.NormalizeGroupName(in.KeycloakGroupName),
+		RoleID:            roleID,
+	}
 	if err := m.Validate(); err != nil {
 		return domain.GroupTenantRoleMapping{}, err
 	}

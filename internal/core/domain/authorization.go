@@ -2,6 +2,8 @@ package domain
 
 import (
 	"sort"
+
+	"github.com/google/uuid"
 )
 
 // Actor is the authenticated caller of a tenant-admin write, as verified by
@@ -12,10 +14,10 @@ type Actor struct {
 	Roles  []string
 }
 
-// HasRole reports whether a holds role r.
-func (a Actor) HasRole(r TenantRole) bool {
+// HasRole reports whether a holds the named role (by platform role name string).
+func (a Actor) HasRole(roleName string) bool {
 	for _, have := range a.Roles {
-		if have == string(r) {
+		if have == roleName {
 			return true
 		}
 	}
@@ -23,49 +25,55 @@ func (a Actor) HasRole(r TenantRole) bool {
 }
 
 // CanManageOwnerMappings reports whether a may grant, change, or remove a
-// group mapping to TenantOwner. Group-to-role mappings follow the same
-// authorization rules as direct role assignments: only an existing
-// tenant_owner may confer ownership. A tenant_admin may assign
-// tenant_admin and tender_admin, never tenant_owner — otherwise it could
-// map a group it belongs to onto tenant_owner and become owner at its next
-// login. (member is never assignable via a group mapping at all, see
-// ValidateAssignableTenantRole.)
+// group mapping to the tenant_owner role. Only an existing tenant_owner may
+// confer ownership — a tenant_admin must never be able to escalate itself.
 func CanManageOwnerMappings(a Actor) bool {
-	return a.HasRole(TenantOwner)
+	return a.HasRole(TenantOwnerRoleName)
 }
 
 // CheckOwnerMappingsUnchanged returns ErrRoleAssignmentForbidden unless
 // desired maps exactly the same groups — compared by exact stored spelling,
-// not case-insensitively — to TenantOwner as current does. Exact comparison
-// matters: a case-only difference is a retained row whose spelling the
-// reconcile UPDATEs, so a case-insensitive guard would let a non-owner
-// rewrite an owner mapping's name. Because every GM-5 PUT is a full replacement, a
-// non-owner's request must carry the existing tenant_owner mappings through
-// untouched: adding one would escalate privilege, and omitting or
-// re-roling one would strip an owner.
-func CheckOwnerMappingsUnchanged(current, desired []GroupTenantRoleMapping) error {
-	// Fail closed on stored rows that fold to the same key (possible only
-	// after a Unicode case-folding change) when one of them is an owner:
-	// the reconcile repair deletes all but one, and a non-owner must not be
-	// the one deciding which owner-adjacent row survives.
+// not case-insensitively — to the tenant_owner role as current does.
+//
+// ADR-0009 (security-critical): the comparison is now on RoleID (uuid), NOT
+// on RoleName. RoleName is never stored in the database; scanTenantRoleMapping
+// only populates RoleID from the role_id column. Using RoleName (which is ""
+// for every current DB row) would make ownerGroups(current) always return nil,
+// letting any non-owner silently delete all owner group mappings.
+//
+// ownerRoleID is the UUID of the platform-default tenant_owner role, resolved
+// from the gm:roles cache before the reconcile lock is taken. If ownerRoleID
+// is uuid.Nil (the Catalog client is nil — test mode), the guard is a no-op:
+// uuid.Nil can never appear as a valid RoleID (domain.Validate rejects it).
+func CheckOwnerMappingsUnchanged(current, desired []GroupTenantRoleMapping, ownerRoleID uuid.UUID) error {
+	if ownerRoleID == uuid.Nil {
+		// No owner role ID available (test mode / nil catalog) — skip guard.
+		return nil
+	}
 	byKey := make(map[string]bool, len(current))
 	for _, m := range current {
 		k := TenantRoleKey(m)
-		if seenOwner, dup := byKey[k]; dup && (seenOwner || m.RoleCode == TenantOwner) {
+		isOwner := m.RoleID == ownerRoleID
+		if seenOwner, dup := byKey[k]; dup && (seenOwner || isOwner) {
 			return ErrRoleAssignmentForbidden
 		}
-		byKey[k] = byKey[k] || m.RoleCode == TenantOwner
+		byKey[k] = byKey[k] || isOwner
 	}
-	if !equalStrings(ownerGroups(current), ownerGroups(desired)) {
+	if !equalStrings(ownerGroupsByID(current, ownerRoleID), ownerGroupsByID(desired, ownerRoleID)) {
 		return ErrRoleAssignmentForbidden
 	}
 	return nil
 }
 
-func ownerGroups(mappings []GroupTenantRoleMapping) []string {
+// ownerGroupsByID returns the NFC-normalized group names (case-sensitive,
+// trimmed whitespace) that map to ownerRoleID, sorted for deterministic
+// comparison. Comparison is on RoleID (uuid) so the guard works correctly on
+// rows fetched from the DB, which never have RoleName populated (ADR-0009).
+// Note: NormalizeGroupName preserves case — "Owners" and "owners" are distinct.
+func ownerGroupsByID(mappings []GroupTenantRoleMapping, ownerRoleID uuid.UUID) []string {
 	var out []string
 	for _, m := range mappings {
-		if m.RoleCode == TenantOwner {
+		if m.RoleID == ownerRoleID {
 			out = append(out, NormalizeGroupName(m.KeycloakGroupName))
 		}
 	}

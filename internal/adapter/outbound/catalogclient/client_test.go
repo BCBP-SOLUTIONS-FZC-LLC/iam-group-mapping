@@ -57,7 +57,14 @@ func (f *cacheAdapter) SetMappings(context.Context, uuid.UUID, domain.GroupResol
 }
 func (f *cacheAdapter) InvalidateMappings(context.Context, uuid.UUID) error { return nil }
 func (f *cacheAdapter) InvalidateDepartments(context.Context) error         { return nil }
-func (f *cacheAdapter) Ping(context.Context) error                          { return nil }
+func (f *cacheAdapter) GetRoles(_ context.Context, _ uuid.UUID) ([]domain.CatalogRole, bool, error) {
+	return nil, false, nil
+}
+func (f *cacheAdapter) SetRoles(_ context.Context, _ uuid.UUID, _ []domain.CatalogRole) error {
+	return nil
+}
+func (f *cacheAdapter) InvalidateRoles(_ context.Context, _ uuid.UUID) error { return nil }
+func (f *cacheAdapter) Ping(context.Context) error                           { return nil }
 
 func newLogger() port.Logger { return nil }
 

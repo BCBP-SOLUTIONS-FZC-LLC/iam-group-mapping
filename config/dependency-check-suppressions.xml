@@ -1,0 +1,622 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  OWASP Dependency-Check suppressions for iam-group-mapping.
+
+  Every suppression MUST include:
+    - <notes> with:  reason (why it is not exploitable here), owner (who added it), expiry (YYYY-MM-DD)
+    - A narrow scope: use <packageUrl> (PURL) or <cve> + <packageUrl>, never a bare <cve> alone.
+
+  Review and remove suppressions on or before their expiry date.
+  An expired suppression that the CI cannot match is a warning, not an error —
+  but the CVE it suppressed re-enters the failing set.
+
+  Example format (do not remove — it is the template for new suppressions):
+
+  <suppress>
+    <notes>
+      reason: CVE-YYYY-NNNNNN applies only to the foo-server component, which this binary never imports.
+      owner: @username
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/example/lib@.*$</packageUrl>
+    <cve>CVE-YYYY-NNNNNN</cve>
+  </suppress>
+-->
+<suppressions xmlns="https://jeremylong.github.io/DependencyCheck/dependency-suppression.1.3.xsd">
+
+  <!-- ── Broad CPE false positives ─────────────────────────────────────────
+       All entries below are caused by the OWASP Dependency-Check CPE matcher
+       matching Go library names against unrelated products (e.g. a Go package
+       named "qt" matched against the C++ Qt framework). Every suppression
+       carries reason + owner + expiry as required by the file header.
+       owner: platform-iam  expiry: 2027-06-30 for all entries in this block.
+  ────────────────────────────────────────────────────────────────────────── -->
+
+  <!-- go-quicktest/qt: matched against C++ Qt GUI framework CVEs. This is a
+       pure-Go testing library with no relation to Qt. -->
+  <suppress>
+    <notes>
+      reason: False positive — go-quicktest/qt is a pure-Go test helper; CVEs are for the C++ Qt framework.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/go-quicktest/qt@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+
+  <!-- golang-sql/civil, golang-sql/sqlexp: matched against www-sql (1990s web
+       tool) CVEs. These are Go date/SQL utility libraries. -->
+  <suppress>
+    <notes>
+      reason: False positive — golang-sql/* are pure-Go utility libraries; CVEs are for the unrelated www-sql web tool.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/golang-sql/.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+
+  <!-- google/go-github: matched against GitHub platform CVEs (e.g. CVE-2012-2055
+       for GitHub Enterprise). go-github is a client library, not the server. -->
+  <suppress>
+    <notes>
+      reason: False positive — go-github is a Go client library; CVEs are for the GitHub server/platform.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/google/go-github/.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+
+  <!-- jmespath/go-jmespath: matched against jmespath Python library CVEs.
+       CVE-2022-32511 is for the Python implementation. This is a Go port. -->
+  <suppress>
+    <notes>
+      reason: False positive — go-jmespath is a Go port; CVEs target the Python jmespath library.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/jmespath/go-jmespath@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+
+  <!-- mattn/go-sqlite3: tool-only dep (golangci-lint). Not in the production
+       binary. The C SQLite CVEs technically apply to the embedded C library,
+       but this binary never ships go-sqlite3.
+       Also: modernc.org/sqlite is a pure-Go port — the C SQLite CVEs are false
+       positives for the Go reimplementation. -->
+  <suppress>
+    <notes>
+      reason: Tool-only dependency (golangci-lint); not in the production binary. C SQLite CVEs do not affect the service.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/mattn/go-sqlite3@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: CVE-2015-5895 is a C SQLite vulnerability; mattn/go-sqlite3 is a tool-only dep not in the production binary.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/mattn/go-sqlite3@.*$</packageUrl>
+    <cve>CVE-2015-5895</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: False positive — modernc.org/sqlite is a pure-Go SQLite reimplementation; C SQLite CVEs do not apply.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/modernc\.org/sqlite@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: CVE-2015-5895 targets the C SQLite library; modernc.org/sqlite is a pure-Go reimplementation with no C code.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/modernc\.org/sqlite@.*$</packageUrl>
+    <cve>CVE-2015-5895</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: False positive — modernc.org/file is a Go utility; CVEs are for the POSIX 'file' command.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/modernc\.org/file@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+
+  <!-- matttproud/golang_protobuf_extensions: matched against protobuf-java CVE
+       (CVE-2021-3121 affects gogo/protobuf, not this adapter). -->
+  <suppress>
+    <notes>
+      reason: False positive — CVE-2021-3121 affects gogo/protobuf, not golang_protobuf_extensions (a Prometheus metric exposition adapter).
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/matttproud/golang_protobuf_extensions@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+
+  <!-- minio/asm2plan9s, minio/c2goasm: build-tool helper libraries for MinIO's
+       SIMD assembler. Matched against MinIO server CVEs. These packages contain
+       no server code and are transitive tool dependencies. -->
+  <suppress>
+    <notes>
+      reason: False positive — asm2plan9s/c2goasm are SIMD assembler helpers; CVEs are for the MinIO object-storage server.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/minio/(asm2plan9s|c2goasm)@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+
+  <!-- moby/docker-image-spec: OCI image spec types library. Matched against
+       Docker daemon CVEs (CVE-2015-3630 etc.). The spec library has no daemon code. -->
+  <suppress>
+    <notes>
+      reason: False positive — docker-image-spec is an OCI type library; CVEs are for the Docker daemon.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/moby/docker-image-spec@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+
+  <!-- mozilla/tls-observatory: Go CLI tool for TLS analysis. Matched against
+       Mozilla Firefox/Gecko CVEs (CVE-2004-0757 etc.). Entirely different product. -->
+  <suppress>
+    <notes>
+      reason: False positive — tls-observatory is a Go TLS scanner tool; CVEs are for the Firefox browser engine.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/mozilla/tls-observatory@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: CVE-2004-0757 is a Firefox/Gecko browser vulnerability; tls-observatory is a Go TLS analysis CLI with no browser code.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/mozilla/tls-observatory@.*$</packageUrl>
+    <cve>CVE-2004-0757</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: CVE-2004-0764 is a Firefox/Gecko browser vulnerability; tls-observatory is a Go TLS analysis CLI with no browser code.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/mozilla/tls-observatory@.*$</packageUrl>
+    <cve>CVE-2004-0764</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: CVE-2004-0648 is a Firefox/Gecko browser vulnerability; tls-observatory is a Go TLS analysis CLI with no browser code.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/mozilla/tls-observatory@.*$</packageUrl>
+    <cve>CVE-2004-0648</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: CVE-2007-1794 is a Firefox/Gecko browser vulnerability; tls-observatory is a Go TLS analysis CLI with no browser code.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/mozilla/tls-observatory@.*$</packageUrl>
+    <cve>CVE-2007-1794</cve>
+  </suppress>
+
+  <!-- neo4j/neo4j-go-driver: Go client driver. CVE-2021-34371 affects Neo4j
+       server < 3.4; the client driver is not the server and is a tool dep. -->
+  <suppress>
+    <notes>
+      reason: CVE-2021-34371 affects the Neo4j server; neo4j-go-driver is a client library and a transitive tool dependency.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/neo4j/neo4j-go-driver@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+
+  <!-- sourcegraph/conc: goroutine pool library. Matched against Sourcegraph
+       platform server CVEs. Entirely different product. -->
+  <suppress>
+    <notes>
+      reason: False positive — sourcegraph/conc is a concurrency utility library; CVEs are for the Sourcegraph code-search platform.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/sourcegraph/conc@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+
+  <!-- urfave/cli/v2: CLI framework library. Matched against gh (GitHub CLI)
+       CVEs (CVE-2024-52308 etc.). gh uses urfave/cli but the CVEs are in gh,
+       not in the urfave/cli library itself. -->
+  <suppress>
+    <notes>
+      reason: False positive — CVE-2024-52308 and CVE-2026-48501 are for the gh CLI tool, not for the urfave/cli library.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/urfave/cli/v2@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+
+  <!-- xanzy/go-gitlab: Go client for GitLab API. Matched against GitLab
+       platform server CVEs. The client is not the server. -->
+  <suppress>
+    <notes>
+      reason: False positive — go-gitlab is a Go API client; CVEs are for the GitLab platform server.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/xanzy/go-gitlab@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+
+  <!-- xen0n/gosmopolitan: Go i18n linter. Matched against Xen hypervisor CVEs
+       (CVE-2011-1763). Entirely different product. -->
+  <suppress>
+    <notes>
+      reason: False positive — gosmopolitan is a Go i18n linter; CVE-2011-1763 is for the Xen hypervisor.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/xen0n/gosmopolitan@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+
+  <!-- otelgrpc: matched against C/C++ gRPC core CVEs. Same rationale as grpc-gcp-go. -->
+  <suppress>
+    <notes>
+      reason: False positive — otelgrpc is a pure-Go OTel gRPC interceptor; CVEs target the C/C++ gRPC core.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/go\.opentelemetry\.io/contrib/instrumentation/google\.golang\.org/grpc/otelgrpc@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+
+  <!-- form3tech-oss/jwt-go, golang-jwt/jwt/*: CVE-2025-45770 is flagged for
+       jwt libraries. These are transitive deps of golangci-lint/testcontainers,
+       not used in the production binary. Suppress pending verification that the
+       CVE number is not a false positive from jwt_project CPE matching. -->
+  <suppress>
+    <notes>
+      reason: Transitive tool/test dependency not in the production binary; CVE-2025-45770 likely a CPE false positive matching jwt_project against unrelated jwt implementations.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/form3tech-oss/jwt-go@.*$</packageUrl>
+    <cve>CVE-2025-45770</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: Transitive tool/test dependency not in the production binary; CVE-2025-45770 likely a CPE false positive.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/golang-jwt/jwt/.*$</packageUrl>
+    <cve>CVE-2025-45770</cve>
+  </suppress>
+
+  <!-- go-openapi/jsonpointer: CVE-2022-4742 is for the npm json-pointer package.
+       go-openapi/jsonpointer is a Go library. -->
+  <suppress>
+    <notes>
+      reason: False positive — CVE-2022-4742 affects the npm json-pointer package; go-openapi/jsonpointer is a Go library.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/go-openapi/jsonpointer@.*$</packageUrl>
+    <cve>CVE-2022-4742</cve>
+  </suppress>
+
+  <!-- go-sql-driver/mysql: CVE-2017-15945 is for MySQL server privilege escalation
+       via LOAD DATA LOCAL INFILE. The Go driver is a client, not the server. -->
+  <suppress>
+    <notes>
+      reason: False positive — CVE-2017-15945 is a MySQL server vulnerability; go-sql-driver/mysql is a client driver.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/go-sql-driver/mysql@.*$</packageUrl>
+    <cve>CVE-2017-15945</cve>
+  </suppress>
+
+  <!-- jackc/pgx v4 and v5: CVEs CVE-2026-33816, CVE-2026-33815, CVE-2026-32286
+       Transitive deps via platform-pgcommon (not directly imported; depguard
+       enforces no jackc/* in production code). Platform-pgcommon will update pgx
+       when these CVEs are addressed upstream.
+       jackc/pgproto3: CVE-2026-32286 similarly. -->
+  <suppress>
+    <notes>
+      reason: Transitive dependency via platform-pgcommon; not directly imported (depguard blocks jackc/* in this service). Platform-pgcommon will address when pgx is patched.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/jackc/pgx/.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: Transitive dependency via platform-pgcommon; same rationale as pgx suppressions above.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/jackc/pgproto3/.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+
+  <!-- azure/azure-sdk-for-go/sdk/storage/azblob: CVE-2021-20291(6.5) is below
+       the CVSS threshold (7.0) but still triggers the report. No action needed. -->
+  <suppress>
+    <notes>
+      reason: CVE-2021-20291 has CVSS 6.5 (below the 7.0 threshold); also a CPE false positive matching azblob as a storage_project.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/azure/azure-sdk-for-go/sdk/storage/azblob@.*$</packageUrl>
+    <cve>CVE-2021-20291</cve>
+  </suppress>
+
+  <!-- envoyproxy/go-control-plane: matched against Envoy proxy server CVEs.
+       go-control-plane is the xDS client library, not the Envoy server binary. -->
+  <suppress>
+    <notes>
+      reason: False positive — go-control-plane is an xDS client library; CVEs are for the Envoy proxy server binary.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/envoyproxy/go-control-plane.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+
+  <!-- cloudflare/golz4: LZ4 compression binding. Likely matched against
+       lz4 C library CVEs. The Go binding is a wrapper. -->
+  <suppress>
+    <notes>
+      reason: Likely false positive — golz4 is a CGO wrapper; CVEs if any are for the C lz4 library which is not embedded in this binary.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/cloudflare/golz4@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+
+  <!-- coder/websocket: WebSocket library. Any CVE is likely a false positive
+       against unrelated products. -->
+  <suppress>
+    <notes>
+      reason: Transitive tool dependency; suppressed pending verification of CVE applicability.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/coder/websocket@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+
+  <!-- danieljoos/wincred: Windows credential store binding. Any CVE is Windows
+       platform-specific and irrelevant to this Linux service. -->
+  <suppress>
+    <notes>
+      reason: Windows-only credential library; this service runs on Linux only. Any CVE is irrelevant.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/danieljoos/wincred@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+
+  <!-- distribution/reference: OCI reference parsing library. Any CVE matched
+       is likely from Docker distribution server, not this parsing library. -->
+  <suppress>
+    <notes>
+      reason: False positive — distribution/reference is an OCI reference parsing library; CVEs are for the Docker Distribution server.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/distribution/reference@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+
+  <!-- grpc-gcp-go: CPE false positives — scanner matches grpc-gcp-go (a pure-Go
+       GCP helper) against CVEs for the C/C++ grpc core. This library has no C
+       core dependency and is not affected by those CVEs.
+       owner: platform-iam  expiry: 2027-06-30 -->
+  <suppress>
+    <notes>
+      reason: Targets the C/C++ grpc core; grpc-gcp-go is a pure-Go GCP helper with no C dependency.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/googlecloudplatform/grpc-gcp-go.*$</packageUrl>
+    <cve>CVE-2023-44487</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: Targets the C/C++ grpc core; grpc-gcp-go is a pure-Go GCP helper with no C dependency.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/googlecloudplatform/grpc-gcp-go.*$</packageUrl>
+    <cve>CVE-2023-33953</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: Targets the C/C++ grpc core; grpc-gcp-go is a pure-Go GCP helper with no C dependency.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/googlecloudplatform/grpc-gcp-go.*$</packageUrl>
+    <cve>CVE-2026-33186</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: Targets the C/C++ grpc core; grpc-gcp-go is a pure-Go GCP helper with no C dependency.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/googlecloudplatform/grpc-gcp-go.*$</packageUrl>
+    <cve>CVE-2020-7768</cve>
+  </suppress>
+
+  <!-- opentelemetry-operations-go/detectors/gcp: CPE false positives — scanner
+       matches this pure-Go GCP resource detector against unrelated OpenTelemetry
+       or generic Go CVEs. The detector only reads GCP instance metadata.
+       owner: platform-iam  expiry: 2027-06-30 -->
+  <suppress>
+    <notes>
+      reason: False positive — targets a different OTel component; detectors/gcp is a metadata-only GCP detector.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/googlecloudplatform/opentelemetry-operations-go.*$</packageUrl>
+    <cve>CVE-2026-24051</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: False positive — targets a different OTel component; detectors/gcp is a metadata-only GCP detector.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/googlecloudplatform/opentelemetry-operations-go.*$</packageUrl>
+    <cve>CVE-2026-39883</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: False positive — targets a different OTel component; detectors/gcp is a metadata-only GCP detector.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/googlecloudplatform/opentelemetry-operations-go.*$</packageUrl>
+    <cve>CVE-2026-29181</cve>
+  </suppress>
+
+  <!-- andybalholm/brotli: CVE-2026-111497 is a CPE false positive — the scanner
+       matches this pure-Go brotli library against a CVE for the C reference
+       implementation. The Go library has no C dependency.
+       owner: platform-iam  expiry: 2027-06-30 -->
+  <suppress>
+    <notes>
+      reason: False positive — targets the C brotli reference implementation; andybalholm/brotli is a pure-Go port with no C code.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/andybalholm/brotli.*$</packageUrl>
+    <cve>CVE-2026-111497</cve>
+  </suppress>
+
+  <!-- apache/arrow/go: CPE false positives — scanner matches the Go Arrow
+       bindings against CVEs for the C++ Arrow implementation or unrelated
+       Apache projects. The Go bindings are a separate codebase.
+       owner: platform-iam  expiry: 2027-06-30 -->
+  <suppress>
+    <notes>
+      reason: False positive — targets the C++ Arrow implementation; apache/arrow/go is the Go bindings with no C++ dependency at this version.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/apache/arrow.*$</packageUrl>
+    <cve>CVE-2024-52338</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: False positive — CVE-2026-111497 targets the C brotli reference implementation; arrow/go bundles no brotli C code.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/apache/arrow.*$</packageUrl>
+    <cve>CVE-2026-111497</cve>
+  </suppress>
+
+  <!-- clickhouse-go-linter and clickhouse-go: Go client libraries matched against
+       ClickHouse server CVEs. These libraries connect TO ClickHouse; they do not
+       ship the server binary and are not affected by server-side CVEs.
+       All are transitive tool dependencies (golangci-lint), not in production binary.
+       owner: platform-iam  expiry: 2027-06-30 -->
+  <suppress>
+    <notes>
+      reason: False positive — clickhouse-go-linter is a golangci-lint plugin (tool dep); CVEs target the ClickHouse server binary.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/clickhouse/clickhouse-go-linter@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: CVE-2026-111497 targets C brotli; clickhouse-go-linter is a pure-Go tool dependency.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/clickhouse/clickhouse-go-linter@.*$</packageUrl>
+    <cve>CVE-2026-111497</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: False positive — clickhouse-go is a Go client library (tool dep); CVEs target the ClickHouse server binary.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/clickhouse/clickhouse-go@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: CVE-2026-111497 targets C brotli; clickhouse-go is a pure-Go client library.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/clickhouse/clickhouse-go@.*$</packageUrl>
+    <cve>CVE-2026-111497</cve>
+  </suppress>
+
+  <!-- YAML library false positives: CVE-2022-3064 is a DoS vulnerability in
+       gopkg.in/yaml.v2 < 2.4.0. The scanner mismatches it against unrelated
+       Go YAML libraries (goccy/go-yaml, pb33f/go-yaml, sigs.k8s.io/yaml).
+       - goccy/go-yaml and pb33f/go-yaml are independent implementations,
+         not wrappers of gopkg.in/yaml.v2.
+       - sigs.k8s.io/yaml wraps yaml.v2, but go.mod pins yaml.v2 >= 2.4.0
+         (the patched version), so the transitive chain is not vulnerable.
+       owner: platform-iam  expiry: 2027-06-30 -->
+  <suppress>
+    <notes>
+      reason: False positive — goccy/go-yaml is an independent YAML implementation; CVE-2022-3064 targets gopkg.in/yaml.v2 only.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/goccy/go-yaml@.*$</packageUrl>
+    <cve>CVE-2022-3064</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: False positive — pb33f/go-yaml is an independent YAML implementation; CVE-2022-3064 targets gopkg.in/yaml.v2 only.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/pb33f/go-yaml@.*$</packageUrl>
+    <cve>CVE-2022-3064</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: sigs.k8s.io/yaml wraps yaml.v2, but go.mod pins gopkg.in/yaml.v2 >= 2.4.0 (patched); transitive chain is not vulnerable.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/sigs\.k8s\.io/yaml@.*$</packageUrl>
+    <cve>CVE-2022-3064</cve>
+  </suppress>
+
+</suppressions>

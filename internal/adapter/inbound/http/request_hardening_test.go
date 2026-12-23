@@ -25,7 +25,7 @@ func entryFor(suffix, group string) map[string]any {
 	case "departments":
 		return map[string]any{"keycloak_group_name": group, "department_id": uuid.New().String()}
 	case "tenant-roles":
-		return map[string]any{"keycloak_group_name": group, "role_code": "tender_admin"}
+		return map[string]any{"keycloak_group_name": group, "role_id": "00000001-0000-0000-0000-000000000003"}
 	default:
 		return map[string]any{"keycloak_group_name": group, "role_code": "reviewer"}
 	}
@@ -105,8 +105,8 @@ func TestPUT_CaseVariantDuplicates_Rejected(t *testing.T) {
 			{"keycloak_group_name": "admins", "role_code": "approver"},
 		},
 		"tenant-roles": []map[string]any{
-			{"keycloak_group_name": "Admins", "role_code": "tender_admin"},
-			{"keycloak_group_name": "ADMINS", "role_code": "tenant_admin"},
+			{"keycloak_group_name": "Admins", "role_id": "00000001-0000-0000-0000-000000000003"},
+			{"keycloak_group_name": "ADMINS", "role_id": "00000001-0000-0000-0000-000000000002"},
 		},
 		"departments": []map[string]any{
 			{"keycloak_group_name": "Admins", "department_id": deptID},
@@ -173,7 +173,7 @@ func TestPUT_RoleAssignmentForbidden_Is403(t *testing.T) {
 	handler := newTestRouter(t, &fakeService{err: domain.ErrRoleAssignmentForbidden})
 	tid := uuid.New()
 	rec := putRaw(t, handler, pathForTenant(tid, "tenant-roles"), "application/json",
-		mustJSON(t, map[string]any{"mappings": []map[string]any{{"keycloak_group_name": "g", "role_code": "tenant_owner"}}}), tid, "tenant_admin")
+		mustJSON(t, map[string]any{"mappings": []map[string]any{{"keycloak_group_name": "g", "role_id": "00000001-0000-0000-0000-000000000001"}}}), tid, "tenant_admin")
 	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"errorCode":"ROLE_ASSIGNMENT_FORBIDDEN"`) {
 		t.Fatalf("expected 403 ROLE_ASSIGNMENT_FORBIDDEN, got %d: %s", rec.Code, rec.Body.String())
 	}

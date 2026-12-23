@@ -10,6 +10,52 @@ matching `## [X.Y.Z]` section before a version tag can be released.
 
 ## [Unreleased]
 
+### Added (2026-12-21 — ADR-0009: Dynamic tenant-level roles / Director & MD approval)
+
+- **ADR-0009 (Option C) — Company-defined roles.** The fixed `tenant_role` Postgres enum (`tenant_owner`, `tenant_admin`, `tender_admin`, `member`) is replaced by a dynamic `role_id uuid` column in `group_tenant_role_mappings` referencing the Catalog / Admin Config service's `roles` table. All IAM services are still in development so this is a clean migration with no compatibility period.
+
+  **What changed:**
+  - `group_tenant_role_mappings.role_code` → `role_id uuid` (migration `0003_dynamic_tenant_roles.up.sql`). The column is added as nullable; `0004` will enforce NOT NULL after the backfill is confirmed.
+  - GM-5 (`PUT /group-mappings/tenant-roles`) now accepts `role_id` (UUID from Catalog) instead of a fixed `role_code` string. Validation is a runtime CAT-I3 lookup (600 s `gm:roles` cache).
+  - GM-6 response now returns `role_id`, `role_name`, `role_display_name` instead of `role_code`.
+  - GM-I1 group-resolution response `tenant_role_mappings[].role_id` is now a UUID; `role_name` is enriched from the `gm:roles` cache.
+  - New `RoleCatalogChanged` consumer on `catalog-groupmap-roles-q` invalidates `gm:roles:{tenant}` on role create/update/retire (ADR-0009). Activated by `CATALOG_ROLES_SQS_QUEUE_URL`.
+  - New env vars: `CATALOG_ROLES_SQS_QUEUE_URL`, `CATALOG_ROLES_SQS_VISIBILITY_TIMEOUT`.
+  - `VerifyRuntime` startup check now rejects a binary deployed against a database that does not yet have the `role_id` column.
+  - New platform default roles seeded by Catalog: `director` (`requires_mfa=true`) and `managing_director` (`requires_mfa=true`), enabling Director/MD approval limits for large tenders (business requirement: Director above 5 M / risk 40; MD above 20 M / risk 60).
+
+  **Deploy sequence:**
+  1. Apply migration `0003` (adds `role_id` nullable + index).
+  2. Deploy the new binary (writes `role_id`; rejects if column is absent).
+  3. Backfill `role_id` from Catalog for any rows written before the migration.
+  4. Apply `0004` migration (enforces `NOT NULL`) — not yet in this repo.
+
+- **New Tier 3 metrics (Enterprise Platform Observability Standard):**
+  - `iam_group_mapping_write_duration_seconds{mapping_type, result}` — reconcile write end-to-end latency histogram (advisory-lock wait + DB write).
+  - `iam_group_mapping_resolution_duration_seconds{result}` — GM-I1 live Postgres resolution latency histogram.
+  - `iam_group_mapping_roles_invalidations_total{result}` — `gm:roles` cache invalidation counter.
+  - `iam_group_mapping_roles_catalog_request_seconds{outcome}` — CAT-I3 HTTP call latency histogram.
+  - All existing Tier 3 metrics now carry `tier_rationale` in `metrics-inventory.yaml`. Catalog dependency histograms have `migration_candidate` tracking `platform_dependency_request_seconds` pending governance.
+
+- **New CI gate:** `validate-dependencies.yml` — OWASP Dependency-Check on `go.mod`, blocking on CVSS ≥ 7.0. Needs secret `NVD_API_KEY`. Suppressions via `config/dependency-check-suppressions.xml`.
+
+- **Go 1.27.5**, **golang:1.27.5-bookworm** builder image, all platform libraries updated to latest:
+  - `platform-audit` v0.1.2 → v0.1.3
+  - `platform-events/v2` v2.4.0 → v2.6.0
+  - `platform-gincommon/v2` v2.9.0 → v2.12.0
+  - `platform-pgcommon/v2` v2.2.0 → v2.2.1
+
+### Fixed (2026-12-22 — ADR-0009 production-readiness)
+
+- **perf(validateRoles):** GM-5 write path now issues exactly one `GetRoles` call and builds a local `roleID→name` map for enrichment. Previously a cache miss under a Valkey write failure could issue N+2 serial HTTP requests to CAT-I3 (one per desired mapping + `ValidateRoles` + `lookupOwnerRoleID`). The fix reduces GM-5 to O(1) catalog calls regardless of the desired set size.
+- **fix(iam):** `deploy/iam/policy.json` now grants `sqs:ReceiveMessage`, `sqs:DeleteMessage`, and `sqs:ChangeMessageVisibility` for `catalog-groupmap-q` (`ConsumeCatalogDepartmentsQueue`) and `catalog-groupmap-roles-q` (`ConsumeCatalogRolesQueue`). Without these grants the optional consumers fail with `AccessDenied` at first poll even when the queue URL is set.
+- **fix(alerts):** New `GroupMappingRolesInvalidationFailing` alert mirrors `GroupMappingCatalogInvalidationFailing` — fires when >50 % of `gm:roles` invalidations fail over 15 minutes. Without it, a Valkey outage affecting the roles consumer produces no operational signal. Runbook section added for this alert plus the previously-unlinked `GroupMappingWriteLatencyHigh` and `GroupMappingResolutionLatencyHigh` runbook anchors.
+- **fix(helm):** `CATALOG_SQS_QUEUE_URL`, `CATALOG_ROLES_SQS_QUEUE_URL`, and their `_VISIBILITY_TIMEOUT` variants added to `values.yaml` (documented defaults) and `values-production.yaml` (empty placeholders with inline IRSA requirement comment).
+
+### Changed (2026-12-22 — platform-events v2.6.0)
+
+- **`platform-events/v2` v2.5.0 → v2.6.0** — syncs `platform_dependency_request_seconds` help text with platform-audit v0.1.3. No API, schema, or behaviour change to this service.
+
 ### Changed (2026-11-18 — platform-audit v0.1.2)
 
 - **`platform-audit` and `cmd/audittypecheck` v0.1.1 → v0.1.2.** The PATCH pins iam-audit-log v0.2.0 (one new entry type, Catalog's `config.plan.trial_profile.updated`); no API, schema or behaviour change here.

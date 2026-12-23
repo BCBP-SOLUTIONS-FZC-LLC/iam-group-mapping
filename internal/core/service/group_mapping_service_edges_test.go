@@ -29,7 +29,7 @@ func newTestDepsOn(t *testing.T, reg *prometheus.Registry, catalogActive ...uuid
 		cache:          newFakeCache(),
 		catalog:        newFakeCatalogClient(catalogActive...),
 	}
-	d.svc = service.NewGroupMappingService(d.deptRoleRepo, d.tenantRoleRepo, d.deptRepo, fakeResolver{d.deptRoleRepo, d.tenantRoleRepo, d.deptRepo}, d.cache, d.catalog, metrics, testLogger(), nooptrace.NewTracerProvider().Tracer("test"))
+	d.svc = service.NewGroupMappingService(d.deptRoleRepo, d.tenantRoleRepo, d.deptRepo, fakeResolver{d.deptRoleRepo, d.tenantRoleRepo, d.deptRepo}, d.cache, d.catalog, nil, metrics, testLogger(), nooptrace.NewTracerProvider().Tracer("test"))
 	return d
 }
 
@@ -145,7 +145,7 @@ func TestReplace_QueuedWriteCanceled_DeptAndTenantRole(t *testing.T) {
 	if _, err := d.svc.ReplaceDeptMappings(ctx, uuid.New(), testOwner, []domain.GroupDeptMapping{{KeycloakGroupName: "g", DepartmentID: dept}}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("dept: expected context.Canceled, got %v", err)
 	}
-	if _, err := d.svc.ReplaceTenantRoleMappings(ctx, uuid.New(), testOwner, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "g", RoleCode: domain.TenantAdmin}}); !errors.Is(err, context.Canceled) {
+	if _, err := d.svc.ReplaceTenantRoleMappings(ctx, uuid.New(), testOwner, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "g", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName}}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("tenant-role: expected context.Canceled, got %v", err)
 	}
 	if d.deptRepo.replaceCalls != 0 {

@@ -25,7 +25,7 @@ func TestGroupResolution_CombinedResultsAcrossAllThreeTables(t *testing.T) {
 		resolution: domain.GroupResolution{
 			DeptRoleMappings:   []domain.GroupDeptRoleMapping{{KeycloakGroupName: "super-users", RoleCode: domain.Approver}},
 			DeptMappings:       []domain.GroupDeptMapping{{KeycloakGroupName: "super-users", DepartmentID: uuid.New()}},
-			TenantRoleMappings: []domain.GroupTenantRoleMapping{{KeycloakGroupName: "super-users", RoleCode: domain.TenantAdmin}},
+			TenantRoleMappings: []domain.GroupTenantRoleMapping{{KeycloakGroupName: "super-users", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName}},
 		},
 	})
 	rec := doUnauthenticatedRequestWithBody(t, handler, http.MethodPost,

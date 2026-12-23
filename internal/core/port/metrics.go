@@ -8,6 +8,9 @@ package port
 const (
 	CacheKeyDepartments = "gm:departments"
 	CacheKeyMappings    = "gm:mappings"
+	// CacheKeyRoles is the gm:roles:{tenant} cache region (ADR-0009).
+	// Duplicated from internal/observability for the same reason as above.
+	CacheKeyRoles = "gm:roles"
 )
 
 // MetricsRecorder is the outbound port for recording cache hit/miss
@@ -22,4 +25,8 @@ type MetricsRecorder interface {
 	// (in seconds) and whether it succeeded. Feeds
 	// iam_group_mapping_catalog_request_seconds{outcome}.
 	RecordCatalogRequest(durationSecs float64, success bool)
+	// RecordRolesCatalogRequest records one CAT-I3 /api/v1/internal/roles call
+	// duration and outcome. Feeds
+	// iam_group_mapping_roles_catalog_request_seconds{outcome} (ADR-0009).
+	RecordRolesCatalogRequest(durationSecs float64, success bool)
 }

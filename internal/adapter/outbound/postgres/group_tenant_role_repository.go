@@ -33,17 +33,30 @@ func (r *GroupTenantRoleRepository) WithAuditor(a *Auditor) *GroupTenantRoleRepo
 	return r
 }
 
-const selectTenantRoleMappingsSQL = `
-SELECT id, tenant_id, keycloak_group_name, role_code, record_version, created_at, updated_at
+// selectTenantRoleMappingsBase is the FROM clause shared by all queries on
+// group_tenant_role_mappings. It includes `AND role_id IS NOT NULL` as an
+// additional filter appended to the caller's WHERE clause (not as a standalone
+// WHERE), so callers can safely append `WHERE tenant_id = $1 …` without
+// producing a double-WHERE syntax error.
+//
+// role_id IS NOT NULL rationale: migration 0003 adds role_id as nullable during
+// the staged deploy. Pre-migration rows have NULL role_id; including them would
+// cause uuid.UUID (a value type) to scan SQL NULL as uuid.Nil, silently
+// returning all-zero UUIDs in GM-6 and GM-I1 responses. Filtering them out is
+// safe. Remove this filter after migration 0004 enforces NOT NULL at the DB level.
+const selectTenantRoleMappingsBase = `
+SELECT id, tenant_id, keycloak_group_name, role_id, record_version, created_at, updated_at
 FROM group_tenant_role_mappings`
+
+// roleIDNotNullFilter is the additional AND clause appended after each
+// caller's WHERE predicate so that pre-migration NULL role_id rows are excluded.
+const roleIDNotNullFilter = ` AND role_id IS NOT NULL`
 
 func scanTenantRoleMapping(rows pgcommon.Rows) (domain.GroupTenantRoleMapping, error) {
 	var m domain.GroupTenantRoleMapping
-	var roleCode string
-	if err := rows.Scan(&m.ID, &m.TenantID, &m.KeycloakGroupName, &roleCode, &m.RecordVersion, &m.CreatedAt, &m.UpdatedAt); err != nil {
+	if err := rows.Scan(&m.ID, &m.TenantID, &m.KeycloakGroupName, &m.RoleID, &m.RecordVersion, &m.CreatedAt, &m.UpdatedAt); err != nil {
 		return domain.GroupTenantRoleMapping{}, err
 	}
-	m.RoleCode = domain.TenantRole(roleCode)
 	return m, nil
 }
 
@@ -59,8 +72,8 @@ func collectTenantRoleMappings(rows pgcommon.Rows) ([]domain.GroupTenantRoleMapp
 	return result, rows.Err()
 }
 
-// tenantRoleKey is the table's natural key (GTRM-1): at most one role per
-// group, identically to GDRM-1.
+// tenantRoleKey is the table's natural key (GTRM-1): at most one role per group.
+// ADR-0009: key is still the case-folded group name — one role UUID per group.
 func tenantRoleKey(m domain.GroupTenantRoleMapping) string {
 	return domain.TenantRoleKey(m)
 }
@@ -69,7 +82,7 @@ func tenantRoleKey(m domain.GroupTenantRoleMapping) string {
 func (r *GroupTenantRoleRepository) GetMappings(ctx context.Context, tenantID uuid.UUID) ([]domain.GroupTenantRoleMapping, error) {
 	var result []domain.GroupTenantRoleMapping
 	err := withTenantTx(ctx, r.pool, tenantID, func(ctx context.Context, tx pgcommon.Tx) error {
-		rows, err := tx.Query(ctx, selectTenantRoleMappingsSQL+` WHERE tenant_id = $1 ORDER BY keycloak_group_name`, tenantID)
+		rows, err := tx.Query(ctx, selectTenantRoleMappingsBase+` WHERE tenant_id = $1`+roleIDNotNullFilter+` ORDER BY keycloak_group_name`, tenantID)
 		if err != nil {
 			return fmt.Errorf("query group_tenant_role_mappings: %w", err)
 		}
@@ -94,8 +107,8 @@ func (r *GroupTenantRoleRepository) ResolveGroups(ctx context.Context, tenantID 
 }
 
 func resolveTenantRoleMappings(ctx context.Context, tx pgcommon.Tx, tenantID uuid.UUID, keys []string) ([]domain.GroupTenantRoleMapping, error) {
-	rows, err := tx.Query(ctx, selectTenantRoleMappingsSQL+`
-		WHERE tenant_id = $1 AND group_key = ANY($2::text[])
+	rows, err := tx.Query(ctx, selectTenantRoleMappingsBase+`
+		WHERE tenant_id = $1 AND group_key = ANY($2::text[])`+roleIDNotNullFilter+`
 		ORDER BY keycloak_group_name`, tenantID, keys)
 	if err != nil {
 		return nil, fmt.Errorf("query group_tenant_role_mappings by group name: %w", err)
@@ -105,9 +118,10 @@ func resolveTenantRoleMappings(ctx context.Context, tx pgcommon.Tx, tenantID uui
 }
 
 // ReplaceMappings implements GM-5's full-replacement reconcile, atomically
-// and idempotently, within a single tenant-scoped transaction. Rejection
-// of role_code == "member" is enforced by the service layer before this
-// method is ever called.
+// and idempotently, within a single tenant-scoped transaction.
+// ADR-0009: role_id (uuid) replaces role_code (enum). Rejection of the
+// member role and Catalog-existence validation are enforced by the service
+// layer (validateRoles) before this method is ever called.
 func (r *GroupTenantRoleRepository) ReplaceMappings(ctx context.Context, tenantID uuid.UUID, desired []domain.GroupTenantRoleMapping, guards ...func(current []domain.GroupTenantRoleMapping) error) ([]domain.GroupTenantRoleMapping, domain.ReconcileSummary, error) {
 	var result []domain.GroupTenantRoleMapping
 	var summary domain.ReconcileSummary
@@ -116,7 +130,22 @@ func (r *GroupTenantRoleRepository) ReplaceMappings(ctx context.Context, tenantI
 		if err := lockTenantTable(ctx, tx, "group_tenant_role_mappings", tenantID); err != nil {
 			return err
 		}
-		currentRows, err := tx.Query(ctx, selectTenantRoleMappingsSQL+` WHERE tenant_id = $1 ORDER BY created_at, id`, tenantID)
+		// Clean up ghost rows from migration 0003: pre-migration rows have
+		// role_id IS NULL. The reconcile filters them from `current` via
+		// roleIDNotNullFilter, so they are invisible to the diff — but they still
+		// hold their (tenant_id, group_key) unique-index slot. Any desired row
+		// whose group maps to a ghost row's key would cause a 23505 → 409 on
+		// INSERT. Deleting them here, inside the advisory lock and before the
+		// diff, is safe: they were never valid mappings (no role assigned) and
+		// removing them does not affect the reconcile's correctness. Remove this
+		// block after migration 0004 enforces NOT NULL at the DB level.
+		if _, ghostErr := tx.Exec(ctx,
+			`DELETE FROM group_tenant_role_mappings WHERE tenant_id = $1 AND role_id IS NULL`,
+			tenantID,
+		); ghostErr != nil {
+			return fmt.Errorf("cleanup pre-migration null role_id ghost rows: %w", ghostErr)
+		}
+		currentRows, err := tx.Query(ctx, selectTenantRoleMappingsBase+` WHERE tenant_id = $1`+roleIDNotNullFilter+` ORDER BY created_at, id`, tenantID)
 		if err != nil {
 			return fmt.Errorf("read current group_tenant_role_mappings: %w", err)
 		}
@@ -150,15 +179,15 @@ func (r *GroupTenantRoleRepository) ReplaceMappings(ctx context.Context, tenantI
 
 		// Reconcile keys by keycloak_group_name only (GTRM-1: at most one
 		// role per group), so a row "retained" by that key can still carry
-		// a different desired role_code — e.g. an admin promoting a group
-		// from member-adjacent to owner-tier without renaming it. Reconcile
+		// a different desired role_id — e.g. an admin re-mapping a group
+		// from tender_admin to director without renaming the group. Reconcile
 		// itself has no notion of this (it only computes insert/delete by
 		// key), so it has to be detected here: any desired row whose key
-		// matches an existing row's key but whose role_code differs gets
+		// matches an existing row's key but whose role_id differs gets
 		// an explicit UPDATE. Without this, the LLD's own documented
 		// "insert or update" semantics (§5.4 P29-1..3) silently degrade to
 		// "insert or no-op" — the request succeeds with 200 OK but the
-		// role_code change is dropped.
+		// role_id change is dropped. (ADR-0009: was role_code enum comparison.)
 		stored, err := storedGroupKeys(ctx, tx, "group_tenant_role_mappings", tenantID)
 		if err != nil {
 			return err
@@ -182,19 +211,20 @@ func (r *GroupTenantRoleRepository) ReplaceMappings(ctx context.Context, tenantI
 			// "owners" is the same row) — otherwise a case-only rename would
 			// return 200 while silently keeping the old spelling — or when
 			// its stored group_key is stale (see storedGroupKeys).
-			if !retained || (existing.RoleCode == m.RoleCode && existing.KeycloakGroupName == m.KeycloakGroupName && stored[existing.ID] == key) {
+			// ADR-0009: compare by RoleID (uuid) instead of RoleCode (enum).
+			if !retained || (existing.RoleID == m.RoleID && existing.KeycloakGroupName == m.KeycloakGroupName && stored[existing.ID] == key) {
 				continue
 			}
 			updIDs = append(updIDs, existing.ID.String())
 			updNames = append(updNames, m.KeycloakGroupName)
 			updKeys = append(updKeys, key)
-			updRoles = append(updRoles, string(m.RoleCode))
+			updRoles = append(updRoles, m.RoleID.String())
 		}
 		if len(updIDs) > 0 {
 			tag, execErr := tx.Exec(ctx, `
 				UPDATE group_tenant_role_mappings AS m
-				SET role_code = u.role_code::tenant_role, keycloak_group_name = u.name, group_key = u.key
-				FROM unnest($1::uuid[], $2::text[], $3::text[], $4::text[]) AS u(id, name, key, role_code)
+				SET role_id = u.role_id::uuid, keycloak_group_name = u.name, group_key = u.key
+				FROM unnest($1::uuid[], $2::text[], $3::text[], $4::uuid[]) AS u(id, name, key, role_id)
 				WHERE m.id = u.id`,
 				updIDs, updNames, updKeys, updRoles,
 			)
@@ -205,15 +235,17 @@ func (r *GroupTenantRoleRepository) ReplaceMappings(ctx context.Context, tenantI
 		}
 
 		if len(toInsert) > 0 {
-			names, keys, roles := make([]string, len(toInsert)), make([]string, len(toInsert)), make([]string, len(toInsert))
+			names := make([]string, len(toInsert))
+			keys := make([]string, len(toInsert))
+			roleIDs := make([]string, len(toInsert))
 			for i, m := range toInsert {
-				names[i], keys[i], roles[i] = m.KeycloakGroupName, tenantRoleKey(m), string(m.RoleCode)
+				names[i], keys[i], roleIDs[i] = m.KeycloakGroupName, tenantRoleKey(m), m.RoleID.String()
 			}
 			if _, execErr := tx.Exec(ctx, `
-				INSERT INTO group_tenant_role_mappings (tenant_id, keycloak_group_name, group_key, role_code)
-				SELECT $1, name, key, role_code::tenant_role
-				FROM unnest($2::text[], $3::text[], $4::text[]) AS t(name, key, role_code)`,
-				tenantID, names, keys, roles,
+				INSERT INTO group_tenant_role_mappings (tenant_id, keycloak_group_name, group_key, role_id)
+				SELECT $1, name, key, role_id::uuid
+				FROM unnest($2::text[], $3::text[], $4::uuid[]) AS t(name, key, role_id)`,
+				tenantID, names, keys, roleIDs,
 			); execErr != nil {
 				return fmt.Errorf("insert group_tenant_role_mappings: %w", execErr)
 			}
@@ -225,7 +257,7 @@ func (r *GroupTenantRoleRepository) ReplaceMappings(ctx context.Context, tenantI
 			return auditErr
 		}
 
-		finalRows, err := tx.Query(ctx, selectTenantRoleMappingsSQL+` WHERE tenant_id = $1 ORDER BY keycloak_group_name`, tenantID)
+		finalRows, err := tx.Query(ctx, selectTenantRoleMappingsBase+` WHERE tenant_id = $1`+roleIDNotNullFilter+` ORDER BY keycloak_group_name`, tenantID)
 		if err != nil {
 			return fmt.Errorf("reselect group_tenant_role_mappings: %w", err)
 		}

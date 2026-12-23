@@ -101,22 +101,28 @@ func (m GroupDeptRoleMapping) Validate() error {
 
 // GroupTenantRoleMapping maps a Keycloak group name to a tenant-level role
 // within a tenant. Backed by group_tenant_role_mappings.
+//
+// ADR-0009 (Option C): RoleCode (fixed enum) is replaced by RoleID (uuid from
+// Catalog) + RoleName (resolved from gm:roles cache for display and owner-guard).
+// Validation against Catalog happens in the service layer via validateRoles;
+// Validate() here only checks the group name and that RoleID is non-nil.
 type GroupTenantRoleMapping struct {
 	Base
 	KeycloakGroupName string
-	RoleCode          TenantRole
+	RoleID            uuid.UUID
+	RoleName          string // resolved from gm:roles cache; empty until enriched
 }
 
-// Validate checks field-level invariants, including the business rule that
-// "member" can never be assigned via a group mapping.
+// Validate checks field-level invariants for persistence. Catalog role
+// existence and assignability are checked separately by the service layer.
 func (m GroupTenantRoleMapping) Validate() error {
 	if err := validateGroupName(m.KeycloakGroupName); err != nil {
 		return err
 	}
-	if !m.RoleCode.Valid() {
-		return NewError(ErrCodeInvalidRequest, "role_code is invalid")
+	if m.RoleID == uuid.Nil {
+		return NewError(ErrCodeInvalidRequest, "role_id is required")
 	}
-	return ValidateAssignableTenantRole(m.RoleCode)
+	return nil
 }
 
 // GroupDeptMapping maps a Keycloak group name to a department within a

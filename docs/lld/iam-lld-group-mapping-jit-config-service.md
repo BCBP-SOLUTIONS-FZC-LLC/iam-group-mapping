@@ -9,8 +9,8 @@
 | Parent decision | ADR-0007 (Option B), extracted from `org_membership_lld_5.md` |
 | Subsystem | Identity & Access Management |
 | Wave | 2 of 3 (parallel with Wave 1; no cross-wave dependency) |
-| Version | 2.32 |
-| Date | 2026-08-13 (revision 2.4: 2026-08-21; revision 2.5: 2026-08-21; revision 2.6: 2026-08-21; revision 2.7: 2026-08-21; revision 2.8: 2026-08-25; revision 2.9: 2026-08-25; revision 2.10: 2026-08-26; revision 2.11: 2026-08-26; revision 2.12: 2026-08-26; revision 2.13: 2026-08-26; revision 2.14: 2026-08-26; revision 2.15: 2026-09-09; revision 2.16: 2026-09-09; revision 2.17: 2026-09-09; revision 2.18: 2026-09-09; revision 2.19: 2026-09-23; revision 2.20: 2026-09-29; revision 2.21: 2026-09-29; revision 2.22: 2026-09-29; revision 2.23: 2026-10-03; revision 2.24: 2026-10-03; revision 2.25: 2026-10-03; revision 2.26: 2026-10-03; revision 2.27: 2026-10-06; revision 2.28: 2026-10-06; revision 2.29: 2026-10-15; revision 2.30: 2026-10-16; revision 2.31: 2026-10-21; revision 2.32: 2026-11-18) |
+| Version | 2.33 |
+| Date | 2026-08-13 (revision 2.4: 2026-08-21; revision 2.5: 2026-08-21; revision 2.6: 2026-08-21; revision 2.7: 2026-08-21; revision 2.8: 2026-08-25; revision 2.9: 2026-08-25; revision 2.10: 2026-08-26; revision 2.11: 2026-08-26; revision 2.12: 2026-08-26; revision 2.13: 2026-08-26; revision 2.14: 2026-08-26; revision 2.15: 2026-09-09; revision 2.16: 2026-09-09; revision 2.17: 2026-09-09; revision 2.18: 2026-09-09; revision 2.19: 2026-09-23; revision 2.20: 2026-09-29; revision 2.21: 2026-09-29; revision 2.22: 2026-09-29; revision 2.23: 2026-10-03; revision 2.24: 2026-10-03; revision 2.25: 2026-10-03; revision 2.26: 2026-10-03; revision 2.27: 2026-10-06; revision 2.28: 2026-10-06; revision 2.29: 2026-10-15; revision 2.30: 2026-10-16; revision 2.31: 2026-10-21; revision 2.32: 2026-11-18; revision 2.33: 2026-12-22) |
 | Status | Approved for implementation |
 | Audience | Core Org & Membership engineering (I-10 caller, §8), Catalog / Admin Config Service team (department-validity provider, §6), SRE |
 | Owner database | RDS PostgreSQL `group_mapping` |
@@ -53,6 +53,7 @@
 | 2.27 | 2026-10-06 | **Compatibility and audit-log integration (COMPAT-024 + GM-OMA-12 fix); no route, table, or schema changed.** (1) **AsyncAPI (§7.3):** `producer-lifecycle-status` for `TenantMembershipsPurged` corrected from `unknown` to `active` after cross-verification against `iam-org-membership/api/asyncapi.yaml` (COMPAT-024). (2) **Catalog consumer (§7.1, §6.3):** `CatalogConsumer` (`internal/adapter/inbound/consumer/catalog_consumer.go`) added — an optional second SQS consumer that receives `DepartmentCatalogChanged` from `catalog-groupmap-q` (iam-catalog-admin, SNS fan-out) and calls `cache.InvalidateDepartments` to drop the `gm:departments` key, so GM-4 validates against fresh catalog data instead of a stale up-to-600s entry (GM-OMA-12). No inbox dedup, no DLQ routing — invalidation is idempotent. Started only when `CATALOG_SQS_QUEUE_URL` is set. `port/cache.go` gained `InvalidateDepartments(ctx) error`, implemented by `valkey.Cache`. Two new Tier 3 metrics: `iam_group_mapping_catalog_invalidations_total{result}` (pre-initialized at 0) and `iam_group_mapping_audit_write_failures_total{entry_type}` (pre-initialized at 0 for each of the three entry types), bringing the Tier 3 total to 12. (3) **AL-5 audit integration (§7.5, §18):** new `port.AuditLogClient` interface (`WriteGroupMappingEntry`) and `internal/adapter/outbound/auditlog/Client` — a best-effort, mTLS HTTP adapter calling AL-5 (`POST /api/v1/internal/audit-entries`). GM-2, GM-4, and GM-5 PUT handlers fire a detached goroutine (cap-50 semaphore; drops and logs on overflow) after the HTTP 200 is sent, with a 5s timeout, UUIDv5 Idempotency-Key, W3C traceparent/x-request-id propagation captured synchronously before the span ends, and a UUID-guard on `actorID`. Optional: `auditClient` is nil when `AUDIT_LOG_BASE_URL` is unset. Three entry types registered in the audit-log taxonomy (`config.group_mapping.{department_roles,departments,tenant_roles}.changed`). |
 | 2.30 | 2026-10-16 | **Library upgrades and RFC 9457 error-response adoption; no route, event, table, or invariant changed.** (1) **Library bumps (§3.1, §3.3.1, §11.2):** `platform-gincommon` v1.6.0 → v2.0.0 (major — adds RFC 9457 Problem Details error serialization and `platform_unclassified_errors_total{transport}` metric); `platform-pgcommon/v2` v2.0.1 → v2.0.2 (patch; no API change). (2) **RFC 9457 error responses (§5.1, §5.5, §17):** all HTTP error responses now use `Content-Type: application/problem+json` with shape `{type, title, status, detail, traceId, errorCode, tenantId, timestamp}`. The old `gincommon.ErrorResponse` structure (`error`, `status`, `trace_id`, `request_id`) is removed platform-wide. Services use `gincommon.AbortWithProblem` with typed `problem.*Error` exceptions; error serialization is owned entirely by `platform-gincommon/v2`. §17's example envelope is updated to the RFC 9457 shape; `errors.go` annotation and §5.1/§5.5 convention references updated accordingly. (3) **New metric (§11.2):** `platform_unclassified_errors_total{transport}` added to the platform-gincommon library-owned metric list — counts errors that fall outside all classified categories, by transport layer (HTTP in this service). |
 | 2.31 | 2026-10-21 | **RFC 9457 adoption finished — business errorCodes; no route, event, table, or invariant changed.** (1) **Errors (§5.5, §17):** each domain code is registered once with `problem.MustType("iam-group-mapping", …)` (`errors.go` `domainTypes`): fixed status, `errorCode` = the domain code in UPPER_SNAKE (`MAPPING_CONFLICT`, `INVALID_ROLE`, …), type URI `…/iam-group-mapping/{name}`, and the domain message as `detail`. Previously a hand-written status switch sent the platform's generic code (`CONFLICT`, `BAD_REQUEST`, …) with the domain code as `detail`. Cross-cutting errors keep the platform types (`UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `METHOD_NOT_ALLOWED`, `UNSUPPORTED_MEDIA_TYPE`, `INTERNAL_ERROR`). (2) **Request binding (§5.5, §10.3):** every body binds through `gincommon.ShouldBindJSON`: a malformed/empty body or a failed `binding:` tag is `400 VALIDATION_FAILED` (with `validationErrors`), and a body over the 1 MiB cap is `413 PAYLOAD_TOO_LARGE` (previously `400 invalid_request`). (3) **Swagger:** `ProblemResponse` is now an alias of `problem.Problem`. (4) **AL-5 client (§18.3):** a permanent rejection is described from the callee's problem body via `problem.FromResponse` (`errorCode` + `detail`). |
+| 2.33 | 2026-12-22 | **ADR-0009 (dynamic tenant-level roles) — `group_tenant_role_mappings.role_code tenant_role` replaced by `role_id uuid`; `chk_gtrm_no_member` CHECK removed; new `idx_gtrm_tenant_role_id (tenant_id, role_id)` index; migration 0003 documented (§4.2.2, §4.4). GM-5 request now carries `role_id` UUID (from Catalog); GM-5/GM-6 responses now carry `role_id` + `role_name` + `role_display_name` instead of `role_code` (§5.4, §5.5). GM-I1 `tenant_role_mappings[]` items now carry `role_id` UUID + `role_name` instead of `role_code` (§5.4). New `port.RolesCatalogClient` outbound port (`GetRoles`, `ValidateRoles`, `RoleNameByID`; §3.3.5). New `RolesConsumer` on `catalog-groupmap-roles-q` (`CATALOG_ROLES_SQS_QUEUE_URL`; §7.1). New cache region `gm:roles:{tenant_id}` (600s TTL, invalidated by `RoleCatalogChanged`; §6, §6.5). New env vars `CATALOG_ROLES_SQS_QUEUE_URL` and `CATALOG_ROLES_SQS_VISIBILITY_TIMEOUT` (§12). Security: `lookupOwnerRoleID` resolves the owner role UUID before the reconcile lock; `CheckOwnerMappingsUnchanged` now compares by `RoleID` (UUID), not `role_code` string, so it works correctly against rows fetched from the DB (§5.2). New platform default roles: `director` and `managing_director` (both `requires_mfa=true`; §4.1). `tenant_role` ENUM and `chk_gtrm_no_member` CHECK are retained for the down-migration path; the `selectTenantRoleMappingsBase` query adds `AND role_id IS NOT NULL` to skip ghost rows written by the old binary during the deployment window (§4.2.2). No invariant added or removed — GM-EVT-2 updated to list `RoleCatalogChanged` as the third consumed event type. |
 | 2.32 | 2026-11-18 | **platform-audit v0.1.0 adopted in outbox mode for Audit Log (AL-5) entries; one new audited action (the purge cascade); the purge cascade becomes one transaction; still zero events published.** (1) **Audit (§3.3.4, §7.5):** GM-2/GM-4/GM-5 no longer POST to AL-5 from a detached goroutine after the 200 (best-effort, cap-50 semaphore, dropped on overflow, never retried, key `uuidv5(tenant, entry_type, time.Now())`). The service attaches a `port.AuditRecord` to the context (`port.WithAuditRecord`) and the repository's `postgres.Auditor` (over one `auditoutbox.Enqueuer`) enqueues it into the library-owned `pending_audit_entries` inside the same `withTenantTx` reconcile, after the diff is applied, so the entry exists iff the write commits (one per committed PUT, including an empty diff). Key `NewKeyStrict(entry_type, tenant, reconcile_id)` with `reconcile_id` minted in the transaction; `occurred_at` taken in the transaction; actor the `x-user-id` subject (an empty or non-UUID actor is skipped and counted in `platform_audit_invalid_entries_total{reason="actor"}`; the write commits); target `{tenant, id}`; metadata `group_names` + `mapping_count`, `group_names` truncated to fit `AUDIT_MAX_METADATA_BYTES` with `group_names_truncated`; action `update`, `source_event_type` `GroupMappingChanged`. Delivered by `auditoutbox.Runner`. Removed: `internal/adapter/outbound/auditlog`, `port.AuditLogClient`, `auditWorkerCap`/`auditSem`. (2) **Purge cascade (§8.4, §8.5.5, §9):** `TenantMembershipsPurged` now runs in ONE transaction (`postgres.TenantPurgeRepository`, `port.TenantMappingsPurger`: lock and delete all three tables, then enqueue `config.group_mapping.purged` — action `delete`, `source_event_type` `GroupMappingsPurged`, system actor `…00a1`, metadata `event_id` + per-table deleted counts, key `NewKeyStrict("purged", event_id)`, `occurred_at` = envelope time, or processing time with a WARN). Previously three separate transactions. `HandleTenantOffboarded` takes a `port.PurgeEvent{ID, OccurredAt}`. The type is producer-restricted, so `AUDIT_SOURCE_SERVICE` must stay `iam-group-mapping`. (3) **Schema and roles (§4.2.4, §4.3, §4.4):** `RunMigrations` applies `auditoutbox.ApplySchema` (tracked in `platform_audit_schema_migrations`) after the inbox schema and before `0001_init`; new `0002_audit_outbox`: ENABLE + FORCE RLS on `pending_audit_entries`, `tenant_isolation` (same `NULLIF` expression), `REVOKE ALL FROM PUBLIC`, `group_mapping_app` `SELECT, INSERT`, new role `group_mapping_audit_drainer` (`NOLOGIN NOSUPERUSER NOBYPASSRLS`, unsafe existing role refused, password provisioned out of band) with `SELECT, INSERT, UPDATE, DELETE`, schema `USAGE` and the `audit_drainer_all` policy. (4) **Runtime (§11.4, §13.7):** `CheckEnqueueAccess` at startup; the runner on its own `audit_drainer` pool (2 connections) from `AUDIT_DRAINER_DATABASE_URL` (unset: not started, WARN, entries queue — refused in production); started in the errgroup, stopped in parallel with the SQS consumer (`auditStopTimeout` 10 s, no change to the worst case); `Runner.Alive` in `/healthz` (`503 {"status":"unhealthy","audit_runner":"stalled"}`), never `/readyz`. (5) **Config (§12):** platform-audit's `config.FromLookup` reads `AUDIT_*` (`AUDIT_LOG_BASE_URL` empty = delivery disabled, `AUDIT_LOG_TIMEOUT` 5 s in 1–25 s, `AUDIT_SOURCE_SERVICE` defaulting to and required to be `iam-group-mapping`, `AUDIT_CALLER_DOMAIN` `iam`); the service's own parsing of the first two is gone; new `AUDIT_DRAINER_DATABASE_URL` (required in production, dev password refused). (6) **Chart and IAM (§10.2, §18.3):** `serviceAccount.name: iam-group-mapping` in `values.yaml` and `values-production.yaml` (was release-derived / `group-mapping-jit-config`) — Audit Log admits only `cluster.local/ns/iam/sa/iam-group-mapping`; IRSA trust subject default follows (role name unchanged); `AUDIT_LOG_BASE_URL`/`AUDIT_LOG_TIMEOUT` env, `AUDIT_DRAINER_DATABASE_URL` secret, `networkPolicy.egress.auditLog` (8080; its `to` is required under `strictProduction`). (7) **Observability (§11.2, §11.6):** 17 `platform_audit_*` families (canonical) via `audit.InitMetrics`; the library's rules vendored as a second PrometheusRule (`templates/prometheusrule-platform-audit.yaml`); `iam_group_mapping_audit_write_failures_total` and `GroupMappingAuditWriteFailing` removed (Tier 3: thirteen → twelve collectors). (8) **CI/tests (§13.5, §14.2):** `make audit-typecheck` in `validate-quality.yml` (warnings); `audittest.RequireKnownTypes` (blocking) and `test/integration/audit_outbox_test.go`. (9) **Late hardening (same revision):** `port.AuditRecord.SystemActor` is explicit and set only by the purge — an empty or non-UUID `ActorUserID` is never attributed to the system actor; the library skips it and counts `platform_audit_invalid_entries_total{reason="actor"}`. `VerifyRuntime` also checks `pending_audit_entries` (RLS enabled + forced, `tenant_isolation` the only permissive policy, ownership) and refuses an app role that is a member of `group_mapping_audit_drainer` (`ErrUnsafeRuntimeRole` text updated); new `postgres.VerifyDrainerRuntime` (`ErrUnsafeDrainerRole`) in `buildAudit` right after the drainer pool opens. `0002_audit_outbox` refuses a drainer that is or is a member of a `SUPERUSER`/`BYPASSRLS` role and any app/drainer membership in either direction; its down migration leaves RLS `ENABLE` + `FORCE` on. New tests `test/rls/audit_outbox_rls_test.go`, `test/integration/audit_roles_test.go`, `test/integration/audit_fault_test.go` (§14.2, §14.5). `scripts/validate_events.sh` patterns exclude `auditoutbox`; `api/asyncapi.yaml` says "no event outbox" and lists the purge's audit enqueue. Shutdown: the drainer pool's `DrainAndClose` is bounded at 2 s (`auditDrainerCloseTimeout`), sequential after the runner stopped — worst case 84 s, 6 s under the 90 s grace period (§13.7). GM-EVT-1 unchanged: the outbox is audit-only, not an event outbox. Go-live per environment: Audit Log admits the ServiceAccount, `Client.Probe` returns `ProbeAdmitted`, parked rows have a named owner (`docs/runbooks.md`). |
 
 ---
@@ -161,7 +162,11 @@ group-mapping-jit-config/
 │   │   │   │                                 NormalizeGroupName, GroupKey (the single case-folding authority)
 │   │   │   ├── authorization.go           # Actor, CheckOwnerMappingsUnchanged (GM-5 ownership rule, §5.2), ReconcileSummary
 │   │   │   ├── dept_role.go               # DeptRole enum (preparator/reviewer/approver) + Valid()/Parse
-│   │   │   ├── tenant_role.go             # TenantRole enum + ValidateAssignableTenantRole (rejects member)
+│   │   │   ├── tenant_role.go             # TenantRole enum (retained for migration down-path only; ADR-0009 removed
+│   │   │   │                                ValidateAssignableTenantRole/ParseTenantRole/AllTenantRoles — superseded by
+│   │   │   │                                CatalogRole.IsAssignable in catalog_role.go)
+│   │   │   ├── catalog_role.go            # CatalogRole (ADR-0009): runtime role from Catalog; IsPlatformDefault/IsAssignable;
+│   │   │   │                                TenantOwnerRoleName/TenantAdminRoleName/DirectorRoleName/ManagingDirectorRoleName consts
 │   │   │   ├── reconcile.go               # Reconcile[T any] — the generic full-replacement diff algorithm (§8.5)
 │   │   │   └── errors.go                  # Error{Code,Message}; ErrInvalidRole, ErrInvalidRequest,
 │   │   │                                     ErrDepartmentNotInCatalog, ErrCatalogUnavailable
@@ -169,10 +174,12 @@ group-mapping-jit-config/
 │   │   │   ├── repository.go              # GroupDeptRoleRepository / GroupTenantRoleRepository / GroupDeptRepository;
 │   │   │   │                                 GroupResolver (GM-I1, all three tables in one tenant transaction);
 │   │   │   │                                 TenantMappingsPurger + PurgeCounts (purge cascade, one transaction, §8.4)
-│   │   │   ├── cache.go                   # Cache — Get/SetDepartments, Get/Set/InvalidateMappings, InvalidateDepartments, Ping
+│   │   │   ├── cache.go                   # Cache — Get/SetDepartments, Get/Set/InvalidateDepartments;
+│   │   │   │                                Get/SetRoles/InvalidateRoles (ADR-0009, gm:roles:{tenant}); Get/Set/InvalidateMappings; Ping
 │   │   │   ├── audit.go                   # AL-5 entry/source-event-type consts, AuditEntryTypes; AuditRecord +
 │   │   │   │                                 WithAuditRecord/AuditRecordFromContext; PurgeEvent (§7.5)
-│   │   │   ├── catalog.go                 # CatalogClient — ValidateDepartments, Ping
+│   │   │   ├── catalog.go                 # CatalogClient — ValidateDepartments, Ping (gm:departments / GM-4)
+│   │   │   ├── catalog_roles.go           # RolesCatalogClient (ADR-0009) — GetRoles, ValidateRoles, RoleNameByID (gm:roles / GM-5; §3.3.5)
 │   │   │   ├── metrics.go                 # MetricsRecorder — RecordCacheHit; CacheKeyDepartments/CacheKeyMappings
 │   │   │   ├── service.go                 # inbound ports: GroupMappingService, TenantOffboardingService
 │   │   │   └── logger.go                  # Logger interface only (matches gincommon's/platform-events' own shape, §11.3)
@@ -205,6 +212,7 @@ group-mapping-jit-config/
 │       │   │   └── swagger_initializer.go # custom swagger-initializer.js
 │       │   └── consumer/
 │       │       ├── catalog_consumer.go         # optional SQS: catalog-groupmap-q — DepartmentCatalogChanged → cache.InvalidateDepartments (GM-OMA-12); CatalogOptions(visibilityTimeout, logger, metrics) with catalogDLQObserveReceiveCount=4, catalogDrainTimeout=12s, catalogDeadLetterHandler; NewCatalogConsumer takes tracer arg, Handle opens a span
+│       │       ├── roles_consumer.go           # optional SQS: catalog-groupmap-roles-q — RoleCatalogChanged → cache.InvalidateRoles (ADR-0009); RolesOptions(visibilityTimeout, logger, metrics) with rolesDLQObserveReceiveCount=4, rolesHandlerTimeout=10s, rolesDrainTimeout=12s, rolesDeadLetterHandler; Handle opens a span; no inbox dedup, no DLQ forwarding
 │       │       ├── offboarding_consumer.go     # SQS: tenant-lifecycle-groupmap-q — Handle, WithDedup (§7.1, §8.5.5)
 │       │       ├── pipeline.go                 # Pipeline — DLQ routing → rejectMalformed → schema validation → inbox → Handle
 │       │       ├── dlq.go                      # dlqReason + routeRejectsToDLQ — permanent rejects to the DLQ as the original message (§7.1)
@@ -227,7 +235,8 @@ group-mapping-jit-config/
 │           │   ├── migrate.go             # //go:embed migrations/*.sql + RunMigrations — inbox.ApplySchema (processed_events),
 │           │   │                             auditoutbox.ApplySchema (pending_audit_entries), then the service's
 │           │   │                             migrations via pgcommon's migrate.Runner (§4.4)
-│           │   └── migrations/            # embedded SQL — 0001_init (squashed pre-deploy) and 0002_audit_outbox (up/down)
+│           │   └── migrations/            # embedded SQL — 0001_init (squashed pre-deploy), 0002_audit_outbox (up/down),
+│           │                                 0003_dynamic_tenant_roles (up/down, ADR-0009: adds role_id column + idx_gtrm_tenant_role_id to group_tenant_role_mappings)
 │           ├── valkey/
 │           │   ├── client.go              # NewClient(ClientConfig) — go-redis/v9
 │           │   └── cache.go               # Cache impl — gm:departments (600s), gm:mappings:{tenant}:local (120s), §6
@@ -314,18 +323,24 @@ This service's library footprint is the second-simplest in the IAM stack (after 
 flowchart LR
     Router["inbound/http router.go"] -->|"ObservabilityMiddlewares,<br/>ProtectedMiddlewares (GM-1..GM-6 only)"| GinCommon["platform-gincommon"]
     Consumer["inbound/consumer<br/>offboarding_consumer.go · pipeline.go · dlq.go · options.go"] -->|"NewSQSConsumer,<br/>WithMaxReceiveCount(4),<br/>WithConsumerCodec(GlueDecodeCodec),<br/>WithDLQForwarding, DLQPublisher, inbox"| Events["platform-events"]
+    CatConsumer["inbound/consumer<br/>catalog_consumer.go"] -->|"NewSQSConsumer (optional)"| Events
+    RolesConsumer["inbound/consumer<br/>roles_consumer.go (ADR-0009)"] -->|"NewSQSConsumer (optional)"| Events
     Router --> Svc["core/service"]
     Consumer --> Svc
+    CatConsumer -->|"cache.InvalidateDepartments"| Cache["outbound/valkey"]
+    RolesConsumer -->|"cache.InvalidateRoles"| Cache
     Svc --> Repo["outbound/postgres"]
-    Svc --> Cache["outbound/valkey"]
+    Svc --> Cache
     Svc --> CatClient["outbound/catalogclient"]
+    Svc --> RolesCatClient["outbound/rolescatalogclient<br/>(ADR-0009, §3.3.5)"]
     Repo -->|"WithGUCSet,<br/>RunInTx"| PgCommon["platform-pgcommon"]
     Repo -->|"Enqueuer.Enqueue in the write tx<br/>(2.32, §7.5)"| Audit["platform-audit<br/>auditoutbox"]
     Audit -->|"Runner: AL-5 delivery<br/>(audit_drainer pool)"| AuditSvc[("Audit Log service")]
     CatClient -->|"GET /internal/departments<br/>(cache-aside, gm:departments)"| CatSvc[("Catalog Service")]
+    RolesCatClient -->|"GET /internal/roles<br/>(cache-aside, gm:roles:{tenant})"| CatSvc
     Cache --> ValkeyDB[("Valkey")]
     PgCommon --> PG[("Postgres — group_mapping")]
-    Events --> SQS[("SQS — tenant-lifecycle-groupmap-q")]
+    Events --> SQS[("SQS — tenant-lifecycle-groupmap-q<br/>+ catalog-groupmap-q<br/>+ catalog-groupmap-roles-q")]
 ```
 
 #### 3.3.1 `platform-gincommon`
@@ -351,7 +366,7 @@ Two pieces of pgcommon's pool wiring documented as inactive in earlier revisions
 
 GM-I1, being a pure read with no write, is the one route where `RunInTx` is used for a `SELECT`-only transaction rather than a mutation — still GUC-bound, since the read must be tenant-scoped exactly like a write (§10.1).
 
-**Correction (revision 2.11, superseded):** revision 2.11 removed a claim that pgcommon's error-classification helpers map SQLSTATEs to §17's codes, because at the time no code called them. Since revisions 2.16–2.22 `wrapConnErr` does call them (above) — `23505` maps to `mapping_conflict`, `57014` to `request_timeout`, connectivity/resource classes to `db_unavailable`. `IsCheckViolation`/`IsForeignKeyViolation` are still not used: the service layer rejects `role_code='member'` before the `chk_gtrm_no_member` CHECK can fire, and there are no local foreign keys (§4).
+**Correction (revision 2.11, superseded):** revision 2.11 removed a claim that pgcommon's error-classification helpers map SQLSTATEs to §17's codes, because at the time no code called them. Since revisions 2.16–2.22 `wrapConnErr` does call them (above) — `23505` maps to `mapping_conflict`, `57014` to `request_timeout`, connectivity/resource classes to `db_unavailable`. `IsCheckViolation`/`IsForeignKeyViolation` are still not used: the service layer rejects `role_id` resolving to `member` before any DB check can fire (ADR-0009: `chk_gtrm_no_member` was removed in migration 0003; §4.2.2), and there are no local foreign keys (§4).
 
 | Symbol | Where | Use in Group Mapping Service |
 |---|---|---|
@@ -375,7 +390,7 @@ platform-events binds the tenant before calling the handler: its consumer builds
 
 | Symbol | Where | Use in Group Mapping Service |
 |---|---|---|
-| `events.NewSQSConsumer` | `main.go` | (1) Wires `OffboardingConsumer.Pipeline` (DLQ routing, schema validation, inbox, then `Handle`) to `tenant-lifecycle-groupmap-q` (§7.1); (2) wires `CatalogConsumer.Handle` to `catalog-groupmap-q` when `CATALOG_SQS_QUEUE_URL` is set (§7.1, GM-OMA-12) with `CatalogOptions(cfg.CatalogSQSVisibilityTimeout, logger, metrics)` — `WithConcurrency(1)`, `WithMaxReceiveCount(4)`, `WithDeadLetterHandler(catalogDeadLetterHandler)`, `GlueDecodeCodec`, `WithVisibilityTimeout`, no DLQ forwarding, no inbox dedup; `catalogDrainTimeout=12s` |
+| `events.NewSQSConsumer` | `main.go` | (1) Wires `OffboardingConsumer.Pipeline` (DLQ routing, schema validation, inbox, then `Handle`) to `tenant-lifecycle-groupmap-q` (§7.1); (2) wires `CatalogConsumer.Handle` to `catalog-groupmap-q` when `CATALOG_SQS_QUEUE_URL` is set (§7.1, GM-OMA-12) with `CatalogOptions(cfg.CatalogSQSVisibilityTimeout, logger, metrics)` — `WithConcurrency(1)`, `WithMaxReceiveCount(4)`, `WithDeadLetterHandler(catalogDeadLetterHandler)`, `GlueDecodeCodec`, `WithVisibilityTimeout`, no DLQ forwarding, no inbox dedup; `catalogDrainTimeout=12s`; (3) *(ADR-0009, 2.33)* wires `RolesConsumer.Handle` to `catalog-groupmap-roles-q` when `CATALOG_ROLES_SQS_QUEUE_URL` is set (§7.1) with `RolesOptions(cfg.CatalogRolesSQSVisibilityTimeout, logger, metrics)` — `WithConcurrency(1)`, `WithMaxReceiveCount(4)`, `WithDeadLetterHandler(rolesDeadLetterHandler)`, `GlueDecodeCodec`, `WithVisibilityTimeout`, `rolesHandlerTimeout=10s`, `rolesDrainTimeout=12s`, no DLQ forwarding, no inbox dedup |
 | `events.InitMetrics` | `cmd/group-mapping/telemetry.go`'s `initMetrics` | Registers `platform-events`' consume-side Prometheus collectors under the service identity, pre-registering `TenantMembershipsPurged` via `events.WithEventTypes` (§11.2) |
 | `events.NewSQSDLQPublisher` (`ResolveDLQ`, `SendToDLQ`) | `main.go`; `consumer/pipeline.go`, `consumer/dlq.go` | Forwards permanent rejects (`schema_violation`, `malformed_envelope`, `payload_mismatch`, `stale_purge`) to the queue's `RedrivePolicy` DLQ on first delivery as the **original** SQS message (raw body and attributes; `DLQReason` attribute; the decoded envelope with `dataschema` cleared only as a fallback). A missing or malformed `RedrivePolicy` fails startup; a transient `ResolveDLQ` failure is logged and the DLQ is resolved again on the first forward |
 | `events.WithDLQForwarding` | `consumer/options.go` | platform-events forwards a body that is not a valid envelope (`reason="malformed"`), an undecodable payload (`decode_error`) and the 5th delivery (`max_receive_count`) — raw body and attributes — to the same DLQ, deleting the source only once the forward succeeds |
@@ -404,6 +419,20 @@ Every Audit Log (AL-5) entry this service writes goes through `platform-audit` v
 | `audit.InitMetrics` | `telemetry.go`'s `initMetrics` | Registers the 17 `platform_audit_*` collectors under the service identity (§11.2) |
 | `audittest` (`RequireKnownTypes`, `Server`) / `cmd/audittypecheck` | `test/integration/audit_outbox_test.go`; `make audit-typecheck` | Entry types checked against Audit Log's taxonomy (blocking in the integration suite; warnings in `validate-quality.yml`); delivery tested end to end |
 
+#### 3.3.5 `port.RolesCatalogClient` — tenant-roles catalog port *(ADR-0009, 2.33)*
+
+`port.RolesCatalogClient` is the outbound port for GM-5 role validation. It wraps the `gm:roles:{tenant_id}` cache-aside layer (§6.5) and the Catalog Service's CAT-I3 endpoint (`GET /api/v1/internal/roles?tenant_id={tenant}`). Its implementation lives in `internal/adapter/outbound/rolescatalogclient/` (or alongside `catalogclient/` — the exact adapter package name follows the codebase convention). The dependency rule is unchanged: `core/service` depends on the port interface only; `adapter/outbound` implements it.
+
+| Method | Purpose | Fail-closed behaviour |
+|---|---|---|
+| `GetRoles(ctx, tenantID)` | Returns the full list of assignable `[]domain.CatalogRole` for the tenant (platform defaults + tenant custom). Populates `gm:roles:{tenant_id}` on a cache miss. | Returns `domain.ErrCatalogUnavailable` when neither cache nor Catalog Service is reachable. |
+| `ValidateRoles(ctx, tenantID, roleIDs)` | Checks each `role_id` in the GM-5 request body. Returns `invalid` (unknown or inactive UUIDs) and `nonAssignable` (exist but `IsAssignable()` is false, e.g. the `member` role UUID). | Returns an error when validation cannot be performed (Catalog unreachable and cache cold). |
+| `RoleNameByID(ctx, tenantID, roleID)` | Resolves a `role_id` UUID to its `name` string from the cache. Used to enrich `GroupTenantRoleMapping.RoleName` for the owner-guard check (`lookupOwnerRoleID`) and the GM-I1 response. | Returns `""` and an error when the cache is cold and the Catalog is unreachable; callers degrade gracefully (the owner guard falls back to `uuid.Nil` no-op when the catalog client is nil — test mode). |
+
+`domain.CatalogRole.IsAssignable()` returns `true` when `IsActive && Name != domain.MemberRoleName`. This is the sole `member`-rejection gate in the ADR-0009 code path, replacing the removed `ValidateAssignableTenantRole`/`ParseTenantRole` helpers and the dropped `chk_gtrm_no_member` CHECK constraint. `domain.CatalogRole.IsPlatformDefault()` returns `true` when `TenantID == nil`.
+
+---
+
 ## 4. Data Model
 
 Database: `group_mapping` on the platform's shared RDS PostgreSQL Multi-AZ instance (mirroring HLD §7.1's placement convention for every IAM service database), fronted by PgBouncer in transaction-pooling mode, identically to Core's own `org_membership` database. All three tables move with their DDL, RLS policy, indexes, and invariants **unchanged** from `org_membership_lld_5.md` — this is a physical relocation, not a redesign.
@@ -426,7 +455,7 @@ erDiagram
         uuid id PK
         uuid tenant_id "NOT NULL; logical ref to Core's tenants(id) — no local FK"
         text keycloak_group_name "NOT NULL; UNIQUE(tenant_id,keycloak_group_name) (uq_group_tenant_role_mapping, GTRM-1)"
-        tenant_role role_code "elevated only: tenant_owner|tenant_admin|tender_admin (chk_gtrm_no_member, GTRM-6)"
+        uuid role_id "ADR-0009: UUID from Catalog roles table (§6.5); replaces role_code tenant_role enum; chk_gtrm_no_member removed"
         bigint record_version
         timestamptz created_at
         timestamptz updated_at
@@ -462,15 +491,24 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;   -- gen_random_uuid()
 -- (§9.4), not something the database itself can enforce across the two schemas.
 CREATE TYPE dept_role   AS ENUM ('preparator', 'reviewer', 'approver');
 CREATE TYPE tenant_role AS ENUM ('tenant_owner', 'tenant_admin', 'tender_admin', 'member');
-  -- 'member' is retained in the local ENUM only so this table's CHECK constraint (chk_gtrm_no_member)
-  -- can express "not member" naturally; a group_tenant_role_mappings row can never actually carry it
-  -- (GTRM-6). This mirrors Core's own rationale for keeping 'member' in tenant_role at all (§16 A29
-  -- there): the derived value and the mappable domain share one ENUM so no second type is needed.
+  -- *(ADR-0009)* The tenant_role ENUM is **no longer the authority for which tenant-level roles
+  -- exist**. group_tenant_role_mappings now stores role_id uuid (migration 0003, §4.2.2), pointing at
+  -- the Catalog / Admin Config service's roles table. The ENUM is retained in the schema solely to
+  -- keep the down migration of 0003 executable (the column still exists; the ENUM is still valid for
+  -- the old role_code column while that column remains). In the running binary, the assignable role
+  -- set comes from domain.CatalogRole values fetched via port.RolesCatalogClient and cached under
+  -- gm:roles:{tenant} (§6.5, §3.3.5). Platform default roles include tenant_owner, tenant_admin,
+  -- tender_admin, director, and managing_director (all with requires_mfa=true for the last two).
+  -- 'member' is never assignable via a mapping — domain.CatalogRole.IsAssignable() returns false
+  -- for any role whose Name == MemberRoleName (§3.3.5, §5.4); the member UUID is rejected with
+  -- 400 INVALID_ROLE the same way the old enum check did.
 ```
 
 **Cross-database ENUM drift is a real, unenforced risk, stated explicitly rather than left implicit.** If Core ever adds a fourth elevated `tenant_role` value (or `dept_role` gains a fourth rung) without a corresponding migration here, `group_tenant_role_mappings`/`group_dept_role_mappings` would simply be unable to represent a mapping to the new value — a silent capability gap, not a runtime error, until someone tries to `PUT` a mapping using it and gets a Postgres `invalid input value for enum` error. This is tracked as **GM-Q5** (§16) rather than solved with a shared-schema mechanism Postgres does not offer across databases.
 
-**In-repo guard (revision 2.28):** `domain.AllDeptRoles()` and `domain.AllTenantRoles()` return the authoritative slice of known values; `domain.DeptRole.Valid()` and `domain.TenantRole.Valid()` enumerate the same set in their `switch` statements. `TestDeptRole_ExhaustiveSet` and `TestTenantRole_ExhaustiveSet` (`internal/core/domain/roles_test.go`) iterate `AllDeptRoles()`/`AllTenantRoles()` and cross-check against a map of expected string values — a new constant added to `AllDeptRoles()` without a corresponding map entry fails the test, and a constant added to the Go `const` block without updating `AllDeptRoles()` would cause `Valid()` to return false for it, failing a different test. This provides in-repo drift detection for renames, removals, and additions; cross-repo detection (Core adding a value this service doesn't know about) still requires manual coordination (GM-Q5).
+**In-repo guard (revision 2.28):** `domain.AllDeptRoles()` returns the authoritative slice for the `dept_role` enum; `domain.DeptRole.Valid()` enumerates the same set in its `switch` statement. `TestDeptRole_ExhaustiveSet` (`internal/core/domain/roles_test.go`) iterates `AllDeptRoles()` and cross-checks against a map of expected string values. Cross-repo detection (Core adding a `dept_role` value this service doesn't know about) still requires manual coordination (GM-Q5).
+
+*(ADR-0009, revision 2.33)* `domain.AllTenantRoles()` and `domain.TenantRole.Valid()` **are removed** — the assignable tenant-role set is no longer a fixed Go slice but a live query against `gm:roles:{tenant}` via `port.RolesCatalogClient`. The drift-detection responsibility for tenant-level roles shifts to the `gm:roles` cache validation path: an unknown or inactive `role_id` from a GM-5 request is rejected with `400 INVALID_ROLE` (§5.4); new platform defaults (`director`, `managing_director`) are seeded by Catalog / Admin Config at startup and require no code change here. `domain.CatalogRole.IsAssignable()` replaces the old `ValidateAssignableTenantRole`/`ParseTenantRole` helpers — it returns `true` for any active role whose `Name != MemberRoleName`.
 
 ### 4.2 Tables
 
@@ -498,26 +536,35 @@ CREATE INDEX idx_gdrm_tenant_group_lower
 
 #### 4.2.2 `group_tenant_role_mappings`
 
+*(ADR-0009, migration 0003 — revision 2.33)* The `role_code tenant_role` column is replaced by `role_id uuid`, removing the dependency on the fixed `tenant_role` ENUM for new writes. The DB-level `chk_gtrm_no_member` CHECK is removed — `member`-UUID rejection is now enforced by `domain.CatalogRole.IsAssignable()` in the service layer. A new `idx_gtrm_tenant_role_id` index covers GM-I1 role-scoped reads. See migration 0003 (§4.4) for the deployment sequence; the `tenant_role` ENUM is retained until the companion cleanup migration (`0004_drop_tenant_role_enum`) is applied.
+
 ```sql
+-- As of migration 0003 (ADR-0009):
 CREATE TABLE group_tenant_role_mappings (
   id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id           uuid NOT NULL,
   keycloak_group_name text NOT NULL CHECK (keycloak_group_name <> ''),
-  role_code           tenant_role NOT NULL,   -- local copy of the ENUM; 'member' excluded
+  role_id             uuid NOT NULL,   -- ADR-0009: UUID from Catalog roles table (§6.5)
+                                       -- nullable during deployment window (migration 0003 step 1);
+                                       -- NOT NULL enforced after backfill (step 3)
   record_version      bigint NOT NULL DEFAULT 1,
   created_at          timestamptz NOT NULL DEFAULT now(),
   updated_at          timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT uq_group_tenant_role_mapping UNIQUE (tenant_id, keycloak_group_name),
-  CONSTRAINT chk_gtrm_no_member CHECK (role_code <> 'member'),
+  -- chk_gtrm_no_member removed (ADR-0009): member-UUID rejection is in domain.CatalogRole.IsAssignable()
   CONSTRAINT group_tenant_role_mappings_record_version_positive CHECK (record_version > 0)
 );
 CREATE INDEX idx_gtrm_tenant ON group_tenant_role_mappings (tenant_id);
 -- Case-insensitive lookup backing GM-I1's resolution and GM-5's reconcile diff.
 CREATE INDEX idx_gtrm_tenant_group_lower
   ON group_tenant_role_mappings (tenant_id, lower(keycloak_group_name));
+-- ADR-0009 (migration 0003): role-scoped reads for GM-I1 "all groups mapped to role X for tenant T"
+-- and GM-6 role-filtered admin queries.
+CREATE INDEX idx_gtrm_tenant_role_id
+  ON group_tenant_role_mappings (tenant_id, role_id);
 ```
 
-Same cross-database FK loss as §4.2.1, same mitigation. `chk_gtrm_no_member` is unchanged and remains the DB backstop against mapping a group to the derived `member` role.
+Same cross-database FK loss as §4.2.1, same mitigation. The `selectTenantRoleMappingsBase` query appends `AND role_id IS NOT NULL` to skip **ghost rows** — rows written by the old binary (pre-migration 0003) during the deployment window that still carry only `role_code` and have a NULL `role_id`. Ghost rows are physically deleted at the start of each `ReplaceMappings` call under the advisory lock, before the reconcile diff is computed, so they do not accumulate beyond the first PUT after deployment.
 
 #### 4.2.3 `group_dept_mappings`
 
@@ -546,7 +593,7 @@ CREATE INDEX idx_gdm_tenant_group_lower
 | Table | System of record | Read path | Write path | Backward-compat plan |
 |---|---|---|---|---|
 | `group_dept_role_mappings` | **Group Mapping Service** (was Core) | GM-1 (public), GM-I1 resolution call (internal, for I-10) | GM-2 (`tenant_admin`/`tenant_owner`) | GM-1/GM-2 request/response shapes byte-identical to old P-14/P-15 |
-| `group_tenant_role_mappings` | **Group Mapping Service** (was Core) | GM-6 (new public GET), GM-I1 | GM-5 (`tenant_admin`/`tenant_owner`) | GM-5 shape identical to old P-29; GM-6 is genuinely new (closes a pre-existing documentation gap, not a behaviour change) |
+| `group_tenant_role_mappings` | **Group Mapping Service** (was Core) | GM-6 (public GET), GM-I1 | GM-5 (`tenant_admin`/`tenant_owner`) | *(ADR-0009, 2.33)* GM-5 request now carries `role_id` UUID instead of `role_code` string; GM-5/GM-6 responses carry `role_id` + `role_name` + `role_display_name` instead of `role_code`; GM-I1 items carry `role_id` + `role_name`. Backward-compat: callers that matched on `role_code` must switch to `role_name`. |
 | `group_dept_mappings` | **Group Mapping Service** (was Core) | GM-3 (public), GM-I1 | GM-4 (`tenant_admin`/`tenant_owner`) | GM-3/GM-4 shapes byte-identical to old P-16/P-17 |
 | `pending_audit_entries` *(2.32)* | **platform-audit** (schema owned and versioned by the library; this service adds RLS, grants and roles) | `auditoutbox.Runner` only, as `group_mapping_audit_drainer` | `postgres.Auditor` inside the GM-2/GM-4/GM-5 reconcile and purge-cascade transactions (`group_mapping_app`, `INSERT`); the runner marks/deletes delivered rows | New, no legacy counterpart — replaces the pre-2.32 best-effort AL-5 HTTP call (§7.5) |
 
@@ -606,12 +653,13 @@ The `missing_ok = true` flag on `current_setting('app.tenant_id', true)` is the 
 
 ### 4.4 Migrations
 
-Migrations live in `internal/adapter/outbound/postgres/migrations/` and are embedded into the binary (`//go:embed migrations/*.sql`), applied **in-process at startup** via `platform-pgcommon`'s `pkg/migrate.Runner` (`postgres.RunMigrations`, called from `cmd/group-mapping/main.go` **before** `pgcommon.NewPool` opens the runtime app pool) — matching `iam-user-profile`'s and `iam-org-membership`'s own wiring exactly (revision 2.11; §3.3.2 previously documented this as a deliberate gap, reversed here). This ordering is load-bearing, not incidental (revision 2.14): the migration itself creates the runtime `group_mapping_app` role from scratch (`CREATE ROLE ... IF NOT EXISTS`), and `pgcommon.NewPool` eagerly `Ping()`s the pool it opens before returning — opening the app pool first would fail every time on a genuinely fresh database, since the role it authenticates as wouldn't exist yet. **Revision 2.20:** in the Helm deployment, migrations run in a `pre-install,pre-upgrade` hook Job (`templates/migration-job.yaml`) that runs this same binary with `MIGRATE_ONLY=true` (apply, then exit) and is the only workload holding `MIGRATION_DATABASE_URL`; the app pods set `RUN_MIGRATIONS=false` and skip the startup step. Local dev and tests keep the in-process path (`RUN_MIGRATIONS` defaults to `true`). There is no external `golang-migrate/migrate` CLI step, no `docker-compose.yml` `migrate` service, and no `Makefile` `migrate-up`/`migrate-down` targets. `pgcommon.MigrationDSNFromEnv()` resolves `MIGRATION_DATABASE_URL`, which `loadConfig` requires whenever `MIGRATE_ONLY` or `RUN_MIGRATIONS` is true — there is no fallback to `DATABASE_URL`/`PG_*` (revision 2.25 corrects the earlier `dsn.go` description; that file no longer exists). It must bypass PgBouncer (the runner's advisory lock is session-scoped) and point at a role with DDL privileges, never the runtime `group_mapping_app` role. The runner's tracking table is `pgcommon_migrations`, an isolated table of its own — never `schema_migrations` — and it sets a 30s `lock_timeout` on the advisory lock so two pods starting simultaneously during a rolling deploy serialize rather than double-apply. The full base schema — enums, the `touch_row()` trigger function, all three mapping tables with their RLS policies and indexes, and the `group_mapping_app` role grants (including on `processed_events`, which platform-events' `inbox.ApplySchema` creates and owns, applied by `RunMigrations` before `0001_init` under its own `inbox_migrations` tracking table) — ships in `0001_init` (revision 2.8: squashed from seven incremental steps, since this service has never been deployed and there is no environment holding partial history to preserve); *(2.32)* `RunMigrations` applies platform-audit's `auditoutbox.ApplySchema` (`pending_audit_entries`, tracked in `platform_audit_schema_migrations`, never vendored) after the inbox schema and before this service's migrations, and `0002_audit_outbox` adds what the library leaves to the adopter; there is no legacy-schema baggage to migrate away from, since these tables' DDL is a byte-for-byte carry-over from `org_membership_lld_5.md` (§4.2), not a redesign.
+Migrations live in `internal/adapter/outbound/postgres/migrations/` and are embedded into the binary (`//go:embed migrations/*.sql`), applied **in-process at startup** via `platform-pgcommon`'s `pkg/migrate.Runner` (`postgres.RunMigrations`, called from `cmd/group-mapping/main.go` **before** `pgcommon.NewPool` opens the runtime app pool) — matching `iam-user-profile`'s and `iam-org-membership`'s own wiring exactly (revision 2.11; §3.3.2 previously documented this as a deliberate gap, reversed here). This ordering is load-bearing, not incidental (revision 2.14): the migration itself creates the runtime `group_mapping_app` role from scratch (`CREATE ROLE ... IF NOT EXISTS`), and `pgcommon.NewPool` eagerly `Ping()`s the pool it opens before returning — opening the app pool first would fail every time on a genuinely fresh database, since the role it authenticates as wouldn't exist yet. **Revision 2.20:** in the Helm deployment, migrations run in a `pre-install,pre-upgrade` hook Job (`templates/migration-job.yaml`) that runs this same binary with `MIGRATE_ONLY=true` (apply, then exit) and is the only workload holding `MIGRATION_DATABASE_URL`; the app pods set `RUN_MIGRATIONS=false` and skip the startup step. Local dev and tests keep the in-process path (`RUN_MIGRATIONS` defaults to `true`). There is no external `golang-migrate/migrate` CLI step, no `docker-compose.yml` `migrate` service, and no `Makefile` `migrate-up`/`migrate-down` targets. `pgcommon.MigrationDSNFromEnv()` resolves `MIGRATION_DATABASE_URL`, which `loadConfig` requires whenever `MIGRATE_ONLY` or `RUN_MIGRATIONS` is true — there is no fallback to `DATABASE_URL`/`PG_*` (revision 2.25 corrects the earlier `dsn.go` description; that file no longer exists). It must bypass PgBouncer (the runner's advisory lock is session-scoped) and point at a role with DDL privileges, never the runtime `group_mapping_app` role. The runner's tracking table is `pgcommon_migrations`, an isolated table of its own — never `schema_migrations` — and it sets a 30s `lock_timeout` on the advisory lock so two pods starting simultaneously during a rolling deploy serialize rather than double-apply. The full base schema — enums, the `touch_row()` trigger function, all three mapping tables with their RLS policies and indexes, and the `group_mapping_app` role grants (including on `processed_events`, which platform-events' `inbox.ApplySchema` creates and owns, applied by `RunMigrations` before `0001_init` under its own `inbox_migrations` tracking table) — ships in `0001_init` (revision 2.8: squashed from seven incremental steps, since this service has never been deployed and there is no environment holding partial history to preserve); *(2.32)* `RunMigrations` applies platform-audit's `auditoutbox.ApplySchema` (`pending_audit_entries`, tracked in `platform_audit_schema_migrations`, never vendored) after the inbox schema and before this service's migrations, and `0002_audit_outbox` adds what the library leaves to the adopter; *(2.33, ADR-0009)* `0003_dynamic_tenant_roles` adds the `role_id uuid` column and `idx_gtrm_tenant_role_id` index to `group_tenant_role_mappings` — it must be applied **before** deploying the new binary (see migration 0003 table row for the full deployment sequence; `VerifyRuntime` enforces this at startup). There is no legacy-schema baggage to migrate away from, since these tables' DDL is a byte-for-byte carry-over from `org_membership_lld_5.md` (§4.2), not a redesign.
 
 | # | Name | Purpose |
 |---|---|---|
 | 0001 | `init` | `dept_role`/`tenant_role` enums (§4.1); the `touch_row()` trigger function (§4.5); `group_dept_role_mappings`, `group_tenant_role_mappings`, `group_dept_mappings` — each with its indexes, touch trigger, `ENABLE`/`FORCE ROW LEVEL SECURITY`, `REVOKE ALL FROM PUBLIC`, and the fail-closed `tenant_isolation` policy using `NULLIF(...,'')::uuid` (§4.3); grants on `processed_events`, the offboarding consumer's idempotency ledger (created by platform-events' `inbox.ApplySchema` before this migration; explicitly **not** RLS-protected, composite PK `(event_id, consumer)`, §7.1); and the runtime role `group_mapping_app` (`NOBYPASSRLS`), granted `SELECT, INSERT, UPDATE, DELETE` on all four tables — never `BYPASSRLS` (§4.3's standing invariant) |
 | 0002 | `audit_outbox` *(2.32)* | RLS for platform-audit's `pending_audit_entries` (fails with `RAISE EXCEPTION` if `auditoutbox.ApplySchema` has not created it): `ENABLE`/`FORCE ROW LEVEL SECURITY`, `tenant_isolation` (same `NULLIF` expression; plain tenant `WITH CHECK` — this service writes no platform-wide entries), `REVOKE ALL FROM PUBLIC`; `group_mapping_app` `SELECT, INSERT`; role `group_mapping_audit_drainer` (`NOLOGIN NOSUPERUSER NOBYPASSRLS`, created if absent; the migration refuses a drainer that is, or is a member of, a `SUPERUSER`/`BYPASSRLS` role, and any membership between `group_mapping_audit_drainer` and `group_mapping_app` in either direction) with `USAGE` on `public`, `SELECT, INSERT, UPDATE, DELETE` and the `audit_drainer_all` policy (§4.3). The down migration drops the policies and grants only — RLS stays `ENABLE` + `FORCE`d, so the table fails closed — and drops neither the table (the library's) nor the role |
+| 0003 | `dynamic_tenant_roles` *(2.33, ADR-0009)* | **Non-blocking, requires a deployment sequence (see migration header comments).** Step 1: `ALTER TABLE group_tenant_role_mappings ADD COLUMN IF NOT EXISTS role_id uuid` (nullable — existing rows keep `role_code`, get `role_id` populated by backfill before NOT NULL is enforced). Step 2: `CREATE INDEX IF NOT EXISTS idx_gtrm_tenant_role_id ON group_tenant_role_mappings (tenant_id, role_id)`. Step 3 (run after backfill, as a manual statement or follow-on migration): `ALTER TABLE group_tenant_role_mappings ALTER COLUMN role_id SET NOT NULL`. The companion cleanup migration `0004_drop_tenant_role_enum` (not yet applied — pending full backfill confirmation) will drop the `role_code` column and the `tenant_role` ENUM. No new GRANT is needed — the existing `group_mapping_app` `SELECT, INSERT, UPDATE, DELETE` grant on `group_tenant_role_mappings` already covers `role_id`. `VerifyRuntime` (`startup_check.go`) rejects a binary that starts against a database where `group_tenant_role_mappings` has no `role_id` column — running this migration before deploy is a hard gate. RLS policies are unchanged (`role_id` is a plain data column; the `USING`/`WITH CHECK` expression still depends only on `tenant_id = app.tenant_id`). The down migration reverses step 1 and step 2 (`DROP INDEX`, `ALTER TABLE ... DROP COLUMN role_id`) but does not recreate `chk_gtrm_no_member`. |
 
 **RLS safety during migrations**, mirroring `iam-lld-user-profile v1.md` §4.4: `FORCE ROW LEVEL SECURITY` overrides ownership bypass, so the migrator role would otherwise be blocked by its own policies on any migration step that needs to read across tenants (e.g. the one-time export/replication load described in §19 step 1). The migrator role is therefore granted `BYPASSRLS` explicitly and narrowly:
 
@@ -681,7 +729,7 @@ Identical to every sibling service (`org_membership_lld_5.md` §5.1, `iam-lld-us
 | GM-2, GM-4, GM-5 (`PUT .../group-mappings/*`) | `tenant_admin`, `tenant_owner` | Same mechanism, including the `rc.TenantID` == `:id` check; write additionally gated by RLS's `WITH CHECK` on the target tenant (§4.3). GM-5 also enforces the ownership rule below |
 | GM-I1 (`POST /internal/tenants/:id/group-resolution`) | mesh-only, mTLS | No JWT/role check at all, and **no** `rc.TenantID` comparison — trust boundary is the service mesh itself, identically to every other `/internal/*` route in this stack (§10.2); RLS still applies under the target tenant's GUC (§4.3) |
 
-**Ownership rule (revision 2.21).** Group-to-role mappings follow the same authorization rules as direct role assignments: only an existing `tenant_owner` may grant, change, or remove the `tenant_owner` role. A `tenant_owner` may map groups to `tenant_owner`, `tenant_admin`, or `tender_admin`; a `tenant_admin` may map groups to `tenant_admin` or `tender_admin` and may not touch `tenant_owner` (`member` is never assignable via a mapping, GTRM-6). Because GM-5 is a full replacement, "may not touch" is enforced as: a non-owner's desired state must contain exactly the same `tenant_owner` mappings (case-insensitive group names) as the current state — adding one would let a `tenant_admin` map a group it belongs to onto `tenant_owner` and become owner at its next login; omitting or re-roling one would strip an owner. `domain.CheckOwnerMappingsUnchanged` runs inside the reconcile transaction, after the advisory lock (§9.1), against the locked current rows; a violation aborts with `403 role_assignment_forbidden` and changes nothing. Ownership transfer beyond that is a `tenant_owner` action (or a dedicated transfer workflow owned elsewhere).
+**Ownership rule (revision 2.21; updated ADR-0009 2.33).** Group-to-role mappings follow the same authorization rules as direct role assignments: only an existing `tenant_owner` may grant, change, or remove the `tenant_owner` role. A `tenant_owner` may map groups to any assignable role; a `tenant_admin` may manage `tenant_admin` or `tender_admin` and may not touch `tenant_owner` (`member` is never assignable via a mapping). Because GM-5 is a full replacement, "may not touch" is enforced as: a non-owner's desired state must contain exactly the same `tenant_owner` mappings (by group name) as the current state — adding one would let a `tenant_admin` map a group it belongs to onto `tenant_owner` and become owner at its next login; omitting or re-roling one would strip an owner. `domain.CheckOwnerMappingsUnchanged` runs inside the reconcile transaction, after the advisory lock (§9.1), against the locked current rows; it compares by `RoleID` (UUID), not by `RoleName`, because `RoleName` is never stored in the DB column (`role_id` is the only persisted field) and would be `""` for every row fetched from Postgres — using `RoleName` would make `ownerGroups(current)` always return nil, letting any non-owner silently delete all owner group mappings (security-critical, see `authorization.go` comment). The owner `RoleID` is resolved from `gm:roles` via `lookupOwnerRoleID` before the lock is taken; for `tenant_owner` actors the lookup is skipped entirely. A violation aborts with `403 role_assignment_forbidden` and changes nothing. Ownership transfer beyond that is a `tenant_owner` action (or a dedicated transfer workflow owned elsewhere).
 
 There is no route in this service reachable by a plain `member` — every public endpoint is tenant-admin-tier configuration, consistent with §2.1's framing that this is administrative tooling, not a user-facing surface.
 
@@ -695,8 +743,8 @@ There is no route in this service reachable by a plain `member` — every public
 | GM-2 | P-15 | `PUT /api/v1/tenants/:id/group-mappings/department-roles` | `tenant_admin`/`tenant_owner` | No (write; invalidates the key above post-commit) | Unchanged — full-replacement reconcile (P15-1..P15-5 invariants transfer verbatim) |
 | GM-3 | P-16 | `GET /api/v1/tenants/:id/group-mappings/departments` | `tenant_admin`/`tenant_owner` | Yes — same key | Unchanged |
 | GM-4 | P-17 | `PUT /api/v1/tenants/:id/group-mappings/departments` | `tenant_admin`/`tenant_owner` | No (write; also reads `gm:departments` for catalog validation, §6) | Unchanged — same full-replacement model |
-| GM-5 | P-29 | `PUT /api/v1/tenants/:id/group-mappings/tenant-roles` | `tenant_admin`/`tenant_owner` | No (write) | Unchanged — `400 invalid_role` on `role_code='member'` (P29-5/GTRM-6 transfer verbatim) |
-| GM-6 | *(new)* | `GET /api/v1/tenants/:id/group-mappings/tenant-roles` | `tenant_admin`/`tenant_owner` | Yes — same key | **New** — closes the documented P-15/P-17-vs-P-29 asymmetry (ADR-0007 Action Item 2: "P-29 has no corresponding GET"). Shape mirrors GM-1/GM-3 exactly. |
+| GM-5 | P-29 | `PUT /api/v1/tenants/:id/group-mappings/tenant-roles` | `tenant_admin`/`tenant_owner` | No (write) | *(ADR-0009, 2.33)* Request body now carries `role_id` UUID (from Catalog) instead of `role_code` string. `role_id` resolving to the `member` role name is rejected with `400 INVALID_ROLE`. Catalog unreachable on a cold `gm:roles` cache → `503 CATALOG_SERVICE_UNAVAILABLE`. Response carries `role_id` + `role_name` + `role_display_name` (§5.4). |
+| GM-6 | *(new)* | `GET /api/v1/tenants/:id/group-mappings/tenant-roles` | `tenant_admin`/`tenant_owner` | Yes — same key | Closes the P-15/P-17-vs-P-29 asymmetry (ADR-0007 Action Item 2). *(ADR-0009, 2.33)* Response shape matches GM-5's response: each item carries `role_id` UUID + `role_name` + `role_display_name` instead of `role_code`. |
 | GM-I1 | *(new)* | `POST /internal/tenants/:id/group-resolution` | mesh-only (Core, I-10 caller) | **No — always a live read** (GM-D3, §6.2) | Consolidated resolution call — see §8.1. Served **only** on its own listener, `INTERNAL_HTTP_PORT` (default `8081`, `router.InternalHandler()`); `HTTP_PORT` never routes `/internal/*` (§10.2) |
 
 **Infrastructure and documentation routes.** Unauthenticated, and deliberately not given a GM-ID — they carry no tenant-admin business semantics, but a reader auditing every route this service exposes should find them here, not only in `router.go`:
@@ -722,11 +770,11 @@ Replaces the three independent local `SELECT`s I-10 used to issue against Core's
 POST /internal/tenants/{tenant_id}/group-resolution
 { "groups": ["senior-engineers", "Tender-Admins"] }
 
-// Response
+// Response (ADR-0009, 2.33: tenant_role_mappings items carry role_id UUID + role_name instead of role_code)
 {
   "dept_mappings":        [ { "keycloak_group_name": "senior-engineers", "department_id": "engr-uuid" } ],
   "dept_role_mappings":   [ { "keycloak_group_name": "senior-engineers", "role_code": "reviewer" } ],
-  "tenant_role_mappings": [ { "keycloak_group_name": "Tender-Admins",   "role_code": "tender_admin" } ]
+  "tenant_role_mappings": [ { "keycloak_group_name": "Tender-Admins", "role_id": "<uuid-from-catalog>", "role_name": "tender_admin" } ]
 }
 ```
 
@@ -754,17 +802,31 @@ Structurally identical to GM-2 against `group_dept_mappings`, plus one addition:
 
 #### GM-5 — `PUT /api/v1/tenants/:id/group-mappings/tenant-roles`
 
+*(ADR-0009, 2.33)* The request body now carries `role_id` (UUID from the Catalog roles feed) instead of `role_code` (fixed enum string):
+
 ```jsonc
-{ "mappings": [ { "keycloak_group_name": "Tender-Admins", "role_code": "tenant_admin" } ] }
+// ADR-0009: role_id replaces role_code
+{ "mappings": [ { "keycloak_group_name": "Tender-Admins", "role_id": "<uuid-from-catalog>" } ] }
 ```
 
-**Validation:** `role_code` must be one of the three **elevated** roles — a mapping to `member` is rejected with `400 invalid_role` (P29-5), because `member` is derived from active membership (TR-7), so `Employees → member` would grant nothing and JIT would try to write a `tenant_roles` row barred by `chk_tr_no_member`. `chk_gtrm_no_member` is the DB backstop (GTRM-6).
+The response (and GM-6's response) carries `role_id` + `role_name` + `role_display_name`:
+
+```jsonc
+{ "mappings": [ {
+    "keycloak_group_name": "Tender-Admins",
+    "role_id":             "<uuid-from-catalog>",
+    "role_name":           "tender_admin",
+    "role_display_name":   "Tender Admin"
+} ] }
+```
+
+**Validation (ADR-0009):** Each `role_id` is validated against the `gm:roles:{tenant}` cache (§6.5) via `port.RolesCatalogClient.ValidateRoles`. A `role_id` resolving to the `member` role name is rejected with `400 INVALID_ROLE` (`domain.CatalogRole.IsAssignable()` returns false for `member`; the same rule that `chk_gtrm_no_member` enforced at the DB level). An unknown or inactive `role_id` is rejected with `400 INVALID_ROLE`. If the Catalog Service is unreachable and `gm:roles` is cold, the write fails closed with `503 CATALOG_SERVICE_UNAVAILABLE`. Before the reconcile lock is taken, `lookupOwnerRoleID` resolves the `tenant_owner` role UUID from `gm:roles` so `CheckOwnerMappingsUnchanged` (§5.2) can compare by `RoleID` (UUID) rather than by name — which is essential because `RoleName` is never stored in the DB column (only `role_id` is) and would be `""` for every row fetched from Postgres.
 
 | # | Invariant |
 |---|---|
 | P29-1..3 | Full-replacement reconcile, upsert-present/delete-absent, no `deleted_at` — identical to P15-1..3. |
 | P29-4 | Changing or removing a mapping here **never revokes** an already-granted `tenant_roles` row (GTRM-4) — it only changes how *future* JIT logins resolve. To remove a role a user already holds, use **P-28** (explicit admin action in Core), matching this LLD's established passive-trigger philosophy. |
-| P29-5 | **`role_code = 'member'` is rejected** (`400 invalid_role`); **no integration event is published** for the mapping change itself — any `tenant_roles` grant a *subsequent* JIT login produces still emits `TenantRoleGranted` normally (TR-4, GTRM-4), and that event belongs to the grant, not to this configuration change. |
+| P29-5 | **A `role_id` resolving to the `member` role is rejected** (`400 INVALID_ROLE`); **no integration event is published** for the mapping change itself — any `tenant_roles` grant a *subsequent* JIT login produces still emits `TenantRoleGranted` normally (TR-4, GTRM-4), and that event belongs to the grant, not to this configuration change. |
 
 #### GM-1 / GM-3 / GM-6 — the three `GET` mirrors
 
@@ -777,7 +839,7 @@ Standard semantics across all endpoints (shared with every sibling service via R
 | Code | Meaning | Representative triggers in this service |
 |---|---|---|
 | 200 | OK | Every successful GM-1/3/6 read and GM-I1 resolution call |
-| 400 | Bad request | Malformed/empty body or a failed `binding:` tag (`VALIDATION_FAILED`, `gincommon.ShouldBindJSON`); a malformed `:id` or an invalid field value (`INVALID_REQUEST`); GM-5's `role_code='member'` (`INVALID_ROLE`) |
+| 400 | Bad request | Malformed/empty body or a failed `binding:` tag (`VALIDATION_FAILED`, `gincommon.ShouldBindJSON`); a malformed `:id` or an invalid field value (`INVALID_REQUEST`); GM-5's `role_id` resolving to `member` or an unknown/inactive role (`INVALID_ROLE`, ADR-0009) |
 | 413 | Payload too large | A request body over the 1 MiB cap (`maxBodySize` wraps POST/PUT/PATCH bodies in `http.MaxBytesReader`; `gincommon.ShouldBindJSON` maps the `*http.MaxBytesError` to `PAYLOAD_TOO_LARGE`, revision 2.31) |
 | 401 | Unauthorized | GM-1..GM-6: no `RequestContext` resolvable (gateway didn't set `x-user-id`/`x-tenant-id`, or `gincommon.ProtectedMiddlewares`'s own `RequireAuth` already rejected the request before this service's checks even run), **or** (GM-D9) `x-tenant-id` is not a valid UUID — treated as a gateway misconfiguration, denied rather than guessed at, not a `403` |
 | 403 | Forbidden | GM-1..GM-6: caller lacks `tenant_admin`/`tenant_owner`, **or** (GM-D9) `rc.TenantID` does not equal the `:id` path parameter — `requireOwnTenant` rejects the mismatch before RLS ever binds a GUC, returning the identical `403 FORBIDDEN` a role failure would, so the response never discloses which check failed |
@@ -788,7 +850,7 @@ Standard semantics across all endpoints (shared with every sibling service via R
 | 422 | Unprocessable | GM-4's `DEPARTMENT_NOT_IN_CATALOG` |
 | 499 | Client closed request | The caller canceled the request (`CLIENT_CLOSED_REQUEST`, `respondDomainError`) — logged at debug, no 500 and no error span |
 | 500 | Internal server error | An unclassified failure falls through to `INTERNAL_ERROR` (§17), logged with its cause and recorded on the span |
-| 503 | Unavailable | `CATALOG_SERVICE_UNAVAILABLE` (GM-4 only: the Catalog Service is unreachable and no cached validity answer was available, §9.3); `DB_UNAVAILABLE` (Postgres connectivity/resource failure or closed pool, §3.3.2); `REQUEST_TIMEOUT` (`statement_timeout` cancellation or an expired request deadline); and `/readyz` when Postgres fails (§11.4) |
+| 503 | Unavailable | `CATALOG_SERVICE_UNAVAILABLE` (GM-4: the Catalog Service is unreachable and `gm:departments` is cold; GM-5 *(ADR-0009)*: the Catalog Service is unreachable and `gm:roles` is cold — §9.3); `DB_UNAVAILABLE` (Postgres connectivity/resource failure or closed pool, §3.3.2); `REQUEST_TIMEOUT` (`statement_timeout` cancellation or an expired request deadline); and `/readyz` when Postgres fails (§11.4) |
 
 ---
 
@@ -799,12 +861,13 @@ Standard semantics across all endpoints (shared with every sibling service via R
 | `om:grm:{tenant}` | **Core** (unchanged name, new source) | group→department-role mappings | 600 s (unchanged) | none actively pushed; TTL self-heals |
 | `om:gdm:{tenant}` | **Core** (unchanged name, new source) | group→department mappings | 600 s (unchanged) | same |
 | `om:gtrm:{tenant}` | **Core** (**new** — closes a gap, §22 GM-D4) | group→tenant-role mappings | 600 s | same |
-| `gm:departments` | **Group Mapping Service** (new, local) | department catalog, sourced from Catalog Service | 600 s | same TTL-only posture as Document 2's `om:departments` |
+| `gm:departments` | **Group Mapping Service** (new, local) | department catalog, sourced from Catalog Service | 600 s | TTL expiry + explicit delete by `CatalogConsumer` on `DepartmentCatalogChanged` (GM-OMA-12) |
+| `gm:roles:{tenant_id}` | **Group Mapping Service** (local, **new** — ADR-0009, 2.33) | assignable roles for the tenant (platform defaults + custom), sourced from Catalog Service CAT-I3; tenant_id `uuid.Nil` for the platform-default-only key | 600 s | TTL expiry + explicit delete by `RolesConsumer` on `RoleCatalogChanged` (§7.1, §6.5) |
 | `gm:mappings:{tenant}:local` | **Group Mapping Service** (local, optional read-path optimization) | this service's own three mapping tables for GM-1/GM-3/GM-6 reads | 120 s | any GM-2/GM-4/GM-5 write for the tenant |
 
 ### 6.1 Keys, values, TTLs
 
-The table above is exhaustive for this service. Two of the five keys (`om:grm`, `om:gdm`) are owned and populated by **Core**, not this service — they are listed here because this service is the origin their cache-miss path calls into (§8.1), and a reader auditing this service's cache footprint needs to see the full picture, not just the two keys this service's own Valkey instance holds.
+The table above is exhaustive for this service. Two of the six keys (`om:grm`, `om:gdm`) are owned and populated by **Core**, not this service — they are listed here because this service is the origin their cache-miss path calls into (§8.1), and a reader auditing this service's cache footprint needs to see the full picture, not just the keys this service's own Valkey instance holds.
 
 ### 6.2 Resolution and local-read algorithm
 
@@ -812,13 +875,29 @@ For GM-I1: a pure `SELECT` across all three tables for the caller-supplied group
 
 ### 6.3 Invalidation
 
-`gm:mappings:{tenant}:local` is invalidated (replaced by a 15 s `__invalidated__` fence, with population via `SET NX`, so a slow pre-write reader cannot re-poison it — revision 2.20/2.21) by any successful GM-2/GM-4/GM-5 write for that tenant, so a tenant admin's own subsequent `GET` never observes a stale pre-write value. `gm:departments` has two invalidation paths: (1) **TTL expiry** (600s, always active) and (2) **explicit delete** by `CatalogConsumer.Handle` on a `DepartmentCatalogChanged` event from `catalog-groupmap-q` when `CATALOG_SQS_QUEUE_URL` is set (`cache.InvalidateDepartments`, `port/cache.go`) — the invalidation fails-safe: a Valkey error is logged as a warning and the 600s TTL self-heals (GM-OMA-12 fix). Before this fix, `gm:departments` was TTL-only, so a GM-4 write within 600s of a department retirement could accept a stale id as valid. `om:grm`/`om:gdm`/`om:gtrm` are Core's own keys and are outside this service's invalidation authority; this service cannot push an eviction into Core's Valkey instance (§24.C.2 documents the manual-evict runbook for the one case this matters operationally).
+`gm:mappings:{tenant}:local` is invalidated (replaced by a 15 s `__invalidated__` fence, with population via `SET NX`, so a slow pre-write reader cannot re-poison it — revision 2.20/2.21) by any successful GM-2/GM-4/GM-5 write for that tenant, so a tenant admin's own subsequent `GET` never observes a stale pre-write value. `gm:departments` has two invalidation paths: (1) **TTL expiry** (600s, always active) and (2) **explicit delete** by `CatalogConsumer.Handle` on a `DepartmentCatalogChanged` event from `catalog-groupmap-q` when `CATALOG_SQS_QUEUE_URL` is set (`cache.InvalidateDepartments`, `port/cache.go`) — the invalidation fails-safe: a Valkey error is logged as a warning and the 600s TTL self-heals (GM-OMA-12 fix). `gm:roles:{tenant_id}` likewise has two paths: (1) **TTL expiry** (600s) and (2) **explicit delete** by `RolesConsumer.Handle` on a `RoleCatalogChanged` event from `catalog-groupmap-roles-q` when `CATALOG_ROLES_SQS_QUEUE_URL` is set (`cache.InvalidateRoles`, §6.5) — a Valkey error is logged as a warning and the 600s TTL self-heals. For platform-default role changes (`tenant_id IS NULL` in the event payload), `InvalidateRoles` is called with `uuid.Nil` as the key sentinel; tenant-custom role changes carry a `tenant_id` and evict that tenant's key. `om:grm`/`om:gdm`/`om:gtrm` are Core's own keys and are outside this service's invalidation authority; this service cannot push an eviction into Core's Valkey instance (§24.C.2 documents the manual-evict runbook for the one case this matters operationally).
 
 ### 6.4 Cache failure mode
 
 **Cache-miss gap closed.** The O&M LLD's cache table documents `om:grm` and `om:gdm` but has no corresponding entry for `group_tenant_role_mappings`, even though the JIT flow (§8.2) issues a third `SELECT` against it on every resolution — meaning, as originally written, that third lookup was hitting Postgres on **every** JIT login, not just on a cache miss. This decomposition closes that latent gap by adding `om:gtrm` as a proper cache key with the same 600 s TTL and self-healing posture as its two siblings.
 
 **Stale-if-error fallback:** same pattern as Document 2 §8 — Core additionally holds a 24 h `om:grm:stale`/`om:gdm:stale`/`om:gtrm:stale` snapshot, served only when the primary key is expired *and* GM-I1's live call fails, so a Group Mapping Service outage degrades a JIT login to "resolve against the last known mapping set" rather than "fail the provisioning step outright" (§9.3, §9.5).
+
+### 6.5 `gm:roles:{tenant_id}` — tenant roles cache *(ADR-0009, 2.33)*
+
+**Purpose.** GM-5 writes must validate every `role_id` in the request against the set of roles that exist and are assignable for the tenant. Rather than calling the Catalog Service (CAT-I3) on every PUT, `port.RolesCatalogClient` wraps a cache-aside layer backed by this key. The cache serves both platform defaults (`tenant_id IS NULL` in the Catalog — cached under `gm:roles:<nil UUID>` key sentinel) and tenant-custom roles (cached under `gm:roles:<tenant UUID>`).
+
+**Key structure:** `gm:roles:{tenant_id}` where `tenant_id` is the standard UUID form. Platform default roles use `gm:roles:00000000-0000-0000-0000-000000000000` (the `uuid.Nil` sentinel), since they are not tenant-scoped. A GM-5 write fetches both the nil-UUID key (platform defaults) and the tenant's own key, merging the two lists before validation.
+
+**Value:** a JSON-serialized `[]domain.CatalogRole` slice, each item carrying `id`, `name`, `display_name`, `tenant_id` (null for platform defaults), `requires_mfa`, and `is_active`. The slice is sourced from CAT-I3 (`GET /api/v1/internal/roles?tenant_id={tenant}`) on a cache miss.
+
+**TTL:** 600s, same posture as `gm:departments`. A role retirement that lands while `gm:roles` is warm means GM-5 could accept the retired role's UUID for up to 600s — mitigated by `RolesConsumer`'s explicit eviction on `RoleCatalogChanged`.
+
+**Fail-closed:** if the Catalog Service is unreachable on a cache miss, `port.RolesCatalogClient.ValidateRoles` returns `domain.ErrCatalogUnavailable` and GM-5 responds `503 CATALOG_SERVICE_UNAVAILABLE`. A warm cache allows the write to proceed even during a Catalog outage, since the validity answer is already available. This is the same asymmetry as `gm:departments`/GM-4 (§6.4, GM-D3).
+
+**`lookupOwnerRoleID`:** before the reconcile lock is taken for a non-owner actor, `GroupMappingService.lookupOwnerRoleID` calls `port.RolesCatalogClient.GetRoles` and finds the role whose `name == domain.TenantOwnerRoleName`. Its UUID is passed to `domain.CheckOwnerMappingsUnchanged`, which compares current and desired owner-group mappings by `RoleID` (UUID) — not by `RoleName`, which is never stored in the DB and would be `""` on every row fetched from Postgres. For `tenant_owner` actors the lookup is skipped entirely (they may freely manage owner mappings), so a Catalog unavailability never blocks an owner's PUT.
+
+**New platform default roles (ADR-0009):** `director` and `managing_director` are seeded by Catalog / Admin Config at startup alongside `tenant_owner`, `tenant_admin`, and `tender_admin`. Both have `requires_mfa=true`. They appear in `GetRoles` responses and in the `gm:roles` cache with no code change required in this service — the dynamic design means new platform roles are automatically validated as assignable once they exist in the Catalog.
 
 ---
 
@@ -836,6 +915,7 @@ This is the one new service in the decomposition with a genuine (if narrow) inbo
 |---|---|---|---|
 | `TenantMembershipsPurged` (SQS, `tenant-lifecycle-groupmap-q`) | Core (iam-org-membership) relays this on a real transition into `offboarded`, on topic `iam.membership.events` | `tenant_id`, `actor_id` (not read by this consumer — the envelope's own `tenant_id` is what drives the cascade) | Core (iam-org-membership) — §8.4 (idempotent cascade-delete loop) |
 | `DepartmentCatalogChanged` (SQS, `catalog-groupmap-q`) | iam-catalog-admin emits this on every department create, rename, or retire | `department_id`, `code`, `change_type` (not read by this consumer — any `DepartmentCatalogChanged` triggers the invalidation) | iam-catalog-admin — `catalog_consumer.go` (`NewCatalogConsumer` now takes `tracer`, `Handle` opens a span; `cache.InvalidateDepartments`, 2s timeout; Valkey failure logged as warning, TTL self-heals); `catalogDeadLetterHandler` fires on delivery 5 (`catalogDLQObserveReceiveCount=4`), counts `dead_lettered_messages_total{reason="retries_exhausted"}`, returns error for SQS redrive; `WithVisibilityTimeout(cfg.CatalogSQSVisibilityTimeout)`; `catalogDrainTimeout=12s`; no inbox dedup; no DLQ forwarding; not started when `CATALOG_SQS_QUEUE_URL` is unset |
+| `RoleCatalogChanged` (SQS, `catalog-groupmap-roles-q`) *(ADR-0009, 2.33)* | iam-catalog-admin emits this on every role create, update, or retire (platform defaults and tenant-custom) | `role_id`, `tenant_id` (null for platform defaults), `name`, `change_type` (`created`\|`updated`\|`retired`) — the consumer reads `tenant_id` and `name` for logging; any `RoleCatalogChanged` triggers cache eviction | iam-catalog-admin — `roles_consumer.go` (`RolesConsumer.Handle` opens a span; `cache.InvalidateRoles(ctx, tenantID)`, 2s timeout; Valkey failure logged as warning, TTL self-heals; for platform-default changes `tenant_id IS NULL` in the payload, `uuid.Nil` sentinel key is evicted; `rolesDeadLetterHandler` fires on delivery 5 (`rolesDLQObserveReceiveCount=4`), counts `dead_lettered_messages_total{reason="retries_exhausted"}`, returns error for SQS redrive; `WithVisibilityTimeout(cfg.CatalogRolesSQSVisibilityTimeout)`, `rolesHandlerTimeout=10s`, `rolesDrainTimeout=12s`; no inbox dedup; no DLQ forwarding); not started when `CATALOG_ROLES_SQS_QUEUE_URL` is unset |
 
 > **Correction (post-2.5, completed):** this signal was originally named `TenantOffboarded` on `iam.tenant.events` in this document, matching what was then believed to be a direct relay of Realm Provisioner's own tenant-lifecycle event. Core (iam-org-membership) later renamed its own tenant-scoped cascade-delete relay to `TenantMembershipsPurged` on `iam.membership.events`, specifically to stop colliding with Realm Provisioner's own, separately-scoped `TenantOffboarded` event (which Core only consumes, never re-emits — "one producer per event name"). This service's consumer code dispatches on `TenantMembershipsPurged` (`internal/adapter/inbound/consumer/offboarding_consumer.go`), and this table, §8.5.5's sequence diagram, and `api/asyncapi.yaml`'s message/schema/operation names have all been updated to match.
 
@@ -905,7 +985,7 @@ An entry the library rejects (e.g. an empty or non-UUID `x-user-id` actor — ne
 | # | Invariant |
 |---|---|
 | GM-EVT-1 | This service publishes **no** SNS events — no event outbox table, no publisher wiring, mirroring CAT-EVT-1. *(2.32)* platform-audit's `pending_audit_entries` is an **audit** outbox delivered to Audit Log over HTTP; it publishes nothing to the event bus and does not change this invariant. |
-| GM-EVT-2 | This service consumes **exactly two** event types: `TenantMembershipsPurged` (via `tenant-lifecycle-groupmap-q`, with `processed_events` dedup, DLQ forwarding, and schema validation) and `DepartmentCatalogChanged` (via `catalog-groupmap-q`, optional, no dedup, no DLQ — invalidation is idempotent by construction). |
+| GM-EVT-2 | This service consumes **exactly three** event types: `TenantMembershipsPurged` (via `tenant-lifecycle-groupmap-q`, with `processed_events` dedup, DLQ forwarding, and schema validation), `DepartmentCatalogChanged` (via `catalog-groupmap-q`, optional, no dedup, no DLQ — invalidation is idempotent), and `RoleCatalogChanged` (via `catalog-groupmap-roles-q`, optional, no dedup, no DLQ — `gm:roles` eviction is idempotent; ADR-0009, 2.33). |
 | GM-EVT-3 | The tenant-offboarding cascade-delete is idempotent and requires no ordering guarantee — safe to redeliver, safe to retry after failure. *(2.32)* It runs as one transaction with its `config.group_mapping.purged` audit entry (keyed by the event id), so a retry never records a second entry. |
 | GM-EVT-4 | A delayed or failed tenant-offboarding cleanup is never a live authorization risk (GM-FAIL-4) — Core has already stopped resolving against this tenant before this service's cascade runs. |
 | GM-EVT-5 | This service's `asyncapi.yaml` declares one `receive` operation and zero `send` operations — it is a pure event consumer, never a producer. |
@@ -1003,13 +1083,13 @@ sequenceDiagram
     Admin->>Router: PUT .../department-roles (or /tenant-roles) {mappings: [...]}
     Router->>Router: requireRoles + requireOwnTenant() + requireJSONContentType()
     Router->>Svc: Replace*Mappings(ctx, tenantID, desired)
-    Svc->>Svc: desired[i].Validate() — e.g. reject role_code="member" (400 invalid_role)
+    Svc->>Svc: desired[i].Validate() — e.g. reject role_id=uuid.Nil (400 invalid_role); for GM-5: validateRoles via RolesCatalogClient (ADR-0009)
     Svc->>Svc: withWriteAudit — port.WithAuditRecord(ctx, config.group_mapping.*.changed, actor, group_names) (2.32)
     Svc->>Repo: ReplaceMappings(auditCtx, tenantID, desired)
     Repo->>PG: withTenantTx { pg_advisory_xact_lock(table:tenant); SELECT current rows }
     Repo->>Repo: domain.Reconcile(current, desired, key) → toInsert, toDelete
     Repo->>PG: DELETE ... WHERE id = ANY($1::uuid[])  (toDelete, if any)
-    Repo->>PG: UPDATE ... SET role_code=...  (retained rows whose role_code changed — Reconcile alone can't see this)
+    Repo->>PG: UPDATE ... SET role_id=...  (GM-5: retained rows whose role_id changed; GM-2: role_code — Reconcile alone can't see this)
     Repo->>PG: INSERT ...  (toInsert, one row at a time)
     Repo->>PG: Auditor.record — INSERT INTO pending_audit_entries (same tx; key = entry_type, tenant, reconcile id) (2.32)
     Repo->>PG: SELECT ... (final state) — COMMIT
@@ -1202,7 +1282,7 @@ Internal routes (`GM-I1`) are mesh-only, mTLS-authenticated, no external ingress
 
 ### 10.3 Input validation
 
-`keycloak_group_name` is validated non-empty at the DB level (`CHECK (keycloak_group_name <> '')`, §4.2) and is otherwise treated as an opaque string — this service does not attempt to validate it against Keycloak's actual group namespace, since it has no Keycloak Admin API dependency (§3.1) and a mapping to a group that does not (yet, or ever) exist in Keycloak is harmless configuration, not a security issue (it simply never matches an assertion). `role_code` is validated against the local `dept_role`/`tenant_role` ENUM at the database level, with the `member`-rejection CHECK (`chk_gtrm_no_member`) as an additional backstop beyond the service-layer `400 invalid_role` check (§5.4). `department_id` is validated at GM-4 write time against the `gm:departments` cache (§6), not against a local FK — the one validation this service performs that crosses a service boundary rather than staying purely local.
+`keycloak_group_name` is validated non-empty at the DB level (`CHECK (keycloak_group_name <> '')`, §4.2) and is otherwise treated as an opaque string — this service does not attempt to validate it against Keycloak's actual group namespace, since it has no Keycloak Admin API dependency (§3.1) and a mapping to a group that does not (yet, or ever) exist in Keycloak is harmless configuration, not a security issue (it simply never matches an assertion). For GM-1/GM-2: `role_code` is validated against the local `dept_role` ENUM at the database level. For GM-5 *(ADR-0009)*: `role_id` is validated against the `gm:roles:{tenant}` cache via `port.RolesCatalogClient.ValidateRoles` — the DB no longer enforces `member`-rejection via `chk_gtrm_no_member` (removed in migration 0003); `domain.CatalogRole.IsAssignable()` is the sole backstop (§4.1, §5.4). `department_id` is validated at GM-4 write time against the `gm:departments` cache (§6), not against a local FK — the one validation this service performs that crosses a service boundary rather than staying purely local. `role_id` for GM-5 is a second cross-service validation, via `gm:roles` (§6.5).
 
 ### 10.4 Authorization rules
 
@@ -1389,6 +1469,8 @@ env:
 | `SQS_QUEUE_URL` | — (required) | `tenant-lifecycle-groupmap-q` queue URL (§7.1) |
 | `CATALOG_SQS_QUEUE_URL` | `""` (optional) | SQS URL for `catalog-groupmap-q`; when set, starts `CatalogConsumer` (§7.1). When unset, `gm:departments` relies only on its 600s TTL |
 | `CATALOG_SQS_VISIBILITY_TIMEOUT` | `SQS_VISIBILITY_TIMEOUT` (60s default) | VisibilityTimeout of `catalog-groupmap-q`. Platform-events extends a message's visibility while the catalog handler runs. Defaults to `SQS_VISIBILITY_TIMEOUT` so both queues share 60s unless independently tuned. Validated ≥1s / ≤12h. Must start with `https://` or `http://` does not apply — this is a duration, not a URL |
+| `CATALOG_ROLES_SQS_QUEUE_URL` | `""` (optional) | *(ADR-0009, 2.33)* SQS URL for `catalog-groupmap-roles-q`; when set, starts `RolesConsumer` (§7.1). When unset, `gm:roles` relies only on its 600s TTL — a role retirement will not invalidate the cache until TTL expiry. Required when `CATALOG_ROLES_SQS_VISIBILITY_TIMEOUT` is set |
+| `CATALOG_ROLES_SQS_VISIBILITY_TIMEOUT` | `SQS_VISIBILITY_TIMEOUT` (60s default) | *(ADR-0009, 2.33)* VisibilityTimeout of `catalog-groupmap-roles-q`. Same posture as `CATALOG_SQS_VISIBILITY_TIMEOUT`. Validated ≥1s / ≤12h |
 | `AUDIT_LOG_BASE_URL` | `""` (chart: `http://iam-audit-log.iam.svc.cluster.local:8080`) | *(2.32)* Audit Log base URL (`http(s)://host[:port]`, no path) the platform-audit outbox runner delivers AL-5 entries to. Empty disables delivery: entries still enqueue and wait in `pending_audit_entries` (`PlatformAuditDeliveryDisabled`). Read by platform-audit's `config.FromLookup` (`loadAuditConfig`), which replaced this service's own parsing of the same names |
 | `AUDIT_LOG_TIMEOUT` | `5s` | Bounds each AL-5 request; `1s`–`25s` (platform-audit; startup fails otherwise). Go duration |
 | `AUDIT_SOURCE_SERVICE` | `iam-group-mapping` | *(2.32)* AL-5 `source_service`; any other value fails startup (`config.group_mapping.purged` is producer-restricted to it, §7.5) |
@@ -1486,7 +1568,7 @@ This service's testing surface sits between Document 2's (no RLS, no real event 
 
 ### 14.1 Unit tests
 
-Table-driven, `core/service` use cases tested against mocked repository interfaces. Coverage: the uniqueness/many-to-one invariants (GDRM-1/2, GTRM-1/2, GDM-1), the `chk_gtrm_no_member`-backed rejection of `role_code='member'` on GM-5, and the full-replacement reconcile's upsert-present/delete-absent logic for all three tables. Unit tests live beside production code (no `test/unit/` directory). `cmd/group-mapping/metrics_contract_test.go` (`TestMetricsContract_ScrapeMatchesInventory`) scrapes the real `/metrics` wiring and checks it against `deploy/monitoring/metrics-inventory.yaml` — types, labels, the required `domain`/`service`/`environment` labels, `version` only on `platform_build_info`, and no prohibited label (§11.2).
+Table-driven, `core/service` use cases tested against mocked repository interfaces. Coverage: the uniqueness/many-to-one invariants (GDRM-1/2, GTRM-1/2, GDM-1), rejection of a `role_id` resolving to `member` or an inactive role on GM-5 (`domain.CatalogRole.IsAssignable()`, ADR-0009 — the old `chk_gtrm_no_member`-backed `role_code='member'` check is replaced), and the full-replacement reconcile's upsert-present/delete-absent logic for all three tables. Unit tests live beside production code (no `test/unit/` directory). `cmd/group-mapping/metrics_contract_test.go` (`TestMetricsContract_ScrapeMatchesInventory`) scrapes the real `/metrics` wiring and checks it against `deploy/monitoring/metrics-inventory.yaml` — types, labels, the required `domain`/`service`/`environment` labels, `version` only on `platform_build_info`, and no prohibited label (§11.2).
 
 ### 14.2 Integration tests
 
@@ -1518,10 +1600,10 @@ VALUES ('bbbbbbbb-...', 'senior-engineers', 'reviewer');  -- expect: ERROR
 SET LOCAL app.tenant_id = 'aaaaaaaa-...';
 SELECT count(*) FROM group_dept_mappings WHERE keycloak_group_name = 'senior-engineers';  -- expect: only tenant A's rows
 
--- Case 4: group_tenant_role_mappings write with wrong tenant rejected
+-- Case 4: group_tenant_role_mappings write with wrong tenant rejected (ADR-0009: role_id uuid replaces role_code)
 SET LOCAL app.tenant_id = 'aaaaaaaa-...';
-INSERT INTO group_tenant_role_mappings (tenant_id, keycloak_group_name, role_code)
-VALUES ('bbbbbbbb-...', 'Tender-Admins', 'tender_admin');  -- expect: ERROR
+INSERT INTO group_tenant_role_mappings (tenant_id, keycloak_group_name, role_id)
+VALUES ('bbbbbbbb-...', 'Tender-Admins', '<tender-admin-role-uuid>');  -- expect: ERROR
 ```
 
 **Case 5 — no cross-tenant GUC leak across a pooled connection** (mirroring RLS-6). Run against a pool pinned to **a single backend** (`MaxConns=1`, or a testcontainer PgBouncer in transaction mode) so the two transactions below are forced onto the **same** reused connection:
@@ -1614,7 +1696,7 @@ Every error response from this service is an RFC 9457 problem (`Content-Type: ap
   "type": "https://errors.company.com/iam-group-mapping/invalid-role",
   "title": "Invalid Role",
   "status": 400,
-  "detail": "role_code \"member\" cannot be assigned via a group mapping",
+  "detail": "role_id resolves to the member role, which cannot be assigned via a group mapping",
   "instance": "/api/v1/tenants/3fa85f64-5717-4562-b3fc-2c963f66afa6/group-mappings/tenant-roles",
   "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
   "errorCode": "INVALID_ROLE",
@@ -1627,12 +1709,12 @@ Every error response from this service is an RFC 9457 problem (`Content-Type: ap
 
 | `errorCode` | HTTP | Meaning |
 |---|---|---|
-| `INVALID_ROLE` | 400 | GM-5 request contains `role_code = 'member'`, never assignable via a group mapping (P29-5/GTRM-6, DB-backstopped by `chk_gtrm_no_member`). |
-| `INVALID_REQUEST` | 400 | A well-formed body or path with an invalid value — a malformed `:id` tenant UUID, an unknown `role_code`/`dept_role`, a non-UUID `department_id`, an empty/over-long/null-byte `keycloak_group_name`, or a case-insensitive duplicate group name. |
+| `INVALID_ROLE` | 400 | GM-5 request contains a `role_id` that resolves to the `member` role (never assignable via a mapping, `domain.CatalogRole.IsAssignable()` returns false) or to an unknown/inactive role UUID. *(ADR-0009, 2.33)* Replaces the old `role_code = 'member'` check and the removed `chk_gtrm_no_member` DB backstop. |
+| `INVALID_REQUEST` | 400 | A well-formed body or path with an invalid value — a malformed `:id` tenant UUID, an unknown `dept_role`, a non-UUID `department_id` or `role_id`, an empty/over-long/null-byte `keycloak_group_name`, or a case-insensitive duplicate group name. |
 | `ROLE_ASSIGNMENT_FORBIDDEN` | 403 | GM-5 by a caller without `tenant_owner` that adds, changes, or removes a `tenant_owner` mapping (§10, revision 2.21). |
 | `MAPPING_CONFLICT` | 409 | A concurrent write to the same tenant+table: `lock_timeout` expired waiting for another reconcile's advisory lock (`55P03`, in `lockTenantTable` only), or a residual `23505 unique_violation` / retry-exhausted deadlock or serialization failure (§9.1). Safe to retry (revision 2.20). A `55P03` anywhere else — e.g. a read stuck behind a migration's DDL lock — is `DB_UNAVAILABLE` (revision 2.21). |
 | `DEPARTMENT_NOT_IN_CATALOG` | 422 | GM-4 write references a `department_id` not found (or not active) in `gm:departments` at write time (GDM-2/GM-D3); `detail` lists the offending IDs. |
-| `CATALOG_SERVICE_UNAVAILABLE` | 503 | GM-4 write rejected because the live department-validity check (§6) could not reach the Catalog Service and no cached validity answer was available. |
+| `CATALOG_SERVICE_UNAVAILABLE` | 503 | GM-4 write rejected because the live department-validity check (§6) could not reach the Catalog Service and `gm:departments` is cold; or *(ADR-0009, 2.33)* GM-5 write rejected because `gm:roles` is cold and the Catalog Service is unreachable (§6.5). |
 | `DB_UNAVAILABLE` | 503 | A Postgres connectivity/resource failure — classified by `wrapConnErr` (`tenanttx.go`) entirely through pgcommon's helpers: `IsConnectionException`/`IsInsufficientResources` (class 08/53), `IsOperatorIntervention`/`IsSystemError` (class 57/58; `query_canceled` is `REQUEST_TIMEOUT` instead), `IsLockNotAvailable` outside the reconcile lock (e.g. a read stuck behind a migration's DDL lock), or `IsPoolClosed` — so no handler ever inspects a raw driver error. |
 | `REQUEST_TIMEOUT` | 503 | A `statement_timeout` cancellation (`57014`) or the request's own deadline expiring — a slow request, distinguishable from an outage in monitoring (revision 2.22; previously an unexplained 500). |
 | `CLIENT_CLOSED_REQUEST` | 499 | The caller canceled the request (`context.Canceled`) — not a server failure, kept out of the 5xx SLOs. |
@@ -1641,7 +1723,7 @@ Every error response from this service is an RFC 9457 problem (`Content-Type: ap
 
 | `errorCode` | HTTP | Meaning |
 |---|---|---|
-| `VALIDATION_FAILED` | 400 | `gincommon.ShouldBindJSON` rejected the body: empty or malformed JSON, or a failed `binding:` tag — GM-I1's `groups[]` missing or over 1000 entries, a PUT body whose `mappings` key is missing, misspelled, `null`, or over 500 entries, or a mapping entry missing `keycloak_group_name`/`role_code`/`department_id`. Field failures are listed in `validationErrors`. |
+| `VALIDATION_FAILED` | 400 | `gincommon.ShouldBindJSON` rejected the body: empty or malformed JSON, or a failed `binding:` tag — GM-I1's `groups[]` missing or over 1000 entries, a PUT body whose `mappings` key is missing, misspelled, `null`, or over 500 entries, or a mapping entry missing `keycloak_group_name`/`role_code` (GM-2)/`role_id` (GM-5, ADR-0009)/`department_id` (GM-4). Field failures are listed in `validationErrors`. |
 | `UNAUTHORIZED` | 401 | No `RequestContext` resolvable, or (GM-D9) `x-tenant-id` is not a valid UUID — a gateway misconfiguration, not a caller error; also a missing/wrong docs bearer token in production. |
 | `FORBIDDEN` | 403 | Caller lacks `tenant_admin`/`tenant_owner`, **or** (GM-D9) `rc.TenantID` doesn't equal the `:id` path parameter — both return the identical code/status so a caller cannot distinguish which check failed. |
 | `NOT_FOUND` / `METHOD_NOT_ALLOWED` | 404 / 405 | Unknown route / wrong verb on a known path. |

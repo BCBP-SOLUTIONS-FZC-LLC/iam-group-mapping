@@ -33,7 +33,7 @@ func TestReplace_AttachesTheWriteAuditRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := d.svc.ReplaceTenantRoleMappings(ctx, tenantID, actor, []domain.GroupTenantRoleMapping{
-		{KeycloakGroupName: "admins", RoleCode: domain.TenantAdmin},
+		{KeycloakGroupName: "admins", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName},
 	}); err != nil {
 		t.Fatal(err)
 	}

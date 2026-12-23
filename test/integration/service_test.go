@@ -28,7 +28,10 @@ func newTestService(t *testing.T, catalogSrv *httptest.Server) *service.GroupMap
 }
 
 // newAuditedTestService is newTestService with the repositories recording
-// audit entries through auditor (nil: none).
+// audit entries through auditor (nil: none). It also wires a stub
+// rolesCatalog that serves the platform-default roles so the owner-guard
+// in ReplaceTenantRoleMappings is exercised correctly (ADR-0009: the guard
+// uses RoleID comparison and needs a non-nil rolesCatalog to work).
 func newAuditedTestService(t *testing.T, catalogSrv *httptest.Server, auditor *postgres.Auditor) *service.GroupMappingService {
 	t.Helper()
 	deptRoleRepo := postgres.NewGroupDeptRoleRepository(pgPool).WithAuditor(auditor)
@@ -42,7 +45,28 @@ func newAuditedTestService(t *testing.T, catalogSrv *httptest.Server, auditor *p
 		t.Fatalf("metrics: %v", err)
 	}
 	catalog := catalogclient.NewClient(catalogSrv.URL, catalogSrv.Client(), cache, metrics, logger, tracer)
-	return service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, postgres.NewGroupResolutionRepository(pgPool), cache, catalog, metrics, logger, tracer)
+
+	// Stub roles catalog: returns the platform-default roles with the UUIDs
+	// the integration tests use. The UUIDs must match those passed to
+	// ReplaceTenantRoleMappings in the test bodies so the owner guard fires.
+	rolesSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(defaultRolesBody()))
+	}))
+	t.Cleanup(rolesSrv.Close)
+	rolesCatalog := catalogclient.NewRolesClient(rolesSrv.URL, rolesSrv.Client(), cache, metrics, logger, tracer)
+
+	return service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, postgres.NewGroupResolutionRepository(pgPool), cache, catalog, rolesCatalog, metrics, logger, tracer)
+}
+
+// defaultRolesBody returns the CAT-I3 wire format for the platform-default
+// roles. The UUIDs match those used by integration tests for owner/admin
+// writes (00000001-0000-0000-0000-00000000000{1,2,3}).
+func defaultRolesBody() string {
+	return `{"roles":[` +
+		`{"id":"00000001-0000-0000-0000-000000000001","name":"tenant_owner","display_name":"Tenant Owner","is_active":true},` +
+		`{"id":"00000001-0000-0000-0000-000000000002","name":"tenant_admin","display_name":"Tenant Admin","is_active":true},` +
+		`{"id":"00000001-0000-0000-0000-000000000003","name":"tender_admin","display_name":"Tender Admin","is_active":true}` +
+		`]}`
 }
 
 // catalogDepartmentsBody mirrors CAT-I1's exact wire shape (Catalog Service

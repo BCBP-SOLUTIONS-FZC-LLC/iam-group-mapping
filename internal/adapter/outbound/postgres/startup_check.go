@@ -33,15 +33,22 @@ var ErrRLSNotEnforced = errors.New("postgres: row-level security is not enforced
 const tenantIsolationExpr = `(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)`
 
 // ErrSchemaOutOfDate is returned by VerifyRuntime when a mapping table is
-// missing from the search_path or lacks the group_key column. The latter
-// means a database migrated by the pre-release 0001_init, which was amended
-// in place: the migration runner does not checksum files, so it reports "no
-// change". See docs/runbooks.md ("Startup refused").
+// missing from the search_path, lacks the group_key column, or — after
+// ADR-0009 — lacks the role_id column in group_tenant_role_mappings.
+// group_key absence means a pre-release 0001_init; role_id absence means
+// migration 0003_dynamic_tenant_roles has not been applied yet.
+// See docs/runbooks.md ("Startup refused").
 var ErrSchemaOutOfDate = errors.New("postgres: schema out of date")
 
 // mappingTables are the tenant-scoped tables that must carry group_key and
 // enforce RLS.
 var mappingTables = []string{"group_dept_role_mappings", "group_tenant_role_mappings", "group_dept_mappings"}
+
+// roleIDTables are the tables that must carry the role_id column (ADR-0009).
+// group_tenant_role_mappings replaces role_code (fixed enum) with role_id
+// (UUID from the Catalog roles table). VerifyRuntime rejects a pod booting
+// against a database that has not yet had migration 0003 applied.
+var roleIDTables = []string{"group_tenant_role_mappings"}
 
 // rlsTables are the tables whose RLS VerifyRuntime checks: the mapping
 // tables and platform-audit's outbox, which holds every tenant's pending
@@ -68,10 +75,10 @@ const drainerRole = "group_mapping_audit_drainer"
 func VerifyRuntime(ctx context.Context, pool *pgcommon.Pool) error {
 	var unsafeRole bool
 	type tableState struct {
-		name                            string
-		found, hasKey, rlsForced, owner bool
-		permissive                      int
-		isolationOK                     bool
+		name                                       string
+		found, hasKey, hasRoleID, rlsForced, owner bool
+		permissive                                 int
+		isolationOK                                bool
 	}
 	var tables []tableState
 	err := withPool(ctx, pool, func(tx pgcommon.Tx) error {
@@ -83,11 +90,16 @@ func VerifyRuntime(ctx context.Context, pool *pgcommon.Pool) error {
 			)`, drainerRole).Scan(&unsafeRole); err != nil {
 			return err
 		}
+		// hasRoleID: whether the table carries the role_id uuid column added
+		// by migration 0003_dynamic_tenant_roles (ADR-0009). Only checked for
+		// tables in roleIDTables; other tables get false and are not tested.
 		rows, err := tx.Query(ctx, `
 			SELECT t.name,
 			       c.oid IS NOT NULL,
 			       EXISTS (SELECT 1 FROM pg_attribute a
 			               WHERE a.attrelid = c.oid AND a.attname = 'group_key' AND NOT a.attisdropped),
+			       EXISTS (SELECT 1 FROM pg_attribute a
+			               WHERE a.attrelid = c.oid AND a.attname = 'role_id' AND NOT a.attisdropped),
 			       COALESCE(c.relrowsecurity AND c.relforcerowsecurity, false),
 			       COALESCE(pg_has_role(current_user, c.relowner, 'MEMBER'), false),
 			       -- permissive policies that apply to the runtime role
@@ -108,7 +120,7 @@ func VerifyRuntime(ctx context.Context, pool *pgcommon.Pool) error {
 		defer rows.Close()
 		for rows.Next() {
 			var s tableState
-			if err := rows.Scan(&s.name, &s.found, &s.hasKey, &s.rlsForced, &s.owner, &s.permissive, &s.isolationOK); err != nil {
+			if err := rows.Scan(&s.name, &s.found, &s.hasKey, &s.hasRoleID, &s.rlsForced, &s.owner, &s.permissive, &s.isolationOK); err != nil {
 				return err
 			}
 			tables = append(tables, s)
@@ -119,7 +131,7 @@ func VerifyRuntime(ctx context.Context, pool *pgcommon.Pool) error {
 		return fmt.Errorf("postgres: verify runtime preconditions: %w", err)
 	}
 
-	var missing, noKey, noRLS []string
+	var missing, noKey, noRoleID, noRLS []string
 	for _, t := range tables {
 		switch {
 		case !t.found:
@@ -128,6 +140,12 @@ func VerifyRuntime(ctx context.Context, pool *pgcommon.Pool) error {
 			unsafeRole = true
 		case !t.hasKey && slices.Contains(mappingTables, t.name):
 			noKey = append(noKey, t.name)
+		// ADR-0009: role_id column required in group_tenant_role_mappings after
+		// migration 0003. A missing role_id means the migration has not run;
+		// any INSERT or UPDATE would use the wrong column and fail at runtime
+		// or silently produce NULL role_ids that break GM-5 and GM-I1.
+		case !t.hasRoleID && slices.Contains(roleIDTables, t.name):
+			noRoleID = append(noRoleID, t.name)
 		case !t.rlsForced || t.permissive != 1 || !t.isolationOK:
 			noRLS = append(noRLS, t.name)
 		}
@@ -140,6 +158,9 @@ func VerifyRuntime(ctx context.Context, pool *pgcommon.Pool) error {
 	}
 	if len(noKey) > 0 {
 		return fmt.Errorf("%w: table(s) %s have no group_key column — the database was migrated by a pre-release 0001_init (see docs/runbooks.md)", ErrSchemaOutOfDate, strings.Join(noKey, ", "))
+	}
+	if len(noRoleID) > 0 {
+		return fmt.Errorf("%w: table(s) %s have no role_id column — migration 0003_dynamic_tenant_roles has not been applied (ADR-0009); run migrations before deploying this binary", ErrSchemaOutOfDate, strings.Join(noRoleID, ", "))
 	}
 	if len(noRLS) > 0 {
 		return fmt.Errorf("%w: %s", ErrRLSNotEnforced, strings.Join(noRLS, ", "))

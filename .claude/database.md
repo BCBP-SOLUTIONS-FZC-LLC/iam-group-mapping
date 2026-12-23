@@ -82,7 +82,9 @@ updated_at timestamptz NOT NULL DEFAULT now()
 Uniqueness (GDRM-1, at most one role per group per tenant, case-insensitive): `uq_gdrm_tenant_group_key UNIQUE INDEX (tenant_id, group_key)` (it also serves GM-I1's `group_key = ANY($2)` lookups and, via its leading `tenant_id`, every tenant-scoped read and the offboarding delete — so there is no separate `tenant_id` index; a case-sensitive `UNIQUE` would let `Admins`/`admins` both be stored). No FKs.
 
 ### `group_tenant_role_mappings`
-Same shape, `role_code tenant_role NOT NULL`, plus `CONSTRAINT chk_gtrm_no_member CHECK (role_code <> 'member')` — enforced at both the DB layer and the service layer (`ValidateAssignableTenantRole`). Also carries `group_key`. Uniqueness mirrors the dept-role table: `uq_gtrm_tenant_group_key UNIQUE INDEX (tenant_id, group_key)`.
+Same shape but with `role_id uuid` instead of a fixed enum (ADR-0009 Option C — dynamic roles). Migration `0003_dynamic_tenant_roles` adds `role_id uuid` (nullable during the backfill window); migration `0004` will enforce `NOT NULL`. The old `role_code tenant_role` column and `chk_gtrm_no_member` CHECK constraint are removed by `0004`. Role ID validity (not-member, not-inactive) is now enforced by the service layer against the `gm:roles` cache (CAT-I3 lookup), not by a DB enum. Uniqueness: `uq_gtrm_tenant_group_key UNIQUE INDEX (tenant_id, group_key)`. Additional index: `idx_gtrm_tenant_role_id (tenant_id, role_id)` for role-scoped reads.
+
+Pre-migration ghost rows (`role_id IS NULL`) are excluded from all SELECT queries via `AND role_id IS NOT NULL` and are deleted at the start of `ReplaceMappings` (inside the advisory lock) to prevent unique-index collisions during the transition window.
 
 ### `group_dept_mappings`
 ```sql

@@ -83,6 +83,12 @@ env:
   AWS_REGION: REPLACE_ME_AWS_REGION                    # e.g. me-central-1
   SQS_QUEUE_URL: REPLACE_ME_SQS_QUEUE_URL              # https://sqs.<region>.amazonaws.com/<account>/tenant-lifecycle-groupmap-q
   CATALOG_SERVICE_BASE_URL: REPLACE_ME_CATALOG_SERVICE_BASE_URL   # http://catalog-service.<ns>.svc.cluster.local:8080
+  # Catalog consumers — set both when the respective queues are provisioned.
+  # IRSA role MUST have sqs:ReceiveMessage/DeleteMessage/ChangeMessageVisibility
+  # for each ARN before enabling. Leave empty to keep the consumer disabled;
+  # the chart will not fail — the consumer simply does not start.
+  CATALOG_SQS_QUEUE_URL: ""                            # https://sqs.<region>.amazonaws.com/<account>/catalog-groupmap-q (optional)
+  CATALOG_ROLES_SQS_QUEUE_URL: ""                      # https://sqs.<region>.amazonaws.com/<account>/catalog-groupmap-roles-q (optional, ADR-0009)
   VALKEY_ADDR: REPLACE_ME_VALKEY_ADDR                  # <elasticache-endpoint>:6379
   VALKEY_TLS: "true"                                   # ElastiCache in-transit encryption
   VALKEY_ALLOW_NO_AUTH: "false"                        # auth + TLS required (VALKEY_PASSWORD in existingSecret)

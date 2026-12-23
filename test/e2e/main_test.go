@@ -122,7 +122,21 @@ func runTestMain(m *testing.M) int {
 	deptRepo := postgres.NewGroupDeptRepository(pgPool)
 	catalogClient := catalogclient.NewClient(catalogSrv.URL, catalogSrv.Client(), cache, metrics, logger, tracer)
 
-	groupMappingService := service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, postgres.NewGroupResolutionRepository(pgPool), cache, catalogClient, metrics, logger, tracer)
+	// Stub roles catalog so the owner guard in ReplaceTenantRoleMappings fires
+	// correctly (ADR-0009: guard compares by RoleID from gm:roles cache; without
+	// a non-nil rolesCatalog the guard is a no-op and owner-only tests fail).
+	// UUIDs must match those used by TestE2E_OnlyOwnerManagesOwnerMappings.
+	rolesSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"roles":[` +
+			`{"id":"00000001-0000-0000-0000-000000000001","name":"tenant_owner","display_name":"Tenant Owner","is_active":true},` +
+			`{"id":"00000001-0000-0000-0000-000000000002","name":"tenant_admin","display_name":"Tenant Admin","is_active":true},` +
+			`{"id":"00000001-0000-0000-0000-000000000003","name":"tender_admin","display_name":"Tender Admin","is_active":true}` +
+			`]}`))
+	}))
+	defer rolesSrv.Close()
+	rolesCatalog := catalogclient.NewRolesClient(rolesSrv.URL, rolesSrv.Client(), cache, metrics, logger, tracer)
+
+	groupMappingService := service.NewGroupMappingService(deptRoleRepo, tenantRoleRepo, deptRepo, postgres.NewGroupResolutionRepository(pgPool), cache, catalogClient, rolesCatalog, metrics, logger, tracer)
 
 	router := httpadapter.NewRouter(groupMappingService, pgPool, cache, catalogClient, logger, tracer, nil, observability.TestBuildVersion, httpadapter.DocsConfig{Environment: "test"}, nil)
 	// One handler spanning both listeners (public + internal GM-I1 port).

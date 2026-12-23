@@ -60,7 +60,7 @@ func TestAuditFault_EnqueueDatabaseErrorRollsTheWriteBack(t *testing.T) {
 		},
 		"group_tenant_role_mappings": func(ctx context.Context, tenantID uuid.UUID) error {
 			_, _, err := postgres.NewGroupTenantRoleRepository(db.app).WithAuditor(auditor).ReplaceMappings(ctx, tenantID,
-				[]domain.GroupTenantRoleMapping{{KeycloakGroupName: "g", RoleCode: domain.TenantAdmin}})
+				[]domain.GroupTenantRoleMapping{{KeycloakGroupName: "g", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName}})
 			return err
 		},
 		"group_dept_mappings": func(ctx context.Context, tenantID uuid.UUID) error {

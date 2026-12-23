@@ -368,12 +368,17 @@ func TestGetDeptRoleMappings_EmptyReturnsEmptyArrayNotNull(t *testing.T) {
 	}
 }
 
-func TestPutTenantRoleMappings_RejectsMemberRole(t *testing.T) {
+// TestPutTenantRoleMappings_ServiceRejectsNonAssignableRole tests that when
+// the service returns ErrInvalidRole (e.g. the role is non-assignable per
+// Catalog), the handler maps it to 400 INVALID_ROLE. Member-role rejection
+// is now a service-layer concern (ADR-0009); the HTTP layer passes through
+// any valid UUID role_id and lets the service validate assignability.
+func TestPutTenantRoleMappings_ServiceRejectsNonAssignableRole(t *testing.T) {
 	tenantID := uuid.New()
-	handler := newTestRouter(t, &fakeService{})
+	handler := newTestRouter(t, &fakeService{err: domain.ErrInvalidRole})
 
 	body := httpadapter.TenantRoleMappingListRequest{
-		Mappings: []httpadapter.TenantRoleMappingInput{{KeycloakGroupName: "everyone", RoleCode: "member"}},
+		Mappings: []httpadapter.TenantRoleMappingInput{{KeycloakGroupName: "everyone", RoleID: "00000001-0000-0000-0000-000000000004"}},
 	}
 	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/tenant-roles", body, tenantID, "tenant_admin")
 	if rec.Code != http.StatusBadRequest {
@@ -583,7 +588,7 @@ func TestGetTenantRoleMappings_Success(t *testing.T) {
 	tenantID := uuid.New()
 	handler := newTestRouter(t, &fakeService{
 		tenantRoleMappings: []domain.GroupTenantRoleMapping{
-			{Base: domain.Base{ID: uuid.New(), TenantID: tenantID}, KeycloakGroupName: "owners", RoleCode: domain.TenantOwner},
+			{Base: domain.Base{ID: uuid.New(), TenantID: tenantID}, KeycloakGroupName: "owners", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), RoleName: domain.TenantOwnerRoleName},
 		},
 	})
 
@@ -605,7 +610,7 @@ func TestPutTenantRoleMappings_Success(t *testing.T) {
 	handler := newTestRouter(t, &fakeService{})
 
 	body := httpadapter.TenantRoleMappingListRequest{
-		Mappings: []httpadapter.TenantRoleMappingInput{{KeycloakGroupName: "owners", RoleCode: "tenant_owner"}},
+		Mappings: []httpadapter.TenantRoleMappingInput{{KeycloakGroupName: "owners", RoleID: "00000001-0000-0000-0000-000000000001"}},
 	}
 	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/tenant-roles", body, tenantID, "tenant_owner")
 	if rec.Code != http.StatusOK {
@@ -620,12 +625,12 @@ func TestPutTenantRoleMappings_Success(t *testing.T) {
 	}
 }
 
-func TestPutTenantRoleMappings_InvalidRoleCode(t *testing.T) {
+func TestPutTenantRoleMappings_InvalidRoleID(t *testing.T) {
 	tenantID := uuid.New()
 	handler := newTestRouter(t, &fakeService{})
 
 	body := httpadapter.TenantRoleMappingListRequest{
-		Mappings: []httpadapter.TenantRoleMappingInput{{KeycloakGroupName: "everyone", RoleCode: "ceo"}},
+		Mappings: []httpadapter.TenantRoleMappingInput{{KeycloakGroupName: "everyone", RoleID: "not-a-uuid"}},
 	}
 	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/tenant-roles", body, tenantID, "tenant_admin")
 	if rec.Code != http.StatusBadRequest {
@@ -857,7 +862,7 @@ func TestPutTenantRoleMappings_BlankGroupNameRejectedBeforeServiceCall(t *testin
 	tenantID := uuid.New()
 	handler := newTestRouter(t, &fakeService{})
 	body := httpadapter.TenantRoleMappingListRequest{
-		Mappings: []httpadapter.TenantRoleMappingInput{{KeycloakGroupName: "  ", RoleCode: "tenant_admin"}},
+		Mappings: []httpadapter.TenantRoleMappingInput{{KeycloakGroupName: "  ", RoleID: "00000001-0000-0000-0000-000000000002"}},
 	}
 	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/tenant-roles", body, tenantID, "tenant_admin")
 	if rec.Code != http.StatusBadRequest {
@@ -942,7 +947,7 @@ func TestPutTenantRoleMappings_ServiceError(t *testing.T) {
 	tenantID := uuid.New()
 	handler := newTestRouter(t, &fakeService{err: errors.New("db exploded")})
 	body := httpadapter.TenantRoleMappingListRequest{
-		Mappings: []httpadapter.TenantRoleMappingInput{{KeycloakGroupName: "owners", RoleCode: "tenant_owner"}},
+		Mappings: []httpadapter.TenantRoleMappingInput{{KeycloakGroupName: "owners", RoleID: "00000001-0000-0000-0000-000000000001"}},
 	}
 	rec := doRequest(t, handler, http.MethodPut, "/api/v1/tenants/"+tenantID.String()+"/group-mappings/tenant-roles", body, tenantID, "tenant_admin")
 	if rec.Code != http.StatusInternalServerError {

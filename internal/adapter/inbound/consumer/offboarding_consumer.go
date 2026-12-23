@@ -44,9 +44,10 @@ import (
 
 const tenantMembershipsPurgedEventType = "TenantMembershipsPurged"
 
-// ConsumedEventTypes lists every event type either consumer in this package
+// ConsumedEventTypes lists every event type any consumer in this package
 // handles, for platform-events' events.WithEventTypes metric label set.
-var ConsumedEventTypes = []string{tenantMembershipsPurgedEventType, eventDepartmentCatalogChanged}
+// ADR-0009: RoleCatalogChanged added for the roles consumer.
+var ConsumedEventTypes = []string{tenantMembershipsPurgedEventType, eventDepartmentCatalogChanged, eventRoleCatalogChanged}
 
 // Permanent rejects: the same bytes fail on every redelivery, so the
 // pipeline's DLQ router (dlq.go) forwards them to the DLQ at once instead of

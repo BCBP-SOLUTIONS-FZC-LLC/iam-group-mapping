@@ -91,8 +91,8 @@ func TestReplaceMappings_ReconcileWithCaseVariantDesiredIsSingleRow(t *testing.T
 	tenantID := uuid.New()
 
 	_, _, err := repo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{
-		{KeycloakGroupName: "Admins", RoleCode: domain.TenderAdmin},
-		{KeycloakGroupName: "admins", RoleCode: domain.TenantAdmin},
+		{KeycloakGroupName: "Admins", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000003"), RoleName: domain.TenderAdminRoleName},
+		{KeycloakGroupName: "admins", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), RoleName: domain.TenantAdminRoleName},
 	})
 	if code, _ := domain.CodeOf(err); code != domain.ErrCodeConflict {
 		t.Fatalf("expected mapping_conflict, got %v", err)
@@ -182,10 +182,10 @@ func TestReplaceMappings_CaseOnlyRenamePersists(t *testing.T) {
 	tenantID := uuid.New()
 
 	roleRepo := postgres.NewGroupTenantRoleRepository(pgPool)
-	if _, _, err := roleRepo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "Owners", RoleCode: domain.TenantOwner}}); err != nil {
+	if _, _, err := roleRepo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "Owners", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), RoleName: domain.TenantOwnerRoleName}}); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
-	got, summary, err := roleRepo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "owners", RoleCode: domain.TenantOwner}})
+	got, summary, err := roleRepo.ReplaceMappings(ctx, tenantID, []domain.GroupTenantRoleMapping{{KeycloakGroupName: "owners", RoleID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), RoleName: domain.TenantOwnerRoleName}})
 	if err != nil {
 		t.Fatalf("rename: %v", err)
 	}

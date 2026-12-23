@@ -154,7 +154,10 @@ func TestMigration_RefusesBypassRLSAppRole(t *testing.T) {
 		"app owns a table":  {`ALTER TABLE group_dept_mappings OWNER TO group_mapping_app`, `ALTER TABLE group_dept_mappings OWNER TO group_mapping`, postgres.ErrUnsafeRuntimeRole},
 		"bypassrls member":  {`CREATE ROLE rls_bypasser NOLOGIN BYPASSRLS; GRANT rls_bypasser TO group_mapping_app`, `REVOKE rls_bypasser FROM group_mapping_app; DROP ROLE rls_bypasser`, postgres.ErrUnsafeRuntimeRole},
 		"group_key missing": {`ALTER TABLE group_tenant_role_mappings RENAME COLUMN group_key TO old_key`, `ALTER TABLE group_tenant_role_mappings RENAME COLUMN old_key TO group_key`, postgres.ErrSchemaOutOfDate},
-		"table missing":     {`ALTER TABLE group_dept_role_mappings RENAME TO gdrm_old`, `ALTER TABLE gdrm_old RENAME TO group_dept_role_mappings`, postgres.ErrSchemaOutOfDate},
+		// ADR-0009: role_id column required after migration 0003. A binary
+		// booting against a database without it must be refused at startup.
+		"role_id missing": {`ALTER TABLE group_tenant_role_mappings RENAME COLUMN role_id TO old_role_id`, `ALTER TABLE group_tenant_role_mappings RENAME COLUMN old_role_id TO role_id`, postgres.ErrSchemaOutOfDate},
+		"table missing":   {`ALTER TABLE group_dept_role_mappings RENAME TO gdrm_old`, `ALTER TABLE gdrm_old RENAME TO group_dept_role_mappings`, postgres.ErrSchemaOutOfDate},
 	} {
 		exec(tc.breakSQL)
 		if verifyErr := postgres.VerifyRuntime(ctx, appPool); !errors.Is(verifyErr, tc.want) {
