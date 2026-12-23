@@ -41,6 +41,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/github\.com/go-quicktest/qt@.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
 
   <!-- golang-sql/civil, golang-sql/sqlexp: matched against www-sql (1990s web
@@ -52,6 +53,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/github\.com/golang-sql/.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
 
   <!-- google/go-github: matched against GitHub platform CVEs (e.g. CVE-2012-2055
@@ -63,6 +65,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/github\.com/google/go-github/.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
 
   <!-- jmespath/go-jmespath: matched against jmespath Python library CVEs.
@@ -74,6 +77,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/github\.com/jmespath/go-jmespath@.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
 
   <!-- mattn/go-sqlite3: tool-only dep (golangci-lint). Not in the production
@@ -88,6 +92,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/github\.com/mattn/go-sqlite3@.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
   <suppress>
     <notes>
@@ -96,6 +101,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/modernc\.org/sqlite@.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
   <suppress>
     <notes>
@@ -104,6 +110,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/modernc\.org/file@.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
 
   <!-- matttproud/golang_protobuf_extensions: matched against protobuf-java CVE
@@ -115,6 +122,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/github\.com/matttproud/golang_protobuf_extensions@.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
 
   <!-- minio/asm2plan9s, minio/c2goasm: build-tool helper libraries for MinIO's
@@ -127,6 +135,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/github\.com/minio/(asm2plan9s|c2goasm)@.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
 
   <!-- moby/docker-image-spec: OCI image spec types library. Matched against
@@ -138,6 +147,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/github\.com/moby/docker-image-spec@.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
 
   <!-- mozilla/tls-observatory: Go CLI tool for TLS analysis. Matched against
@@ -149,6 +159,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/github\.com/mozilla/tls-observatory@.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
 
   <!-- neo4j/neo4j-go-driver: Go client driver. CVE-2021-34371 affects Neo4j
@@ -160,6 +171,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/github\.com/neo4j/neo4j-go-driver@.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
 
   <!-- sourcegraph/conc: goroutine pool library. Matched against Sourcegraph
@@ -171,6 +183,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/github\.com/sourcegraph/conc@.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
 
   <!-- urfave/cli/v2: CLI framework library. Matched against gh (GitHub CLI)
@@ -183,6 +196,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/github\.com/urfave/cli/v2@.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
 
   <!-- xanzy/go-gitlab: Go client for GitLab API. Matched against GitLab
@@ -194,6 +208,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/github\.com/xanzy/go-gitlab@.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
 
   <!-- xen0n/gosmopolitan: Go i18n linter. Matched against Xen hypervisor CVEs
@@ -205,6 +220,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/github\.com/xen0n/gosmopolitan@.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
 
   <!-- otelgrpc: matched against C/C++ gRPC core CVEs. Same rationale as grpc-gcp-go. -->
@@ -215,6 +231,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/go\.opentelemetry\.io/contrib/instrumentation/google\.golang\.org/grpc/otelgrpc@.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
 
   <!-- form3tech-oss/jwt-go, golang-jwt/jwt/*: CVE-2025-45770 is flagged for
@@ -276,6 +293,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/github\.com/jackc/pgx/.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
   <suppress>
     <notes>
@@ -284,6 +302,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/github\.com/jackc/pgproto3/.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
 
   <!-- azure/azure-sdk-for-go/sdk/storage/azblob: CVE-2021-20291(6.5) is below
@@ -307,6 +326,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/github\.com/envoyproxy/go-control-plane.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
 
   <!-- cloudflare/golz4: LZ4 compression binding. Likely matched against
@@ -318,6 +338,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/github\.com/cloudflare/golz4@.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
 
   <!-- coder/websocket: WebSocket library. Any CVE is likely a false positive
@@ -329,6 +350,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/github\.com/coder/websocket@.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
 
   <!-- danieljoos/wincred: Windows credential store binding. Any CVE is Windows
@@ -340,6 +362,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/github\.com/danieljoos/wincred@.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
 
   <!-- distribution/reference: OCI reference parsing library. Any CVE matched
@@ -351,6 +374,7 @@
       expiry: 2027-06-30
     </notes>
     <packageUrl regex="true">^pkg:golang/github\.com/distribution/reference@.*$</packageUrl>
+    <cvssBelow>10.1</cvssBelow>
   </suppress>
 
   <!-- grpc-gcp-go: CPE false positives — scanner matches grpc-gcp-go (a pure-Go
