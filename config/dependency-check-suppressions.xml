@@ -541,4 +541,82 @@
     <cve>CVE-2026-111497</cve>
   </suppress>
 
+  <!-- clickhouse-go-linter and clickhouse-go: Go client libraries matched against
+       ClickHouse server CVEs. These libraries connect TO ClickHouse; they do not
+       ship the server binary and are not affected by server-side CVEs.
+       All are transitive tool dependencies (golangci-lint), not in production binary.
+       owner: platform-iam  expiry: 2027-06-30 -->
+  <suppress>
+    <notes>
+      reason: False positive — clickhouse-go-linter is a golangci-lint plugin (tool dep); CVEs target the ClickHouse server binary.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/clickhouse/clickhouse-go-linter@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: CVE-2026-111497 targets C brotli; clickhouse-go-linter is a pure-Go tool dependency.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/clickhouse/clickhouse-go-linter@.*$</packageUrl>
+    <cve>CVE-2026-111497</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: False positive — clickhouse-go is a Go client library (tool dep); CVEs target the ClickHouse server binary.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/clickhouse/clickhouse-go@.*$</packageUrl>
+    <cvssBelow>10.0</cvssBelow>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: CVE-2026-111497 targets C brotli; clickhouse-go is a pure-Go client library.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/clickhouse/clickhouse-go@.*$</packageUrl>
+    <cve>CVE-2026-111497</cve>
+  </suppress>
+
+  <!-- YAML library false positives: CVE-2022-3064 is a DoS vulnerability in
+       gopkg.in/yaml.v2 < 2.4.0. The scanner mismatches it against unrelated
+       Go YAML libraries (goccy/go-yaml, pb33f/go-yaml, sigs.k8s.io/yaml).
+       - goccy/go-yaml and pb33f/go-yaml are independent implementations,
+         not wrappers of gopkg.in/yaml.v2.
+       - sigs.k8s.io/yaml wraps yaml.v2, but go.mod pins yaml.v2 >= 2.4.0
+         (the patched version), so the transitive chain is not vulnerable.
+       owner: platform-iam  expiry: 2027-06-30 -->
+  <suppress>
+    <notes>
+      reason: False positive — goccy/go-yaml is an independent YAML implementation; CVE-2022-3064 targets gopkg.in/yaml.v2 only.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/goccy/go-yaml@.*$</packageUrl>
+    <cve>CVE-2022-3064</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: False positive — pb33f/go-yaml is an independent YAML implementation; CVE-2022-3064 targets gopkg.in/yaml.v2 only.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/github\.com/pb33f/go-yaml@.*$</packageUrl>
+    <cve>CVE-2022-3064</cve>
+  </suppress>
+  <suppress>
+    <notes>
+      reason: sigs.k8s.io/yaml wraps yaml.v2, but go.mod pins gopkg.in/yaml.v2 >= 2.4.0 (patched); transitive chain is not vulnerable.
+      owner: platform-iam
+      expiry: 2027-06-30
+    </notes>
+    <packageUrl regex="true">^pkg:golang/sigs\.k8s\.io/yaml@.*$</packageUrl>
+    <cve>CVE-2022-3064</cve>
+  </suppress>
+
 </suppressions>
