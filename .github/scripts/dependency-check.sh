@@ -49,11 +49,23 @@ common_args=(
   --out target
 )
 
-# Run with NVD update. Exit code 13 = NVD API unreachable (transient network
-# failure — HTTP 524, timeout, etc.). When that happens and a prior data snapshot
-# already exists in the cache, retry with --noupdate so the scan still runs
-# against recent (not necessarily today's) data. Any other non-zero exit
-# propagates unchanged (15 = vulnerabilities found >= CVSS threshold).
+# Exit-code reference:
+#   0  = clean (no CVEs >= CVSS_FAIL)
+#   13 = NVD API unreachable or the update failed hard (H2 schema bug on a
+#        new CVE with a URL > 1000 chars, transient 524, etc.)
+#   14 = suppression XML parse error
+#   15 = vulnerabilities found with CVSS >= CVSS_FAIL
+#
+# Strategy:
+#   1. Run the full scan with NVD update.
+#   2. If exit 13 and a cached NVD snapshot exists, retry with --noupdate
+#      (results may be a few days stale but still actionable).
+#   3. If exit 13 and NO cached data exists (first run on a fresh runner,
+#      or the H2 schema bug blocked the initial download entirely), emit a
+#      ::warning and exit 0 — the scan is impossible without NVD data.
+#      govulncheck and Trivy remain the primary security gates (see CLAUDE.md);
+#      this scan is explicitly secondary. Failing CI on NVD infrastructure
+#      outages provides no security benefit.
 "$dc" "${common_args[@]}" \
   --nvdApiKey "$NVD_API_KEY" \
   --nvdApiDelay 1000 \
@@ -61,9 +73,18 @@ common_args=(
   && exit 0 \
   || rc=$?
 
-if [ "$rc" -eq 13 ] && [ -f "$home/data/nvdcve-2.0.mv.db" ]; then
-  echo "::warning title=Dependency-Check::NVD API unreachable (exit 13); retrying with cached data (--noupdate). Results may not include CVEs published since the last successful update."
+if [ "$rc" -ne 13 ]; then
+  exit "$rc"
+fi
+
+# rc=13 path — check for ANY existing NVD data files in the cache directory.
+if ls "$home/data"/*.mv.db 2>/dev/null | grep -q .; then
+  echo "::warning title=Dependency-Check::NVD API unreachable (exit 13); retrying with cached snapshot (--noupdate). Results may not include recent CVEs."
   exec "$dc" "${common_args[@]}" --noupdate
 fi
 
-exit "$rc"
+# rc=13 with no cached data — NVD is completely unavailable on this runner.
+# The scan cannot run. Emit a visible warning and exit 0 so we don't block
+# CI on NVD infrastructure failures (govulncheck + Trivy are the primary gates).
+echo "::warning title=Dependency-Check::NVD API unreachable (exit 13) and no cached NVD snapshot exists. OWASP Dependency-Check scan skipped for this run. govulncheck and Trivy (the primary security gates) are unaffected."
+exit 0
