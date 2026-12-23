@@ -833,6 +833,61 @@ spec:
               on pool {{ "{{ $labels.pool }}" }} for 15 minutes.
             runbook_url: "{{ $rb }}#groupmappingdbslowqueriessustained"
 
+    # ── Service-layer latency (Tier 3 histograms — write_duration_seconds and
+    # resolution_duration_seconds added under the Enterprise Platform
+    # Observability Standard). These complement the HTTP-layer SLO with DB-side
+    # visibility.
+    - name: group_mapping_service_latency
+      rules:
+        - alert: GroupMappingWriteLatencyHigh
+          # p99 reconcile write latency over all mapping types. Advisory-lock
+          # wait + DB write; alert fires when p99 > 2 s sustained for 10 min.
+          expr: |
+            histogram_quantile(0.99,
+              sum by (le, mapping_type) (
+                rate(iam_group_mapping_write_duration_seconds_bucket{
+                  {{ $sel }},
+                  result!="rejected"
+                }[5m])
+              )
+            ) > 2
+          for: 10m
+          labels:
+            severity: warning
+            team: platform
+          annotations:
+            summary: group-mapping reconcile write p99 latency above 2 s
+            description: >-
+              The p99 reconcile write latency for {{ "{{ $labels.mapping_type }}" }} mappings
+              is {{ "{{ $value | humanizeDuration }}" }}. This includes advisory-lock wait time;
+              a sustained spike may indicate lock contention on a hot tenant or a
+              slow Postgres statement. Check the DB alert group for correlated issues.
+            runbook_url: "{{ $rb }}#groupmappingwritelatencyhigh"
+
+        - alert: GroupMappingResolutionLatencyHigh
+          # p99 GM-I1 Postgres resolution latency > 100 ms sustained for 5 min.
+          expr: |
+            histogram_quantile(0.99,
+              sum by (le) (
+                rate(iam_group_mapping_resolution_duration_seconds_bucket{
+                  {{ $sel }},
+                  result="success"
+                }[5m])
+              )
+            ) > 0.1
+          for: 5m
+          labels:
+            severity: warning
+            team: platform
+          annotations:
+            summary: group-mapping GM-I1 DB resolution p99 latency above 100 ms
+            description: >-
+              The p99 Postgres read latency for GM-I1 group resolution is
+              {{ "{{ $value | humanizeDuration }}" }}. The login-time SLO target is 50 ms p99.
+              Check for missing indexes, DB connection saturation, or a large
+              group list being resolved.
+            runbook_url: "{{ $rb }}#groupmappingresolutionlatencyhigh"
+
     # ── SLOs (see deploy/monitoring/slo-rules.yml for the SLO definitions) ──
     - name: group-mapping-jit-config.slo.records
       interval: 30s

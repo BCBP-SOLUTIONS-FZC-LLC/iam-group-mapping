@@ -35,16 +35,35 @@ if [ ! -x "$home/dependency-check/bin/dependency-check.sh" ]; then
 fi
 
 mkdir -p target
-exec "$home/dependency-check/bin/dependency-check.sh" \
-  --project iam-group-mapping \
-  --scan go.mod \
-  --enableExperimental \
-  --failOnCVSS "$CVSS_FAIL" \
-  --suppression config/dependency-check-suppressions.xml \
+
+dc="$home/dependency-check/bin/dependency-check.sh"
+common_args=(
+  --project iam-group-mapping
+  --scan go.mod
+  --enableExperimental
+  --failOnCVSS "$CVSS_FAIL"
+  --suppression config/dependency-check-suppressions.xml
+  --disableOssIndex
+  --data "$home/data"
+  --format HTML --format JSON
+  --out target
+)
+
+# Run with NVD update. Exit code 13 = NVD API unreachable (transient network
+# failure — HTTP 524, timeout, etc.). When that happens and a prior data snapshot
+# already exists in the cache, retry with --noupdate so the scan still runs
+# against recent (not necessarily today's) data. Any other non-zero exit
+# propagates unchanged (15 = vulnerabilities found >= CVSS threshold).
+"$dc" "${common_args[@]}" \
   --nvdApiKey "$NVD_API_KEY" \
   --nvdApiDelay 1000 \
   --nvdMaxRetryCount 10 \
-  --disableOssIndex \
-  --data "$home/data" \
-  --format HTML --format JSON \
-  --out target
+  && exit 0 \
+  || rc=$?
+
+if [ "$rc" -eq 13 ] && [ -f "$home/data/nvdcve-2.0.mv.db" ]; then
+  echo "::warning title=Dependency-Check::NVD API unreachable (exit 13); retrying with cached data (--noupdate). Results may not include CVEs published since the last successful update."
+  exec "$dc" "${common_args[@]}" --noupdate
+fi
+
+exit "$rc"
