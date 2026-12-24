@@ -61,6 +61,12 @@ Deep-dive annotations for the most important source files in `iam-group-mapping`
 
 - **`docs/swagger/`** — generated API spec (checked in); regenerate with `make swag`.
 
+- **`scripts/seed-master.sh`** — idempotent test-data loader (`make seed`). Seeds the platform default roles (`director`, `managing_director`) and sample tenant-role mappings via the service's own API, so local dev starts with realistic ADR-0009 data. Requires `make docker-up` + `make run` to be running first.
+
+- **`scripts/mock-catalog-roles.py`** — local mock for CAT-I3 (`GET /api/v1/internal/roles?tenant_id=...`). Run alongside `make docker-up` to serve `director`/`managing_director`/`tenant_owner`/`tenant_admin`/`tender_admin`/`member` roles without a real Catalog Service instance. `CATALOG_SERVICE_BASE_URL` in `.env` must point at this mock's address.
+
+- **`deploy/local/postgres-init/03-catalog-db.sql`** / **`04-catalog-roles.sh`** — docker-compose first-volume-init scripts that create the `catalog_db` database and seed the platform default roles into it. These feed `mock-catalog-roles.py` and are applied automatically on `make compose-up` (or `make docker-up` on a fresh volume).
+
 - **`test/testutil/postgres.go`** — testcontainers Postgres fixture; returns both an admin DSN (superuser) and an app DSN (`group_mapping_app`, the real `NOBYPASSRLS` runtime role, given its login password by `ALTER ROLE` after migrating) so RLS tests exercise the actual restricted role, not a superuser; it also gives `group_mapping_audit_drainer` its dev login and returns its `DrainerDSN` for the audit runner tests.
 
 - **`cmd/group-mapping/readiness.go`** — `dbReadiness`, the Postgres `Pinger` `/readyz` gates on, over pgcommon's `Pool.Health`: a saturated pool whose server answered within 10s is busy, not down, so it reports ready without pinging (pinging through a full pool timed out on every pod at once under login load); otherwise it pings. Every result except that saturated-and-recently-alive shortcut (`Saturated && Healthy`) comes from a real ping and sets `iam_group_mapping_db_up`, so a saturated pool whose server stopped answering drives it to 0. Covered by `readiness_test.go`.
