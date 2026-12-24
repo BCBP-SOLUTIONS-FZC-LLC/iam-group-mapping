@@ -340,10 +340,13 @@ docker-push: docker-build
 	docker push $(IMAGE)
 
 docker-up:
-	docker compose up -d postgres valkey floci floci-ui
+	docker compose up -d postgres valkey floci floci-ui catalog-admin
 
 docker-down:
 	docker compose down
+
+seed:
+	@bash scripts/seed-master.sh
 
 compose-up:
 	docker compose up --build -d

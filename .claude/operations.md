@@ -91,6 +91,10 @@ The libraries own these names; renaming one is an upstream change.
 | `VALKEY_TLS` | `false` | In-transit TLS to Valkey (required by ElastiCache with transit encryption) |
 | `CATALOG_SERVICE_BASE_URL` | — (**required**) | Base URL of the Catalog Service (GM-4 department validation) |
 | `SQS_QUEUE_URL` | — (**required**) | `tenant-lifecycle-groupmap-q` queue URL |
+| `CATALOG_SQS_QUEUE_URL` | `""` | Optional. When set, starts the `CatalogConsumer` for `DepartmentCatalogChanged` events (`catalog-groupmap-q`), invalidating `gm:departments`; empty = consumer not started. Must start with `https://`/`http://` when set |
+| `CATALOG_SQS_VISIBILITY_TIMEOUT` | `SQS_VISIBILITY_TIMEOUT` | Visibility timeout for the catalog departments consumer; same bounds as `SQS_VISIBILITY_TIMEOUT` (1s..12h) |
+| `CATALOG_ROLES_SQS_QUEUE_URL` | `""` | Optional (ADR-0009). When set, starts the `RolesConsumer` for `RoleCatalogChanged` events (`catalog-groupmap-roles-q`), invalidating `gm:roles:{tenant}`; empty = consumer not started. Must start with `https://`/`http://` when set |
+| `CATALOG_ROLES_SQS_VISIBILITY_TIMEOUT` | `SQS_VISIBILITY_TIMEOUT` | Visibility timeout for the catalog roles consumer; same bounds (1s..12h) |
 | `AWS_REGION` | `AWS_DEFAULT_REGION`, else `us-east-1` | Region for the SQS client |
 | `AWS_ENDPOINT_URL` | `""` | SQS endpoint override (floci locally), passed to both `events.SQSConfig` and `events.DLQConfig`; unset in real environments |
 | `SQS_VISIBILITY_TIMEOUT` | `60s` | Must equal the queue's own `VisibilityTimeout`; 1s..12h. platform-events extends visibility while a message is still being processed |
@@ -148,7 +152,7 @@ GitHub Actions (`.github/workflows/`):
 
 # Docker / Deployment
 
-**`Dockerfile`** — builder `golang:1.26.10-bookworm` (digest-pinned), sets `GOPRIVATE`/`GONOSUMDB` for `BCBP-SOLUTIONS-FZC-LLC/*`, uses a `go_private_token` **build secret** (a GitHub PAT, used transiently to rewrite git URL insteadOf, never baked into a layer) — the build fails if the secret is missing. `CGO_ENABLED=0`, `-trimpath -ldflags="-s -w -X main.buildVersion=..."`. Runtime: `gcr.io/distroless/static-debian13:nonroot` (digest-pinned) — no shell, bundled CA certs, preconfigured `nonroot` uid/gid 65532. `EXPOSE 8080 8081 9090`. `make pin-base-images` maintains `.docker-digests`; CI rejects any un-pinned `FROM`.
+**`Dockerfile`** — builder `golang:1.27.5-bookworm` (digest-pinned), sets `GOPRIVATE`/`GONOSUMDB` for `BCBP-SOLUTIONS-FZC-LLC/*`, uses a `go_private_token` **build secret** (a GitHub PAT, used transiently to rewrite git URL insteadOf, never baked into a layer) — the build fails if the secret is missing. `CGO_ENABLED=0`, `-trimpath -ldflags="-s -w -X main.buildVersion=..."`. Runtime: `gcr.io/distroless/static-debian13:nonroot` (digest-pinned) — no shell, bundled CA certs, preconfigured `nonroot` uid/gid 65532. `EXPOSE 8080 8081 9090`. `make pin-base-images` maintains `.docker-digests`; CI rejects any un-pinned `FROM`.
 
 **`docker-compose.yml`** (local dev only) — `postgres` (16-alpine), `valkey` (7-alpine), `floci` (`floci/floci:2.6.0-compat`, host `4568`; only SQS is provisioned — no SNS/Glue, since this service publishes nothing), `floci-ui` (`floci/floci-ui:0.10.0`, web console at http://localhost:4501), `group-mapping` (built locally, depends on the three infra services being healthy; applies its own migrations in-process at startup — no separate `migrate` service).
 

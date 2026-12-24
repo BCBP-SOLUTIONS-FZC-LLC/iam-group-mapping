@@ -128,9 +128,9 @@ func runTestMain(m *testing.M) int {
 	// UUIDs must match those used by TestE2E_OnlyOwnerManagesOwnerMappings.
 	rolesSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"roles":[` +
-			`{"id":"00000001-0000-0000-0000-000000000001","name":"tenant_owner","display_name":"Tenant Owner","is_active":true},` +
-			`{"id":"00000001-0000-0000-0000-000000000002","name":"tenant_admin","display_name":"Tenant Admin","is_active":true},` +
-			`{"id":"00000001-0000-0000-0000-000000000003","name":"tender_admin","display_name":"Tender Admin","is_active":true}` +
+			`{"id":"00000001-0000-0000-0000-000000000001","name":"tenant_owner","display_name":"Tenant Owner","is_active":true,"is_assignable":true},` +
+			`{"id":"00000001-0000-0000-0000-000000000002","name":"tenant_admin","display_name":"Tenant Admin","is_active":true,"is_assignable":true},` +
+			`{"id":"00000001-0000-0000-0000-000000000003","name":"tender_admin","display_name":"Tender Admin","is_active":true,"is_assignable":true}` +
 			`]}`))
 	}))
 	defer rolesSrv.Close()

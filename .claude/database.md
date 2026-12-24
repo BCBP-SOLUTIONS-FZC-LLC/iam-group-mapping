@@ -116,7 +116,7 @@ Owned and versioned by platform-audit (`auditoutbox.ApplySchema`, tracked in its
 ## Enum types
 
 - `dept_role`: `preparator`, `reviewer`, `approver`.
-- `tenant_role`: `tenant_owner`, `tenant_admin`, `tender_admin`, `member` (the `member` value exists in the enum for read/query purposes but is rejected by `chk_gtrm_no_member` and by domain validation on write).
+- `tenant_role`: **dropped by migration `0004_drop_tenant_role_enum`**. The fixed enum (`tenant_owner`, `tenant_admin`, `tender_admin`, `member`) and the `role_code` column it typed, plus `chk_gtrm_no_member`, are removed in `0004`. Role validity is now enforced by the service layer against the `gm:roles` cache (CAT-I3). The enum still exists in the database until `0004` is applied.
 
 ## Triggers/functions
 
@@ -132,28 +132,16 @@ END;
 
 ## Migrations
 
-Two migrations, `0001_init` and `0002_audit_outbox`, embedded into the binary from
-`internal/adapter/outbound/postgres/migrations/` (`//go:embed`) and applied
-**in-process at startup** via `platform-pgcommon/v2/pkg/migrate.Runner`
-(`postgres.RunMigrations`, called from `cmd/group-mapping/main.go` — either in the
-Helm pre-install/pre-upgrade Job (`MIGRATE_ONLY=true`: migrate, then exit) or,
-when `RUN_MIGRATIONS=true` (the default outside the chart), at server startup **before**
-`pgcommon.NewPool` opens the runtime app pool — load-bearing, not incidental:
-the migration creates the `group_mapping_app` role (if absent) on a fresh database, and
-`NewPool` eagerly `Ping()`s the pool it opens, so opening the app pool first
-would fail on every genuinely fresh database) — matching `iam-user-profile`'s
-and `iam-org-membership`'s own wiring. There is no external `golang-migrate`
-CLI step; the tracking table is
-`pgcommon_migrations` (the runner's own, isolated table — never
-`schema_migrations`). The runner acquires a Postgres advisory lock with a
-30s `lock_timeout`, so concurrent pods starting during a rolling deploy
-serialize on it rather than double-applying.
+Four migrations embedded into the binary from `internal/adapter/outbound/postgres/migrations/` (`//go:embed`) and applied **in-process at startup** via `platform-pgcommon/v2/pkg/migrate.Runner` (`postgres.RunMigrations`, called from `cmd/group-mapping/main.go` — either in the Helm pre-install/pre-upgrade Job (`MIGRATE_ONLY=true`: migrate, then exit) or, when `RUN_MIGRATIONS=true` (the default outside the chart), at server startup **before** `pgcommon.NewPool` opens the runtime app pool — load-bearing, not incidental: the migration creates the `group_mapping_app` role (if absent) on a fresh database, and `NewPool` eagerly `Ping()`s the pool it opens, so opening the app pool first would fail on every genuinely fresh database) — matching `iam-user-profile`'s and `iam-org-membership`'s own wiring. There is no external `golang-migrate` CLI step; the tracking table is `pgcommon_migrations` (the runner's own, isolated table — never `schema_migrations`). The runner acquires a Postgres advisory lock with a 30s `lock_timeout`, so concurrent pods starting during a rolling deploy serialize on it rather than double-applying.
 
-`RunMigrations` first applies platform-events' inbox schema
-(`inbox.ApplySchema` — `processed_events`, tracked in `inbox_migrations`, so it
-never collides with `pgcommon_migrations`), then platform-audit's outbox schema
-(`auditoutbox.ApplySchema` — `pending_audit_entries`, tracked in
-`platform_audit_schema_migrations`), then `0001_init` and `0002_audit_outbox`.
+| # | Name | Purpose |
+|---|------|---------|
+| `0001` | `init` | Creates all three mapping tables, roles, RLS policies, grants, `dept_role` and `tenant_role` enums, the `touch_row()` trigger and indexes. |
+| `0002` | `audit_outbox` | RLS, grants and `group_mapping_audit_drainer` role for platform-audit's `pending_audit_entries`. |
+| `0003` | `dynamic_tenant_roles` | ADR-0009: adds `role_id uuid` (nullable) + index to `group_tenant_role_mappings`; also adds `role_name text` for enriched responses. Applied before deploy. |
+| `0004` | `drop_tenant_role_enum` | ADR-0009 cleanup: drops `chk_gtrm_no_member` CHECK, drops the `role_code` column, enforces `role_id NOT NULL`, drops the `tenant_role` enum. Applied after full backfill confirmation. Down migration drops policies/grants only. |
+
+`RunMigrations` first applies platform-events' inbox schema (`inbox.ApplySchema` — `processed_events`, tracked in `inbox_migrations`, so it never collides with `pgcommon_migrations`), then platform-audit's outbox schema (`auditoutbox.ApplySchema` — `pending_audit_entries`, tracked in `platform_audit_schema_migrations`), then `0001_init`, `0002_audit_outbox`, `0003_dynamic_tenant_roles`, and `0004_drop_tenant_role_enum`.
 
 `0002_audit_outbox` configures the library-owned table and fails loudly
 (`RAISE EXCEPTION`) if it is missing, so RLS never arrives later than the

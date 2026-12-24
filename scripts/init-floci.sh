@@ -2,12 +2,16 @@
 # Floci ready-hook — provisions the SQS queues this service consumes.
 #
 # Queues provisioned:
-#   1. tenant-lifecycle-groupmap-q   (required)        — TenantMembershipsPurged consumer
-#   2. catalog-groupmap-q            (optional)        — DepartmentCatalogChanged consumer
+#   1. tenant-lifecycle-groupmap-q   (required)           — TenantMembershipsPurged consumer
+#      └─ tenant-lifecycle-groupmap-q-dlq
+#   2. catalog-groupmap-q            (optional)           — DepartmentCatalogChanged consumer
+#      └─ catalog-groupmap-q-dlq
 #   3. catalog-groupmap-roles-q      (optional, ADR-0009) — RoleCatalogChanged consumer
+#      └─ catalog-groupmap-roles-q-dlq
 #
-# The optional queues have no DLQ: their consumers are idempotent (cache
-# invalidation) and use SQS's own redrive for the rare delivery failure.
+# All three queues have DLQs (LLD §7.1): code does NOT forward to them
+# explicitly for catalog queues (idempotent invalidation), but SQS's own
+# native redrive routes poison messages after maxReceiveCount=5 deliveries.
 #
 # In production all three queues are populated via SNS fan-out from the
 # upstream producers. For local dev/testing, send messages directly:
@@ -52,14 +56,44 @@ rm -f "$attrs"
 echo "  Queue: $(aws sqs get-queue-url --queue-name "$QUEUE" --output text)"
 echo "  DLQ:   $(aws sqs get-queue-url --queue-name "$DLQ" --output text)"
 
-# ── 2. catalog-groupmap-q (optional, no DLQ — idempotent invalidation) ───────
+# ── 2. catalog-groupmap-q (optional, with DLQ — LLD §7.1) ───────────────────
 # Activated by CATALOG_SQS_QUEUE_URL in .env / docker-compose.
-aws sqs create-queue --queue-name catalog-groupmap-q >/dev/null
-echo "  Queue: $(aws sqs get-queue-url --queue-name catalog-groupmap-q --output text)"
+# Code does NOT forward explicitly; SQS native redrive handles maxReceiveCount=5.
+QUEUE=catalog-groupmap-q
+DLQ="${QUEUE}-dlq"
 
-# ── 3. catalog-groupmap-roles-q (optional, no DLQ — idempotent, ADR-0009) ───
+aws sqs create-queue --queue-name "$DLQ" >/dev/null
+
+attrs=$(mktemp)
+cat > "$attrs" <<EOF
+{
+  "RedrivePolicy": "{\"deadLetterTargetArn\":\"$(queue_arn "$DLQ")\",\"maxReceiveCount\":\"${MAX_RECEIVES}\"}"
+}
+EOF
+aws sqs create-queue --queue-name "$QUEUE" --attributes "file://$attrs" >/dev/null
+rm -f "$attrs"
+
+echo "  Queue: $(aws sqs get-queue-url --queue-name "$QUEUE" --output text)"
+echo "  DLQ:   $(aws sqs get-queue-url --queue-name "$DLQ" --output text)"
+
+# ── 3. catalog-groupmap-roles-q (optional, with DLQ — LLD §7.1, ADR-0009) ───
 # Activated by CATALOG_ROLES_SQS_QUEUE_URL in .env / docker-compose.
-aws sqs create-queue --queue-name catalog-groupmap-roles-q >/dev/null
-echo "  Queue: $(aws sqs get-queue-url --queue-name catalog-groupmap-roles-q --output text)"
+# Code does NOT forward explicitly; SQS native redrive handles maxReceiveCount=5.
+QUEUE=catalog-groupmap-roles-q
+DLQ="${QUEUE}-dlq"
+
+aws sqs create-queue --queue-name "$DLQ" >/dev/null
+
+attrs=$(mktemp)
+cat > "$attrs" <<EOF
+{
+  "RedrivePolicy": "{\"deadLetterTargetArn\":\"$(queue_arn "$DLQ")\",\"maxReceiveCount\":\"${MAX_RECEIVES}\"}"
+}
+EOF
+aws sqs create-queue --queue-name "$QUEUE" --attributes "file://$attrs" >/dev/null
+rm -f "$attrs"
+
+echo "  Queue: $(aws sqs get-queue-url --queue-name "$QUEUE" --output text)"
+echo "  DLQ:   $(aws sqs get-queue-url --queue-name "$DLQ" --output text)"
 
 echo "Floci init complete."

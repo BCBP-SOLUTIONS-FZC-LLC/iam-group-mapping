@@ -37,11 +37,11 @@ var (
 // resolve the owner role UUID.
 func knownRoles() *fakeRolesCatalogClient {
 	return newFakeRolesCatalogClient(
-		domain.CatalogRole{ID: ownerID, Name: domain.TenantOwnerRoleName, IsActive: true, RequiresMFA: true},
-		domain.CatalogRole{ID: adminID, Name: domain.TenantAdminRoleName, IsActive: true},
-		domain.CatalogRole{ID: directorID, Name: domain.DirectorRoleName, IsActive: true, RequiresMFA: true},
-		domain.CatalogRole{ID: mdID, Name: domain.ManagingDirectorRoleName, IsActive: true, RequiresMFA: true},
-		domain.CatalogRole{ID: memberID, Name: domain.MemberRoleName, IsActive: true},
+		domain.CatalogRole{ID: ownerID, Name: domain.TenantOwnerRoleName, IsActive: true, RequiresMFA: true, IsAssignable: true},
+		domain.CatalogRole{ID: adminID, Name: domain.TenantAdminRoleName, IsActive: true, IsAssignable: true},
+		domain.CatalogRole{ID: directorID, Name: domain.DirectorRoleName, IsActive: true, RequiresMFA: true, IsAssignable: true},
+		domain.CatalogRole{ID: mdID, Name: domain.ManagingDirectorRoleName, IsActive: true, RequiresMFA: true, IsAssignable: true},
+		domain.CatalogRole{ID: memberID, Name: domain.MemberRoleName, IsActive: true, IsAssignable: false},
 	)
 }
 
@@ -231,8 +231,8 @@ func TestValidateRoles_EnrichesRoleName_ManagingDirector(t *testing.T) {
 func TestValidateRoles_OwnerGuard_BlocksNonOwnerRemovingOwnerMapping(t *testing.T) {
 	// Use the package-level ownerID constant — no local redeclaration.
 	catalog := newFakeRolesCatalogClient(
-		domain.CatalogRole{ID: ownerID, Name: domain.TenantOwnerRoleName, IsActive: true},
-		domain.CatalogRole{ID: adminID, Name: domain.TenantAdminRoleName, IsActive: true},
+		domain.CatalogRole{ID: ownerID, Name: domain.TenantOwnerRoleName, IsActive: true, IsAssignable: true},
+		domain.CatalogRole{ID: adminID, Name: domain.TenantAdminRoleName, IsActive: true, IsAssignable: true},
 	)
 	d := &testDeps{
 		deptRoleRepo:   newFakeDeptRoleRepo(),
@@ -317,12 +317,13 @@ func TestValidateRoles_CustomTenantRole_IsAccepted(t *testing.T) {
 	tenantIDCopy := tenantID
 	// tenant_owner must be in the catalog so lookupOwnerRoleID succeeds.
 	catalog := newFakeRolesCatalogClient(
-		domain.CatalogRole{ID: ownerID, Name: domain.TenantOwnerRoleName, IsActive: true},
+		domain.CatalogRole{ID: ownerID, Name: domain.TenantOwnerRoleName, IsActive: true, IsAssignable: true},
 		domain.CatalogRole{
-			ID:       customRoleID,
-			Name:     "vp_finance",
-			TenantID: &tenantIDCopy,
-			IsActive: true,
+			ID:           customRoleID,
+			Name:         "vp_finance",
+			TenantID:     &tenantIDCopy,
+			IsActive:     true,
+			IsAssignable: true,
 		},
 	)
 	svc := svcWith(t, catalog)
@@ -343,8 +344,8 @@ func TestValidateRoles_CustomTenantRole_IsAccepted(t *testing.T) {
 // ErrCodeCatalogUnavailable — the guard must fail closed, not open.
 func TestOwnerGuard_CatalogUnavailable_BlocksNonOwner(t *testing.T) {
 	catalog := newFakeRolesCatalogClient(
-		domain.CatalogRole{ID: ownerID, Name: domain.TenantOwnerRoleName, IsActive: true},
-		domain.CatalogRole{ID: directorID, Name: domain.DirectorRoleName, IsActive: true},
+		domain.CatalogRole{ID: ownerID, Name: domain.TenantOwnerRoleName, IsActive: true, IsAssignable: true},
+		domain.CatalogRole{ID: directorID, Name: domain.DirectorRoleName, IsActive: true, IsAssignable: true},
 	)
 	catalog.unavailable = true // simulates Catalog service down
 
@@ -369,8 +370,8 @@ func TestOwnerGuard_CatalogUnavailable_BlocksNonOwner(t *testing.T) {
 // available here — a separate concern from catalog resilience.
 func TestOwnerGuard_OwnerBypassesLookup(t *testing.T) {
 	catalog := newFakeRolesCatalogClient(
-		domain.CatalogRole{ID: ownerID, Name: domain.TenantOwnerRoleName, IsActive: true},
-		domain.CatalogRole{ID: directorID, Name: domain.DirectorRoleName, IsActive: true},
+		domain.CatalogRole{ID: ownerID, Name: domain.TenantOwnerRoleName, IsActive: true, IsAssignable: true},
+		domain.CatalogRole{ID: directorID, Name: domain.DirectorRoleName, IsActive: true, IsAssignable: true},
 	)
 	svc := svcWith(t, catalog)
 	owner := domain.Actor{UserID: "owner-1", Roles: []string{domain.TenantOwnerRoleName}}
@@ -399,7 +400,7 @@ func TestOwnerGuard_OwnerSucceedsWhenCatalogUnavailable(t *testing.T) {
 	// so validateRoles won't reach the unavailable catalog for other roles.
 	// lookupOwnerRoleID is skipped → write succeeds.
 	catalog := newFakeRolesCatalogClient(
-		domain.CatalogRole{ID: ownerID, Name: domain.TenantOwnerRoleName, IsActive: true},
+		domain.CatalogRole{ID: ownerID, Name: domain.TenantOwnerRoleName, IsActive: true, IsAssignable: true},
 	)
 	svc := svcWith(t, catalog)
 	owner := domain.Actor{UserID: "owner-1", Roles: []string{domain.TenantOwnerRoleName}}
@@ -427,7 +428,7 @@ func TestOwnerGuard_CatalogMissingOwnerRole_BlocksNonOwner(t *testing.T) {
 	// Catalog has custom roles but NOT the platform-default tenant_owner role.
 	customID := uuid.New()
 	catalog := newFakeRolesCatalogClient(
-		domain.CatalogRole{ID: customID, Name: "vp_finance", IsActive: true},
+		domain.CatalogRole{ID: customID, Name: "vp_finance", IsActive: true, IsAssignable: true},
 	)
 	svc := svcWith(t, catalog)
 	nonOwner := domain.Actor{UserID: "non-owner", Roles: []string{domain.TenantAdminRoleName}}

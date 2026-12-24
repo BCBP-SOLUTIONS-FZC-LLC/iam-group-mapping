@@ -10,6 +10,18 @@ matching `## [X.Y.Z]` section before a version tag can be released.
 
 ## [Unreleased]
 
+### Added (2026-12-24 — compatibility scaffolding and dependency updates)
+
+- **Migration `0004_drop_tenant_role_enum`** (`0004_drop_tenant_role_enum.{up,down}.sql`) checked in. Drops `chk_gtrm_no_member`, `role_code`, enforces `role_id NOT NULL`, and drops the `tenant_role` enum. Apply to production after full `role_id` backfill is confirmed.
+- **Local dev scripts:**
+  - `scripts/seed-master.sh` — idempotent test-data loader for ADR-0009 (platform default roles, sample tenant-role mappings). Run after `make docker-up` + `make run`.
+  - `scripts/mock-catalog-roles.py` — local mock for CAT-I3 (`GET /api/v1/internal/roles`); run alongside `make docker-up` to serve realistic role data without a Catalog Service instance.
+- **Local postgres-init:**
+  - `deploy/local/postgres-init/03-catalog-db.sql` — creates the `catalog_db` database on first volume init (required by `mock-catalog-roles.py`).
+  - `deploy/local/postgres-init/04-catalog-roles.sh` — seeds platform default roles into the catalog DB.
+- **`make seed`** target in `Makefile` — runs `scripts/seed-master.sh`.
+- **`platform-gincommon/v2` v2.13.1**, **`platform-audit/cmd/audittypecheck` v0.1.4**, **`golangci-lint/v2` v2.16.0**, **`golang.org/x/vuln` v1.11.0** — patch/minor updates; no API or behaviour change. `ldez/usetesting` v0.5.1 pulled transitively.
+
 ### Added (2026-12-21 — ADR-0009: Dynamic tenant-level roles / Director & MD approval)
 
 - **ADR-0009 (Option C) — Company-defined roles.** The fixed `tenant_role` Postgres enum (`tenant_owner`, `tenant_admin`, `tender_admin`, `member`) is replaced by a dynamic `role_id uuid` column in `group_tenant_role_mappings` referencing the Catalog / Admin Config service's `roles` table. All IAM services are still in development so this is a clean migration with no compatibility period.
@@ -28,7 +40,7 @@ matching `## [X.Y.Z]` section before a version tag can be released.
   1. Apply migration `0003` (adds `role_id` nullable + index).
   2. Deploy the new binary (writes `role_id`; rejects if column is absent).
   3. Backfill `role_id` from Catalog for any rows written before the migration.
-  4. Apply `0004` migration (enforces `NOT NULL`) — not yet in this repo.
+  4. Apply `0004` migration (enforces `NOT NULL`) — now in repo as `0004_drop_tenant_role_enum.{up,down}.sql`; hold for production until backfill is confirmed.
 
 - **New Tier 3 metrics (Enterprise Platform Observability Standard):**
   - `iam_group_mapping_write_duration_seconds{mapping_type, result}` — reconcile write end-to-end latency histogram (advisory-lock wait + DB write).

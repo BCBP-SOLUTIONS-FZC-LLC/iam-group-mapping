@@ -72,7 +72,7 @@ func TestUniqueIndex_CaseVariantsRejected(t *testing.T) {
 	tenantID := uuid.New()
 	for _, stmt := range []string{
 		`INSERT INTO group_dept_role_mappings (tenant_id, keycloak_group_name, group_key, role_code) VALUES ('%[1]s', 'Admins', 'admins', 'reviewer'), ('%[1]s', 'admins', 'admins', 'approver')`,
-		`INSERT INTO group_tenant_role_mappings (tenant_id, keycloak_group_name, group_key, role_code) VALUES ('%[1]s', 'Admins', 'admins', 'tender_admin'), ('%[1]s', 'ADMINS', 'admins', 'tenant_admin')`,
+		`INSERT INTO group_tenant_role_mappings (tenant_id, keycloak_group_name, group_key, role_id) VALUES ('%[1]s', 'Admins', 'admins', '00000001-0000-0000-0000-000000000003'), ('%[1]s', 'ADMINS', 'admins', '00000001-0000-0000-0000-000000000002')`,
 		`INSERT INTO group_dept_mappings (tenant_id, keycloak_group_name, group_key, department_id) VALUES ('%[1]s', 'Admins', 'admins', '%[2]s'), ('%[1]s', 'admins', 'admins', '%[2]s')`,
 	} {
 		err := testutil.Exec(ctx, adminDB, fmt.Sprintf(stmt, tenantID, uuid.New()))

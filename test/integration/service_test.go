@@ -63,9 +63,9 @@ func newAuditedTestService(t *testing.T, catalogSrv *httptest.Server, auditor *p
 // writes (00000001-0000-0000-0000-00000000000{1,2,3}).
 func defaultRolesBody() string {
 	return `{"roles":[` +
-		`{"id":"00000001-0000-0000-0000-000000000001","name":"tenant_owner","display_name":"Tenant Owner","is_active":true},` +
-		`{"id":"00000001-0000-0000-0000-000000000002","name":"tenant_admin","display_name":"Tenant Admin","is_active":true},` +
-		`{"id":"00000001-0000-0000-0000-000000000003","name":"tender_admin","display_name":"Tender Admin","is_active":true}` +
+		`{"id":"00000001-0000-0000-0000-000000000001","name":"tenant_owner","display_name":"Tenant Owner","is_active":true,"is_assignable":true},` +
+		`{"id":"00000001-0000-0000-0000-000000000002","name":"tenant_admin","display_name":"Tenant Admin","is_active":true,"is_assignable":true},` +
+		`{"id":"00000001-0000-0000-0000-000000000003","name":"tender_admin","display_name":"Tender Admin","is_active":true,"is_assignable":true}` +
 		`]}`
 }
 

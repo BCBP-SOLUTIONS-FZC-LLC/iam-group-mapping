@@ -64,12 +64,13 @@ func NewRolesClient(
 
 // catalogRoleResponse is the wire shape from CAT-I3.
 type catalogRoleResponse struct {
-	ID          string  `json:"id"`
-	Name        string  `json:"name"`
-	DisplayName string  `json:"display_name"`
-	TenantID    *string `json:"tenant_id"`
-	RequiresMFA bool    `json:"requires_mfa"`
-	IsActive    bool    `json:"is_active"`
+	ID           string  `json:"id"`
+	Name         string  `json:"name"`
+	DisplayName  string  `json:"display_name"`
+	TenantID     *string `json:"tenant_id"`
+	RequiresMFA  bool    `json:"requires_mfa"`
+	IsActive     bool    `json:"is_active"`
+	IsAssignable bool    `json:"is_assignable"`
 }
 
 type catalogRolesListResponse struct {
@@ -141,11 +142,12 @@ func (c *RolesClient) fetchFromCatalog(ctx context.Context, tenantID uuid.UUID) 
 			continue
 		}
 		cr := domain.CatalogRole{
-			ID:          id,
-			Name:        r.Name,
-			DisplayName: r.DisplayName,
-			RequiresMFA: r.RequiresMFA,
-			IsActive:    r.IsActive,
+			ID:           id,
+			Name:         r.Name,
+			DisplayName:  r.DisplayName,
+			RequiresMFA:  r.RequiresMFA,
+			IsActive:     r.IsActive,
+			IsAssignable: r.IsAssignable,
 		}
 		if r.TenantID != nil {
 			tid, err := uuid.Parse(*r.TenantID)
@@ -233,7 +235,7 @@ func (c *RolesClient) ValidateRoles(ctx context.Context, tenantID uuid.UUID, rol
 			invalid = append(invalid, id)
 			continue
 		}
-		if !r.IsAssignable() {
+		if !r.IsAssignable {
 			nonAssignable = append(nonAssignable, id)
 		}
 	}

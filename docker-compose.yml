@@ -103,6 +103,45 @@ services:
       floci:
         condition: service_healthy
 
+  catalog-admin:
+    image: iam-catalog-admin:local
+    platform: linux/amd64
+    container_name: gm-dep-catalog-admin
+    ports:
+      - "8084:8081"
+    environment:
+      APP_ENV: dev
+      APP_NAME: iam-catalog-admin
+      OBSERVABILITY_DOMAIN: iam
+      APP_PORT: "8081"
+      METRICS_PORT: "9092"
+      DATABASE_URL: postgres://group_mapping:group_mapping@postgres:5432/catalog_admin?sslmode=disable
+      MIGRATION_DATABASE_URL: postgres://group_mapping:group_mapping@postgres:5432/catalog_admin?sslmode=disable
+      PG_HOST: postgres
+      PG_PORT: "5432"
+      PG_USER: group_mapping
+      PG_PASSWORD: group_mapping
+      PG_DBNAME: catalog_admin
+      PG_SSLMODE: disable
+      PG_MAX_CONNS: "10"
+      PG_BOUNCER_MODE: "false"
+      VALKEY_URL: valkey:6379
+      CATALOG_TTL_SECONDS: "60"
+      RUN_MIGRATIONS: "true"
+      LOG_LEVEL: info
+      OTEL_TRACES_EXPORTER: none
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8081/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
+
   group-mapping:
     build:
       context: .
@@ -118,6 +157,8 @@ services:
       valkey:
         condition: service_healthy
       floci:
+        condition: service_healthy
+      catalog-admin:
         condition: service_healthy
     ports:
       - "8080:8080"
@@ -145,7 +186,7 @@ services:
       AUDIT_DRAINER_DATABASE_URL: postgres://group_mapping_audit_drainer:group_mapping_audit_drainer_dev_password@postgres:5432/group_mapping?sslmode=disable
       VALKEY_ADDR: valkey:6379
       VALKEY_PASSWORD: ""
-      CATALOG_SERVICE_BASE_URL: http://catalog-service:8080
+      CATALOG_SERVICE_BASE_URL: http://catalog-admin:8081
       # Floci — container-internal port is always 4566 regardless of
       # the host-side mapping above. AWS_ENDPOINT_URL is honored automatically
       # by aws-sdk-go-v2's default config loader (config package >= v1.32.23);

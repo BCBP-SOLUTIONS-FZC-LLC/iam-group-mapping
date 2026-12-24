@@ -9,7 +9,7 @@ This file provides guidance to Claude Code when working with the **Group Mapping
 **Key responsibilities:**
 - Six tenant-admin `GET`/`PUT` endpoints (GM-1..GM-6) — every `PUT` is a **full-replacement reconcile**: the request body is the complete desired state, and the service computes the minimal insert/delete/update diff.
 - One internal, mTLS-only JIT resolution endpoint (GM-I1) — called by other services at login/token-issuance time to resolve a caller's groups into mappings. Served **only** on its own listener, `INTERNAL_HTTP_PORT` (default 8081); `HTTP_PORT` never routes `/internal/*`. Deliberately never cached.
-- Consumes exactly two events: `TenantMembershipsPurged` (cascade-deletes a tenant's mappings when it leaves the platform) and `DepartmentCatalogChanged` (invalidates the `gm:departments` cache so GM-4 validates against fresh Catalog data — optional, enabled by `CATALOG_SQS_QUEUE_URL`).
+- Consumes exactly three events: `TenantMembershipsPurged` (cascade-deletes a tenant's mappings when it leaves the platform), `DepartmentCatalogChanged` (invalidates the `gm:departments` cache so GM-4 validates against fresh Catalog data — optional, enabled by `CATALOG_SQS_QUEUE_URL`), and `RoleCatalogChanged` (invalidates the `gm:roles:{tenant}` cache so GM-5 validates against fresh Catalog role data — optional, enabled by `CATALOG_ROLES_SQS_QUEUE_URL`).
 
 **Does NOT own:** group *membership* itself (some other service does), authorization decisions (this service only reports what a group maps to; the caller applies it), department data (Catalog Service owns that — this service only validates IDs against it).
 
@@ -58,6 +58,7 @@ make ci                # tidy + fmt-check + vet + lint + arch-lint + test-ci + b
 make trivy             # Build the image (linux/amd64) and Trivy-scan it (CRITICAL/HIGH/UNKNOWN, fixed CVEs only); run automatically by .githooks/pre-push on every `git push`
 make install-hooks     # Install .githooks/pre-commit + pre-push into .git/hooks (setup does this too)
 make pin-base-images   # Fetch + pin Dockerfile base-image SHA digests, write .docker-digests
+make seed              # Load test-data via scripts/seed-master.sh (requires make docker-up + make run first; idempotent)
 make clean             # Remove bin/, .coverage/, coverage artifacts
 ```
 
@@ -93,7 +94,7 @@ Configured in `.claude/settings.json` — active for every Claude Code session i
 
 Clean Architecture / ports & adapters — dependencies point inward; enforced in CI by `go-arch-lint` (`.go-arch-lint.yml`). Layers: `domain` (no internal imports) → `port` (depends on domain) → `service` (depends on domain, port, observability) → `adapter/inbound` and `adapter/outbound` (depend on port, domain, observability). Nothing in `core/` may import `adapter/`.
 
-Four shared platform libraries: `platform-gincommon/v2` v2.1.0 (HTTP middleware, metrics, tracing, logger), `platform-pgcommon/v2` v2.0.2 (pool, RLS GUC, migrations), `platform-events/v2` (SQS consumer, inbox dedup, DLQ forwarding), `platform-audit` v0.1.0 (Audit Log entries, outbox mode). golangci `depguard` rules enforce: no raw AWS SDK, no `github.com/jackc/*`, no direct OTel/Prometheus/Zap imports in production code.
+Four shared platform libraries: `platform-gincommon/v2` v2.13.1 (HTTP middleware, metrics, tracing, logger), `platform-pgcommon/v2` v2.2.1 (pool, RLS GUC, migrations), `platform-events/v2` v2.7.0 (SQS consumer, inbox dedup, DLQ forwarding), `platform-audit` v0.1.4 (Audit Log entries, outbox mode). golangci `depguard` rules enforce: no raw AWS SDK, no `github.com/jackc/*`, no direct OTel/Prometheus/Zap imports in production code.
 
 → See [architecture-detail.md](architecture-detail.md) for the full directory tree, library API details, and dependency rules.
 
