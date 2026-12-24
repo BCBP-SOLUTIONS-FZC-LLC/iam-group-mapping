@@ -332,7 +332,7 @@ func (f *fakeRolesCatalogClient) ValidateRoles(_ context.Context, _ uuid.UUID, i
 			invalid = append(invalid, id)
 			continue
 		}
-		if !r.IsAssignable() {
+		if !r.IsAssignable {
 			nonAssignable = append(nonAssignable, id)
 		}
 	}

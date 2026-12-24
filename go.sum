@@ -34,8 +34,8 @@ github.com/Antonboom/testifylint v1.6.4 h1:gs9fUEy+egzxkEbq9P4cpcMB6/G0DYdMeiFS8
 github.com/Antonboom/testifylint v1.6.4/go.mod h1:YO33FROXX2OoUfwjz8g+gUxQXio5i9qpVy7nXGbxDD4=
 github.com/Azure/go-ansiterm v0.0.0-20261013165250-51075c6ea6bc h1:58s5YzGPNAP7+e1uemaL0ax/NPSeJOHdRpRIowd+JDk=
 github.com/Azure/go-ansiterm v0.0.0-20261013165250-51075c6ea6bc/go.mod h1:DMNF6Kxv+EcuUvVuNkvC3f+BjEEmc/Fn9aU+qiD8zpU=
-github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit v0.1.3 h1:HbM/oB8VQY6tXX1IRBPy+wU+QtITfNd6aNmWf+SqnI8=
-github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit v0.1.3/go.mod h1:dZcI0BxB6xW2rhh9S6izL+3gy4jM/jh2mueCxKlhctA=
+github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit v0.1.4 h1:mJbuhUBZ+/yHAS1X0yLPA6r6rjbQPcDLpmzd2z38ons=
+github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit v0.1.4/go.mod h1:dZcI0BxB6xW2rhh9S6izL+3gy4jM/jh2mueCxKlhctA=
 github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/cmd/audittypecheck v0.1.3 h1:o62tp0Jheq08D0BTVSo3mQ7GiAE2cLJn+wA8MDLdNW4=
 github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit/cmd/audittypecheck v0.1.3/go.mod h1:2ROUWcnLLbzsB7bUaeXmq8UYOEJR5oAhEmWaM65jrp0=
 github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2 v2.7.0 h1:DaJjbPLWbuyyNr/wX8Ve7XbOpNYjeAA7ahxJGf9r01w=

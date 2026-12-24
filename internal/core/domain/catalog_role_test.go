@@ -47,47 +47,50 @@ func TestCatalogRole_IsPlatformDefault(t *testing.T) {
 }
 
 func TestCatalogRole_IsAssignable(t *testing.T) {
-	t.Run("active non-member role is assignable", func(t *testing.T) {
-		r := domain.CatalogRole{ID: uuid.New(), Name: domain.DirectorRoleName, IsActive: true}
-		if !r.IsAssignable() {
-			t.Error("expected director to be assignable")
+	// IsAssignable is now the catalog-authoritative field decoded from CAT-I3
+	// is_assignable. These tests verify the field is correctly propagated —
+	// not derived locally from Name or IsActive.
+	t.Run("catalog says assignable — field is true", func(t *testing.T) {
+		r := domain.CatalogRole{ID: uuid.New(), Name: domain.DirectorRoleName, IsActive: true, IsAssignable: true}
+		if !r.IsAssignable {
+			t.Error("expected IsAssignable field to be true")
 		}
 	})
 
-	t.Run("inactive role is not assignable", func(t *testing.T) {
-		r := domain.CatalogRole{ID: uuid.New(), Name: domain.TenantAdminRoleName, IsActive: false}
-		if r.IsAssignable() {
-			t.Error("expected inactive role to not be assignable")
+	t.Run("catalog says not assignable — field is false (inactive role)", func(t *testing.T) {
+		r := domain.CatalogRole{ID: uuid.New(), Name: domain.TenantAdminRoleName, IsActive: false, IsAssignable: false}
+		if r.IsAssignable {
+			t.Error("expected IsAssignable field to be false")
 		}
 	})
 
-	t.Run("member role is never assignable even when active", func(t *testing.T) {
-		r := domain.CatalogRole{ID: uuid.New(), Name: domain.MemberRoleName, IsActive: true}
-		if r.IsAssignable() {
-			t.Error("expected member role to not be assignable")
+	t.Run("catalog says not assignable — member role (is_assignable=false from catalog)", func(t *testing.T) {
+		r := domain.CatalogRole{ID: uuid.New(), Name: domain.MemberRoleName, IsActive: true, IsAssignable: false}
+		if r.IsAssignable {
+			t.Error("expected member role IsAssignable field to be false")
 		}
 	})
 
-	t.Run("managing_director is assignable when active", func(t *testing.T) {
-		r := domain.CatalogRole{ID: uuid.New(), Name: domain.ManagingDirectorRoleName, IsActive: true}
-		if !r.IsAssignable() {
-			t.Error("expected managing_director to be assignable")
+	t.Run("catalog says assignable — managing_director", func(t *testing.T) {
+		r := domain.CatalogRole{ID: uuid.New(), Name: domain.ManagingDirectorRoleName, IsActive: true, IsAssignable: true}
+		if !r.IsAssignable {
+			t.Error("expected managing_director IsAssignable field to be true")
 		}
 	})
 
-	t.Run("custom active role is assignable", func(t *testing.T) {
+	t.Run("catalog says assignable — custom active role", func(t *testing.T) {
 		tid := uuid.New()
-		r := domain.CatalogRole{ID: uuid.New(), Name: "vp_finance", TenantID: &tid, IsActive: true}
-		if !r.IsAssignable() {
-			t.Error("expected custom active role to be assignable")
+		r := domain.CatalogRole{ID: uuid.New(), Name: "vp_finance", TenantID: &tid, IsActive: true, IsAssignable: true}
+		if !r.IsAssignable {
+			t.Error("expected custom active role IsAssignable field to be true")
 		}
 	})
 
-	t.Run("custom inactive role is not assignable", func(t *testing.T) {
+	t.Run("catalog says not assignable — future custom non-assignable role", func(t *testing.T) {
 		tid := uuid.New()
-		r := domain.CatalogRole{ID: uuid.New(), Name: "vp_finance", TenantID: &tid, IsActive: false}
-		if r.IsAssignable() {
-			t.Error("expected custom inactive role to not be assignable")
+		r := domain.CatalogRole{ID: uuid.New(), Name: "read_only_viewer", TenantID: &tid, IsActive: true, IsAssignable: false}
+		if r.IsAssignable {
+			t.Error("expected custom non-assignable role IsAssignable field to be false")
 		}
 	})
 }

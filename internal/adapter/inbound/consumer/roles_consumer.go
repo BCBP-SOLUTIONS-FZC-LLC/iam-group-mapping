@@ -129,20 +129,12 @@ func (c *RolesConsumer) Handle(ctx context.Context, env events.Envelope[json.Raw
 			}
 		}
 	} else {
-		// Platform default role changed — invalidate the nil-UUID sentinel key.
-		if err := c.cache.InvalidateRoles(invalidCtx, uuid.Nil); err != nil {
-			c.logger.WarnContext(ctx, "roles consumer: failed to invalidate platform gm:roles — will self-heal on TTL",
-				"event_id", env.ID, "role_name", data.Name, "error", err.Error())
-			if c.metrics != nil {
-				c.metrics.RecordRolesInvalidation("error")
-			}
-		} else {
-			c.logger.InfoContext(ctx, "roles consumer: invalidated platform gm:roles on RoleCatalogChanged",
-				"event_id", env.ID, "role_name", data.Name, "change_type", data.ChangeType)
-			if c.metrics != nil {
-				c.metrics.RecordRolesInvalidation("success")
-			}
-		}
+		// Platform default role changed (tenant_id: null). Only display_name can
+		// change on platform defaults — requires_mfa and is_active are locked by
+		// catalog-admin. Display-name staleness has zero auth impact; the 600 s
+		// TTL self-heal is acceptable. No cache eviction needed.
+		c.logger.InfoContext(ctx, "roles consumer: RoleCatalogChanged for platform-default role (display_name only) — no cache eviction needed, gm:roles self-heals in 600 s",
+			"event_id", env.ID, "role_name", data.Name, "change_type", data.ChangeType)
 	}
 
 	return nil

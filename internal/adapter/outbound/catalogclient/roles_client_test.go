@@ -70,12 +70,13 @@ func (f *rolesCacheAdapter) Ping(context.Context) error { return nil }
 func catalogRolesServer(t *testing.T, roles []domain.CatalogRole) *httptest.Server {
 	t.Helper()
 	type wireRole struct {
-		ID          string  `json:"id"`
-		Name        string  `json:"name"`
-		DisplayName string  `json:"display_name"`
-		TenantID    *string `json:"tenant_id"`
-		RequiresMFA bool    `json:"requires_mfa"`
-		IsActive    bool    `json:"is_active"`
+		ID           string  `json:"id"`
+		Name         string  `json:"name"`
+		DisplayName  string  `json:"display_name"`
+		TenantID     *string `json:"tenant_id"`
+		RequiresMFA  bool    `json:"requires_mfa"`
+		IsActive     bool    `json:"is_active"`
+		IsAssignable bool    `json:"is_assignable"`
 	}
 	type wireResp struct {
 		Roles []wireRole `json:"roles"`
@@ -83,11 +84,12 @@ func catalogRolesServer(t *testing.T, roles []domain.CatalogRole) *httptest.Serv
 	wire := wireResp{}
 	for _, r := range roles {
 		wr := wireRole{
-			ID:          r.ID.String(),
-			Name:        r.Name,
-			DisplayName: r.DisplayName,
-			RequiresMFA: r.RequiresMFA,
-			IsActive:    r.IsActive,
+			ID:           r.ID.String(),
+			Name:         r.Name,
+			DisplayName:  r.DisplayName,
+			RequiresMFA:  r.RequiresMFA,
+			IsActive:     r.IsActive,
+			IsAssignable: r.IsAssignable,
 		}
 		if r.TenantID != nil {
 			s := r.TenantID.String()
@@ -109,12 +111,13 @@ func unavailableServer(t *testing.T) *httptest.Server {
 	}))
 }
 
-// platformRoles returns two platform default roles for use in tests.
+// platformRoles returns platform default roles for use in tests.
+// IsAssignable reflects catalog-authoritative values: false for member, true for all others.
 func platformRoles() []domain.CatalogRole {
 	return []domain.CatalogRole{
-		{ID: uuid.MustParse("00000001-0000-0000-0000-000000000005"), Name: domain.DirectorRoleName, DisplayName: "Director", RequiresMFA: true, IsActive: true},
-		{ID: uuid.MustParse("00000001-0000-0000-0000-000000000006"), Name: domain.ManagingDirectorRoleName, DisplayName: "Managing Director", RequiresMFA: true, IsActive: true},
-		{ID: uuid.MustParse("00000001-0000-0000-0000-000000000004"), Name: domain.MemberRoleName, DisplayName: "Member", RequiresMFA: false, IsActive: true},
+		{ID: uuid.MustParse("00000001-0000-0000-0000-000000000005"), Name: domain.DirectorRoleName, DisplayName: "Director", RequiresMFA: true, IsActive: true, IsAssignable: true},
+		{ID: uuid.MustParse("00000001-0000-0000-0000-000000000006"), Name: domain.ManagingDirectorRoleName, DisplayName: "Managing Director", RequiresMFA: true, IsActive: true, IsAssignable: true},
+		{ID: uuid.MustParse("00000001-0000-0000-0000-000000000004"), Name: domain.MemberRoleName, DisplayName: "Member", RequiresMFA: false, IsActive: true, IsAssignable: false},
 	}
 }
 

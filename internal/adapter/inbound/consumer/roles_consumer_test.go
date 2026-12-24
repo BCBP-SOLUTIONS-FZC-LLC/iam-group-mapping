@@ -157,26 +157,30 @@ func TestRolesHandle_TenantRoleRetired_InvalidatesTenantCache(t *testing.T) {
 
 // --- Platform default role change (tenant_id = null) ---
 
-func TestRolesHandle_PlatformRoleChanged_InvalidatesNilUUID(t *testing.T) {
+func TestRolesHandle_PlatformRoleChanged_NoInvalidation(t *testing.T) {
+	// Platform-default role changes (tenant_id: null) only affect display_name.
+	// display_name staleness has zero auth impact; the 600 s TTL self-heal is
+	// acceptable — no cache eviction is performed (catalog handoff-03 Gap 2).
 	c, cache, _ := newRolesConsumerUnderTest(t)
 	payload, _ := json.Marshal(map[string]any{
 		"role_id":      uuid.New().String(),
 		"tenant_id":    nil,
 		"name":         "director",
 		"requires_mfa": true,
-		"change_type":  "created",
+		"change_type":  "updated",
 	})
 
 	if err := c.Handle(context.Background(), rolesEnv(uuid.NewString(), "RoleCatalogChanged", payload)); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cache.invalidateRolesCalls[uuid.Nil] != 1 {
-		t.Fatalf("expected 1 InvalidateRoles for nil UUID (platform default), got %d",
+	if cache.invalidateRolesCalls[uuid.Nil] != 0 {
+		t.Fatalf("expected 0 InvalidateRoles calls for platform-default change, got %d",
 			cache.invalidateRolesCalls[uuid.Nil])
 	}
 }
 
-func TestRolesHandle_ManagingDirectorPlatformRole_InvalidatesNilUUID(t *testing.T) {
+func TestRolesHandle_ManagingDirectorPlatformRole_NoInvalidation(t *testing.T) {
+	// Same as above — managing_director is a platform default; no invalidation.
 	c, cache, _ := newRolesConsumerUnderTest(t)
 	payload, _ := json.Marshal(map[string]any{
 		"role_id":     uuid.New().String(),
@@ -187,8 +191,9 @@ func TestRolesHandle_ManagingDirectorPlatformRole_InvalidatesNilUUID(t *testing.
 	if err := c.Handle(context.Background(), rolesEnv(uuid.NewString(), "RoleCatalogChanged", payload)); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cache.invalidateRolesCalls[uuid.Nil] != 1 {
-		t.Fatalf("expected 1 InvalidateRoles for nil UUID, got %d", cache.invalidateRolesCalls[uuid.Nil])
+	if cache.invalidateRolesCalls[uuid.Nil] != 0 {
+		t.Fatalf("expected 0 InvalidateRoles calls for platform-default change, got %d",
+			cache.invalidateRolesCalls[uuid.Nil])
 	}
 }
 

@@ -117,10 +117,10 @@ func TestReplaceTenantRoleMappings_RejectsMemberRole(t *testing.T) {
 	memberID := uuid.MustParse("00000001-0000-0000-0000-000000000004")
 	// Configure a RolesCatalogClient that marks memberID as non-assignable.
 	rolesCatalog := newFakeRolesCatalogClient(domain.CatalogRole{
-		ID:       memberID,
-		Name:     domain.MemberRoleName,
-		IsActive: true,
-		// IsAssignable() returns false because Name == MemberRoleName.
+		ID:           memberID,
+		Name:         domain.MemberRoleName,
+		IsActive:     true,
+		IsAssignable: false, // catalog-authoritative: member is never assignable
 	})
 
 	d := &testDeps{
@@ -599,9 +599,9 @@ func TestReplaceTenantRoleMappings_OwnershipRules(t *testing.T) {
 	// the tenant_owner role UUID from the gm:roles cache (lookupOwnerRoleID).
 	// Wire a catalog that returns the roles used in this test so the guard fires.
 	ownerRulesCatalog := newFakeRolesCatalogClient(
-		domain.CatalogRole{ID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), Name: domain.TenantOwnerRoleName, IsActive: true},
-		domain.CatalogRole{ID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), Name: domain.TenantAdminRoleName, IsActive: true},
-		domain.CatalogRole{ID: uuid.MustParse("00000001-0000-0000-0000-000000000003"), Name: domain.TenderAdminRoleName, IsActive: true},
+		domain.CatalogRole{ID: uuid.MustParse("00000001-0000-0000-0000-000000000001"), Name: domain.TenantOwnerRoleName, IsActive: true, IsAssignable: true},
+		domain.CatalogRole{ID: uuid.MustParse("00000001-0000-0000-0000-000000000002"), Name: domain.TenantAdminRoleName, IsActive: true, IsAssignable: true},
+		domain.CatalogRole{ID: uuid.MustParse("00000001-0000-0000-0000-000000000003"), Name: domain.TenderAdminRoleName, IsActive: true, IsAssignable: true},
 	)
 
 	for name, tc := range cases {
